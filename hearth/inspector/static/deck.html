@@ -85,26 +85,59 @@
           <div id="resources-window"></div></section>
       </section>
       <section id="minecraft-mind" aria-labelledby="minecraft-mind-title" hidden>
-        <div class="learning-head"><div><h2 id="minecraft-mind-title">Inside Ember</h2>
-          <p>The model controlling Ember’s Minecraft body.</p></div></div>
-        <div class="result-grid mind-grid">
-          <article class="card"><h3>Sensory encoders</h3>
-            <details><summary>Vision</summary><p>The game sends a 160 × 90 color frame. Ember processes an 80 × 45 version with three learned convolution layers that preserve where features appear in the view.</p></details>
-            <details><summary>Hearing</summary><p>Two channels of sound become a small map of time and frequency. Two learned convolution layers process the map. Distance and direction affect the wave itself.</p></details>
-            <details><summary>Bodily sensation</summary><p>Seven signals cover local movement, floor contact, collision, support, and discomfort. Two learned layers combine them into a body representation.</p></details>
-            <details><summary>Text sense</summary><p>Nearby print reaches Ember as bytes when she looks at it. The byte embeddings and the layers that combine them start from random weights.</p></details>
-          </article>
-          <article class="card"><h3>Attention and event memory</h3>
-            <p>Visual, acoustic, body, print, and recent effort embeddings meet in a shared attention layer. Three more attention layers integrate up to 24 consecutive encounters in time order.</p>
-            <details><summary>How an encounter trains memory</summary><p>The model tests its expectations against learned representations of the actual experiences that followed, at two time scales. It also compares those experiences with alternatives from its own replay.</p></details>
-            <details><summary>How print shapes expression</summary><p>A two-layer byte decoder practices predicting the next symbol in print she encountered. Current print is withheld from the shared representation on those training examples, and the decoder sees the preceding bytes.</p></details>
-          </article>
-          <article class="card"><h3>Motor control</h3>
-            <p>Learned controls issue relative efforts for head movement, legs, hands, and voice. Hearth resolves contact, motion, and who can hear a sound.</p>
-            <details><summary>Voice</summary><p>A learned acoustic encoder groups sound in short intervals. A separate causal attention stack predicts how those intervals may continue. Its outputs drive bands of pressure in Ember’s mouth.</p></details>
-            <details><summary>What motivates exploration</summary><p>Changing what she can see and relief from discomfort provide early feedback. The model receives the sensation and learns which efforts tend to lead to relief.</p></details>
-          </article>
-          <article class="card"><h3>Saved learning</h3><div id="minecraft-mind-status"></div></article>
+        <header class="mind-header">
+          <div><h2 id="minecraft-mind-title">Inside Ember</h2>
+            <p>Follow an observation through the Minecraft learner. Select a stage to see its layers and what they do.</p></div>
+          <a id="mind-earlier" target="_blank" rel="noopener" hidden>Earlier simulator</a>
+        </header>
+        <div class="mind-readouts" aria-label="Observer readings">
+          <div><span>World tick</span><output id="mind-tick">—</output></div>
+          <div><span>Sensor frame</span><output id="mind-frame">—</output></div>
+          <div><span>Saved weight updates</span><output id="mind-updates">—</output></div>
+        </div>
+        <div class="mind-workbench">
+          <section class="card mind-architecture" aria-labelledby="mind-architecture-title">
+            <h3 id="mind-architecture-title">Signal flow</h3>
+            <div class="mind-flow">
+              <div class="mind-lane">
+                <h4>Inputs</h4>
+                <button class="mind-node" type="button" data-mind-stage="vision" aria-pressed="false" aria-controls="mind-detail"><strong>Vision</strong><small>RGB frame</small></button>
+                <button class="mind-node" type="button" data-mind-stage="hearing" aria-pressed="false" aria-controls="mind-detail"><strong>Hearing</strong><small>Stereo sound</small></button>
+                <button class="mind-node" type="button" data-mind-stage="body" aria-pressed="false" aria-controls="mind-detail"><strong>Body</strong><small>7 signals</small></button>
+                <button class="mind-node" type="button" data-mind-stage="ink" aria-pressed="false" aria-controls="mind-detail"><strong>Print</strong><small>UTF-8 bytes</small></button>
+                <button class="mind-node" type="button" data-mind-stage="effort" aria-pressed="false" aria-controls="mind-detail"><strong>Previous effort</strong><small>8 choices</small></button>
+              </div>
+              <div class="mind-lane mind-core">
+                <h4>Shared model</h4>
+                <button class="mind-node" type="button" data-mind-stage="fusion" aria-pressed="true" aria-controls="mind-detail"><strong>Fuse senses</strong><small>1 attention layer</small></button>
+                <div class="mind-down" aria-hidden="true">↓</div>
+                <button class="mind-node" type="button" data-mind-stage="timeline" aria-pressed="false" aria-controls="mind-detail"><strong>Read the past</strong><small>3 attention layers</small></button>
+              </div>
+              <div class="mind-lane">
+                <h4>Outputs</h4>
+                <button class="mind-node" type="button" data-mind-stage="move" aria-pressed="false" aria-controls="mind-detail"><strong>Movement</strong><small>8 control groups</small></button>
+                <button class="mind-node" type="button" data-mind-stage="voice" aria-pressed="false" aria-controls="mind-detail"><strong>Voice</strong><small>Vocal decision and motor</small></button>
+                <button class="mind-node" type="button" data-mind-stage="forecast" aria-pressed="false" aria-controls="mind-detail"><strong>World prediction</strong><small>2 time horizons</small></button>
+                <button class="mind-node" type="button" data-mind-stage="expression" aria-pressed="false" aria-controls="mind-detail"><strong>Print prediction</strong><small>Next byte</small></button>
+              </div>
+            </div>
+            <button class="mind-feedback" type="button" data-mind-stage="training" aria-pressed="false" aria-controls="mind-detail">
+              <span aria-hidden="true">↶</span><span><strong>Learning from experience</strong><small>Later senses and outcomes update the model.</small></span>
+            </button>
+          </section>
+          <section id="mind-detail" class="card mind-detail" aria-labelledby="mind-detail-title">
+            <div class="mind-detail-head"><h3 id="mind-detail-title" tabindex="-1">Fuse senses</h3><output id="mind-shape"></output></div>
+            <p id="mind-description"></p>
+            <div id="mind-diagram"></div>
+            <dl id="mind-steps"></dl>
+          </section>
+        </div>
+        <div class="mind-summary">
+          <section class="card" aria-labelledby="mind-checkpoint-title"><h3 id="mind-checkpoint-title">Saved learning</h3><div id="minecraft-mind-status"></div></section>
+          <section class="card" aria-labelledby="mind-learner-info"><h3 id="mind-learner-info">What this view shows</h3>
+            <p>The diagrams describe the implemented layers. Readings come from the observer and the last saved checkpoint. Individual attention weights and neural activations would require a model trace.</p>
+            <p>Ember’s visual, acoustic, and print inputs come from her point of view. Her movement controller also receives bodily sensations and prior efforts. Residents’ plans, inventory records, and the overhead map stay in the observer.</p>
+          </section>
         </div>
       </section>
       <section id="learning" aria-labelledby="learning-title" hidden>

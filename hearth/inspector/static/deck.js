@@ -16,6 +16,8 @@ let frameUrl;
 let hearing;
 let hearingUrl;
 let liveAudio;
+let mindStage = "fusion";
+let mindCheckpoint = "";
 
 function text(tag, content, name) {
   const output = document.createElement(tag);
@@ -45,7 +47,7 @@ function readout(data) {
 function select(next) {
   if (next === view || !ready.has(next)) return;
   if (view === "minecraft") {
-    if (game && !game.state.paused) sendMinecraftControl({operation:"pause"});
+    if (next !== "inside" && game && !game.state.paused) sendMinecraftControl({operation:"pause"});
     stopListening();
   }
   if (frames.has(view)) {
@@ -158,12 +160,12 @@ async function loadMinecraft() {
     if(!response.ok) throw Error("The Minecraft observer is unavailable.");
     game = await response.json();
     if (view === "inside") {
-      showLearner($("minecraft-mind-status"),game.learner);
+      paintMindObservation(game);
       return;
     }
     if (view === "resources") {
       connection(game.state.paused ? "World paused" : "World running", !game.state.paused);
-      showResources($("resources-window"),game.state);
+      showResources($("resources-window"),game.state,game.senses);
       return;
     }
     if (view !== "minecraft") return;
@@ -179,13 +181,13 @@ async function loadMinecraft() {
     const preview = capture?.displayStride !== 0;
     $("minecraft-preview-note").hidden = !ember || preview;
     $("minecraft-date").textContent = `Year ${state.year} · Month ${state.month} · Day ${state.day} · ${state.phase}`;
-    showResources($("minecraft-resources"),state);
+    showResources($("minecraft-resources"),state,senses);
     const stock = Object.values(state.inventory).reduce((left,right)=>left+right,0);
     $("minecraft-stock").textContent = `${atlas.places.length} places · ${stock.toLocaleString()} items in working containers`;
     const sensed=$("minecraft-sensed");
     sensed.replaceChildren();
     if (senses?.body) {
-      measure(sensed,"Discomfort",`${Math.round(100*senses.body[6])}%`);
+      measure(sensed,"Felt hunger",`${Math.round(100*senses.body[6])}%`);
       measure(sensed,"Support",senses.body[5]?"Held up":"On her own");
       if(senses.text) {
         const ink=new TextDecoder().decode(Uint8Array.from(atob(senses.text),byte=>byte.charCodeAt(0)));
@@ -204,7 +206,8 @@ async function loadMinecraft() {
       row.append(text("strong",actor.name),
         text("small",actor.goal?.intent || "Waiting for a turn"),
         text("small",actor.plan ? `Plan · ${actor.plan.visit}` : ""));
-      if (actor.felt) row.append(text("small",`Discomfort ${Math.round(100*actor.felt.discomfort)}% · Effort ${Math.round(100*actor.felt.exertion)}%`));
+      if (actor.felt) row.append(text("small",`Felt hunger ${Math.round(100*(actor.felt.hunger ?? actor.felt.discomfort))}% · Effort ${Math.round(100*actor.felt.exertion)}%`));
+      if (actor.meal_errand) row.append(text("small",actor.meal_errand));
       roster.append(row);
     }
     $("minecraft-events").replaceChildren(...state.events.slice(-8).reverse().map(event=>
@@ -373,7 +376,350 @@ function showLearner(panel, learner) {
   if (learner.parameters) measure(panel,"Trainable parameters",learner.parameters.toLocaleString());
 }
 
-function showResources(panel, state) {
+const mindLayers = {
+  vision: {
+    title:"Vision", shape:"3 × 45 × 80 → 128",
+    description:"Ember receives a first-person color frame. Its pixels give her access to the visible scene, including whatever her movement or an obstruction brings into view.",
+    pipeline:[["Resize and scale","3 × 45 × 80"],["Three convolutions","24, 48, 64 channels"],["Pool to a grid","64 × 2 × 3"],["Flatten and project","384 → 128"]],
+    details:[["Camera","The client sends a 160 × 90 RGB frame. The learner resizes it to 80 × 45 and scales RGB values to 0–1."],
+             ["Spatial features","Kernels of 5, 3 and 3 pixels run at strides of 3, 2 and 2. A 2 × 3 pooled grid retains coarse spatial layout before projection and layer normalization."]],
+  },
+  hearing: {
+    title:"Hearing", shape:"2 × 24 × 32 → 128",
+    description:"The learner mixes nearby sound that reaches her ears. Each channel keeps its own energy so differences between left and right survive the encoding.",
+    pipeline:[["Stereo PCM","16 kHz per ear"],["Time and frequency","2 × 24 × 32"],["Two convolutions","24, 48 channels"],["Pool and project","288 → 128"]],
+    details:[["Local audio","An observation takes the stereo samples since its previous observation. Short overlapping windows become 24 time slices and 32 frequency groups per ear."],
+             ["Acoustic features","Two stride-2 convolutions use 5 × 5 and 3 × 3 kernels. Pooling gives 48 × 2 × 3. A linear layer and layer normalization produce the hearing token."]],
+  },
+  body: {
+    title:"Body sensation", shape:"7 → 48 → 128",
+    description:"Ember senses how her body is moving and supported, whether she makes contact, and how hungry she feels. The input uses these signals rather than world coordinates.",
+    pipeline:[["Sensation vector","7 values"],["Linear and GELU","48 features"],["Linear and normalize","128 features"]],
+    details:[["Movement and contact","Three local velocity components describe sideways, vertical, and forward motion. Floor contact, side collision, and being carried are binary inputs."],
+             ["Hunger","The client converts its food level to a bounded hunger signal and smooths it across ticks. The exact resource levels shown elsewhere in the Deck are observer readings."]],
+  },
+  ink: {
+    title:"Print on signs", shape:"98 positions → 128",
+    description:"Looking at a nearby sign can bring visible lettering into the input. The learner acquires a byte representation from scratch.",
+    pipeline:[["Visible lettering","Up to 96 UTF-8 bytes"],["Byte embedding","259 IDs × 128"],["Two convolutions","128 channels · kernel 5"],["Pool and project","512 → 128"]],
+    details:[["Sequence boundaries","Begin, end, and padding have their own IDs. The convolution outputs at padding positions are cleared. Four pooled positions preserve coarse sequence order."],
+             ["Sensor access","The sign enters this input only through the client’s gaze check. The expected continuation of text is learned separately by the print prediction head."]],
+  },
+  effort: {
+    title:"Previous effort", shape:"8 choices → 20 bits → 128",
+    description:"A copy of the last acknowledged command enters the next encounter alongside the resulting senses. This lets the model learn which changes followed its own effort.",
+    pipeline:[["Prior decision","8 groups"],["One-hot encode","4 × 3 + 4 × 2"],["Linear projection","128 features"]],
+    details:[["What is copied","Each group has one active slot. This records the command the learner issued, which can differ from what the body could carry out."],
+             ["Where it goes","The projection becomes the sixth fusion token, after the summary and four sensed tokens. The original leg choices also bias the next movement decision."]],
+  },
+  fusion: {
+    title:"Fuse senses", shape:"6 × 128 → 128",
+    description:"One attention block combines the four sensed channels and a copy of the last movement command into a single encounter vector.",
+    pipeline:[["Assemble tokens","Summary + 4 senses + effort"],["Add token kind","6 × 128"],["Self-attention","4 heads · width 128"],["Read the summary","1 × 128"]],
+    details:[["Attention within an encounter","Every token can read the others. The summary starts at zero before its learned kind embedding is added. After the block, only the updated summary is carried into the timeline."],
+             ["Block structure","Pre-layer normalization, multi-head attention, a residual path, and a GELU feed-forward network with 384 hidden features. A final normalization follows the block."]],
+  },
+  timeline: {
+    title:"Read the past", shape:"Up to 24 × 128 → 128",
+    description:"Three causal attention blocks integrate the latest encounters in order. This gives the controller context for how the scene, body, and effort changed together.",
+    pipeline:[["Recent summaries","Up to 24 × 128"],["Add time positions","Learned position vectors"],["Causal attention × 3","4 heads per block"],["Latest encounter state","128 features"]],
+    details:[["Causal mask","An encounter can attend to itself and earlier entries in the window. Pick an encounter in the diagram to see the positions it may read."],
+             ["What is carried forward","The model uses the latest state to act. During training the same stack computes a state at each position, so prediction and control losses can look back through a window."]],
+  },
+  move: {
+    title:"Movement", shape:"128 → 20 scores across 8 groups",
+    description:"A linear policy gives a separate distribution for each control group. The learner samples one choice per group, then sends relative efforts to the Minecraft body.",
+    pipeline:[["Latest state","128 features"],["Linear policy","20 scores"],["Group softmax","3, 3, 3, 3, 2, 2, 2, 2"],["Sample efforts","5 game ticks per command"]],
+    details:[["Neutral and continuation","Neutral has a fixed score bias in each group. The previous forward/back and sideways choices get an extra continuation bias. The learned scores can outweigh either bias."],
+             ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. Minecraft resolves locomotion and contact, so attempted movement can be blocked. A separate linear value head predicts expected return for training."]],
+  },
+  voice: {
+    title:"Voice", shape:"36-feature steps → 257 pressure bands",
+    description:"An exploratory gate uses the latest shared encounter. A separate acoustic model learns from sounds heard in Hearth and generates pressure commands when the gate opens.",
+    pipeline:[["Heard sound","257 spectral bands"],["Convolutions compress time","36 features per step · 4× shorter"],["Causal prediction × 3","32 steps · 4 heads · width 96"],["Pressure commands","257 bands × 96 slices"]],
+    details:[["Two learned routes","The linear gate samples whether to make a sound. Its training signal includes whether another sound follows and changes in discomfort. The acoustic model learns reconstruction and next-step prediction from waveforms."],
+             ["Feedback through Hearth","Generated steps are expanded and passed through three convolutions to get pressure commands. Hearth renders them into sound, which can reach Ember’s ears and nearby residents."]],
+  },
+  forecast: {
+    title:"World prediction", shape:"148 → 256 → 2 × 4 × 128",
+    description:"The forecast learns how sensory representations may change after an issued effort. It works at two time horizons and uses a slowly updated sensory encoder as its target.",
+    pipeline:[["State and issued effort","128 + 20"],["Linear and GELU","256 features"],["Predict sensory features","2 horizons × 4 channels × 128"]],
+    details:[["Near and farther targets","The near head compares with the mean encoding 1–3 encounters later. The farther head compares with the mean at offsets 5–8."],
+             ["Learning signal","Cosine error brings the forecast toward the actual later encoding. A margin separates it from shuffled alternatives. A variation penalty discourages constant visual and body forecasts."]],
+  },
+  expression: {
+    title:"Print prediction", shape:"128-wide context → 257 symbol scores",
+    description:"The print head practices completing text from an encounter state and the preceding bytes. A model can get better at this task before it can use language in conversation.",
+    pipeline:[["Encounter context","Latest state"],["Earlier print","Byte and position embeddings"],["Causal block × 2","4 heads per block"],["Predict next symbol","256 bytes + end"]],
+    details:[["Training input","The current print channel is concealed in the fused encounter. The decoder receives the prefix of the actual text, with a causal mask that prevents reading later positions."],
+             ["What reaches Minecraft","The live learner trains the print head when it encounters text. Its Minecraft action loop sends bodily efforts and vocal pressure commands."]],
+  },
+  training: {
+    title:"Learning from experience", shape:"Replay of up to 8,192 transitions",
+    description:"The learner saves acknowledged efforts and the sensations that follow. Updates use windows of experience that stay within the same uninterrupted segment.",
+    pipeline:[["Observe and act","Senses and issued effort"],["Record the result","Next acknowledged sample"],["Replay encounter windows","Up to 24 encounters"],["Update model weights","AdamW"]],
+    details:[["One shared update","After each 64 recorded transitions, eligible replay windows train sensory forecasting, movement policy and value, and next-byte prediction where new print was visible."],
+             ["What affects movement learning","Relief from hunger contributes to reward. Actual movement gives more weight to visual novelty, and switching efforts incurs a small cost. Vocal practice has its own optimizer and experience."]],
+  },
+};
+
+const mindInputs = ["vision", "hearing", "body", "ink", "effort"];
+const mindOutputs = ["move", "voice", "forecast", "expression"];
+
+function mindPipeline(stages) {
+  const list = text("ol",null,"mind-pipeline");
+  list.setAttribute("aria-label","Layer sequence");
+  for (const [name,shape] of stages) {
+    const step = text("li");
+    step.append(text("strong",name),text("span",shape));
+    list.append(step);
+  }
+  return list;
+}
+
+function mindAttention() {
+  const panel = text("div",null,"mind-attention");
+  const label = text("label","Query position");
+  const chosen = text("output");
+  label.htmlFor = "mind-query";
+  label.append(chosen);
+  const query = document.createElement("input");
+  Object.assign(query,{id:"mind-query",type:"range",min:1,max:24,value:16});
+  const mask = document.createElement("canvas");
+  mask.width = mask.height = 288;
+  mask.setAttribute("role","img");
+  const paint = () => {
+    const index = Number(query.value);
+    chosen.textContent = `${index} of 24`;
+    mask.setAttribute("aria-label",`Causal attention mask for a full 24-encounter window. Row ${index} may attend to encounters 1 through ${index}.`);
+    const ctx = mask.getContext("2d");
+    ctx.clearRect(0,0,288,288);
+    for (let row=0; row<24; row++) {
+      for (let column=0; column<24; column++) {
+        ctx.fillStyle = column > row ? "#1a261f" : row === index-1 ? "#a5dbc0" : "#3c5a48";
+        ctx.fillRect(column*12,row*12,11,11);
+      }
+    }
+  };
+  query.addEventListener("input",paint);
+  panel.append(label,query,mask,text("span","Earlier keys → later keys  ·  highlight shows allowed positions", "mind-axis-label"));
+  paint();
+  return panel;
+}
+
+function mindControls() {
+  const controls = text("div",null,"mind-controls");
+  const choices = [["Head turn","Neutral","Left","Right"],["Head tilt","Neutral","Up","Down"],
+    ["Stride","Neutral","Forward","Back"],["Sidestep","Neutral","Left","Right"],
+    ["Jump","Neutral","Jump"],["Crouch","Neutral","Crouch"],["Reach","Neutral","Use"],["Touch","Neutral","Touch"]];
+  for (const [label,neutral,...options] of choices) {
+    const row = text("div",null,"mind-control");
+    row.append(text("strong",label),text("span",neutral,"mind-neutral"),...options.map(option=>text("span",option)));
+    controls.append(row);
+  }
+  return controls;
+}
+
+function mindMedia(id, width, height, name) {
+  const canvas = document.createElement("canvas");
+  Object.assign(canvas,{id,width,height,hidden:true});
+  canvas.className = "mind-picture";
+  canvas.setAttribute("role","img");
+  canvas.setAttribute("aria-label",name);
+  return canvas;
+}
+
+function openMindStage(stage) {
+  const selected = mindLayers[stage];
+  if (!selected) return;
+  mindStage = stage;
+  const isInput = mindInputs.includes(stage), isOutput = mindOutputs.includes(stage);
+  const route = new Set([stage,"fusion","timeline"]);
+  if (!isInput) mindInputs.forEach(input=>route.add(input));
+  if (!isOutput && !isInput) mindOutputs.forEach(output=>route.add(output));
+  document.querySelectorAll("[data-mind-stage]").forEach(button=>{
+    button.setAttribute("aria-pressed",String(button.dataset.mindStage === stage));
+    button.classList.toggle("on-route",route.has(button.dataset.mindStage));
+  });
+  document.querySelector(".mind-flow").classList.toggle("input-focus",isInput);
+  $("mind-detail-title").textContent = selected.title;
+  $("mind-shape").textContent = selected.shape;
+  $("mind-description").textContent = selected.description;
+  const diagram = $("mind-diagram");
+  diagram.replaceChildren(mindPipeline(selected.pipeline));
+  if (stage === "timeline") diagram.append(mindAttention());
+  if (stage === "move") diagram.append(mindControls());
+  if (stage === "vision") {
+    const label = text("figcaption","Waiting for the observer camera preview.","mind-diagram-label");
+    label.id = "mind-image-label";
+    const figure = text("figure",null,"mind-figure");
+    figure.append(mindMedia("mind-image",80,45,"Observer camera preview resized to 80 by 45 pixels"),label);
+    diagram.append(figure);
+  }
+  if (stage === "hearing") {
+    const label = text("figcaption","Waiting for a heard clip.","mind-diagram-label");
+    label.id = "mind-wave-label";
+    const figure = text("figure",null,"mind-figure");
+    figure.append(mindMedia("mind-wave",300,96,"Stereo waveform from the latest heard clip"),label);
+    const button = text("button","Play heard clip","mind-clip");
+    Object.assign(button,{type:"button",id:"mind-heard-play",disabled:true});
+    button.onclick = () => replaySound(`/api/minecraft/hearing/${game.senses.heard_sequence}`);
+    diagram.append(figure,button);
+  }
+  if (stage === "voice") {
+    const button = text("button","Play latest vocalization","mind-clip");
+    Object.assign(button,{type:"button",id:"mind-voice-play",disabled:true});
+    button.onclick = () => replaySound("/api/minecraft/voice");
+    diagram.append(button);
+  }
+  if (stage === "body") {
+    const readings = text("dl",null,"mind-data");
+    readings.id = "mind-body-live";
+    readings.setAttribute("aria-label","Latest observed body inputs");
+    diagram.append(readings);
+  }
+  if (stage === "ink") {
+    const readings = text("div",null,"mind-bytes");
+    readings.id = "mind-ink-live";
+    readings.setAttribute("aria-label","Latest observed print bytes in hexadecimal");
+    diagram.append(readings);
+  }
+  const details = $("mind-steps");
+  details.replaceChildren();
+  for (const [title,description] of selected.details) {
+    const row = text("div",null,"mind-step");
+    row.append(text("dt",title),text("dd",description));
+    details.append(row);
+  }
+  if (game) paintMindObservation(game);
+}
+
+async function paintMindPicture(senses,capture) {
+  const canvas = $("mind-image");
+  if (!canvas || senses?.frame == null || canvas.dataset.frame === String(senses.frame)) return;
+  if (capture?.displayStride === 0 && !canvas.hidden) {
+    $("mind-image-label").textContent = "Last observer preview · camera display paused";
+    return;
+  }
+  canvas.dataset.frame = String(senses.frame);
+  try {
+    const response = await fetch("/api/minecraft/view",{headers});
+    if (!response.ok) throw Error("Observer preview unavailable");
+    const bitmap = await createImageBitmap(await response.blob());
+    if (canvas.isConnected && canvas.dataset.frame === String(senses.frame)) {
+      canvas.getContext("2d").drawImage(bitmap,0,0,canvas.width,canvas.height);
+      canvas.hidden = false;
+      $("mind-image-label").textContent = capture?.displayStride === 0
+        ? "Last observer preview · camera display paused" : "Observer preview · shown at the learner’s 80 × 45 resolution";
+    }
+    bitmap.close();
+  } catch {
+    if (canvas.dataset.frame === String(senses.frame)) delete canvas.dataset.frame;
+  }
+}
+
+function drawMindWave(canvas, buffer) {
+  const wav = new DataView(buffer);
+  let channels, data, length;
+  for (let cursor = 12; cursor+8 <= wav.byteLength;) {
+    const size = wav.getUint32(cursor+4,true), start = cursor+8;
+    const id = wav.getUint32(cursor);
+    if (start+size > wav.byteLength) break;
+    if (id === 0x666d7420 && size >= 16 && wav.getUint16(start,true) === 1 && wav.getUint16(start+14,true) === 16) {
+      channels = wav.getUint16(start+2,true);
+    }
+    if (id === 0x64617461) { data = start; length = size; break; }
+    cursor = start+size+(size%2);
+  }
+  if (channels !== 2 || !length || length % (2*channels)) return false;
+  const {width,height} = canvas, frames = length/(2*channels);
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0,0,width,height);
+  for (let channel=0; channel<channels; channel++) {
+    const middle = height/4 + channel*height/2;
+    ctx.strokeStyle = channel ? "#efb98e" : "#a5dbc0";
+    ctx.beginPath();
+    for (let x=0; x<width; x++) {
+      const first = Math.floor(x*frames/width), end = Math.min(frames,Math.ceil((x+1)*frames/width));
+      let low = 0, high = 0;
+      for (let index=first; index<end; index++) {
+        const sample = wav.getInt16(data+(index*channels+channel)*2,true)/32768;
+        low = Math.min(low,sample);
+        high = Math.max(high,sample);
+      }
+      ctx.moveTo(x+0.5,middle-low*(height/4-2));
+      ctx.lineTo(x+0.5,middle-high*(height/4-2)-0.5);
+    }
+    ctx.stroke();
+  }
+  return true;
+}
+
+async function paintMindHearing(sequence) {
+  const canvas = $("mind-wave");
+  if (!canvas) return;
+  $("mind-heard-play").disabled = !(sequence >= 0);
+  if (!(sequence >= 0) || canvas.dataset.sequence === String(sequence)) return;
+  canvas.dataset.sequence = String(sequence);
+  try {
+    const response = await fetch(`/api/minecraft/hearing/${sequence}`,{headers});
+    if (!response.ok) return;
+    const wav = await response.arrayBuffer();
+    if (!canvas.isConnected || canvas.dataset.sequence !== String(sequence)) return;
+    canvas.hidden = !drawMindWave(canvas,wav);
+    $("mind-wave-label").textContent = canvas.hidden ? "Waveform unavailable for this clip." : "Last heard clip · left above, right below";
+  } catch {
+    delete canvas.dataset.sequence;
+  }
+}
+
+function paintMindObservation({state,senses,capture,learner,vocal}) {
+  $("mind-tick").textContent = state.tick?.toLocaleString() ?? "—";
+  $("mind-frame").textContent = senses?.frame?.toLocaleString() ?? "—";
+  $("mind-updates").textContent = learner?.updates?.toLocaleString() ?? "—";
+  const checkpoint = JSON.stringify(learner);
+  if (checkpoint !== mindCheckpoint) {
+    showLearner($("minecraft-mind-status"),learner);
+    mindCheckpoint = checkpoint;
+  }
+  if (mindStage === "vision") paintMindPicture(senses,capture);
+  if (mindStage === "hearing") paintMindHearing(senses?.heard_sequence);
+  if (mindStage === "voice") $("mind-voice-play").disabled = !vocal;
+  if (mindStage === "body") {
+    const panel = $("mind-body-live");
+    const body = senses?.body;
+    panel.replaceChildren();
+    if (!body) {
+      panel.append(text("div","Waiting for body sensations."));
+      return;
+    }
+    const values = [["Sideways velocity",body[0].toFixed(3)],["Vertical velocity",body[1].toFixed(3)],
+      ["Forward velocity",body[2].toFixed(3)],["On floor",body[3] ? "Yes" : "No"],
+      ["Side contact",body[4] ? "Yes" : "No"],["Being carried",body[5] ? "Yes" : "No"],
+      ["Felt hunger",`${Math.round(100*body[6])}%`]];
+    for (const [label,value] of values) {
+      const row = text("div");
+      row.append(text("dt",label),text("dd",value));
+      panel.append(row);
+    }
+  }
+  if (mindStage === "ink") {
+    const panel = $("mind-ink-live");
+    const encoded = senses?.text;
+    if (panel.dataset.print === (encoded ?? "")) return;
+    panel.dataset.print = encoded ?? "";
+    panel.replaceChildren();
+    if (encoded) {
+      const bytes = Uint8Array.from(atob(encoded),byte=>byte.charCodeAt(0)).slice(0,96);
+      const decoded = text("p",new TextDecoder().decode(bytes),"mind-print-readout");
+      panel.append(decoded,text("span","Begin"));
+      for (const byte of bytes) panel.append(text("span",byte.toString(16).padStart(2,"0")));
+      panel.append(text("span","End"));
+    } else panel.append(text("p","No sign text in the current observation."));
+  }
+}
+
+function showResources(panel, state, senses) {
   const body = state.ember_resources;
   panel.replaceChildren();
   if (!body) {
@@ -383,8 +729,10 @@ function showResources(panel, state) {
   const readings = text("div",null,"resource-readings");
   measure(readings,"Time of day",state.phase);
   measure(readings,"Hearth date", `Year ${state.year} · Month ${state.month} · Day ${state.day} · ${state.season}`);
-  measure(readings,"Food", `${body.food} / 20`);
+  measure(readings,"Food level", `${body.food} / 20`);
+  if (senses?.body) measure(readings,"Felt hunger", `${Math.round(100*senses.body[6])}%`);
   measure(readings,"Food reserve", body.saturation.toFixed(1));
+  if (body.can_walk === false) measure(readings,"Movement", "Too hungry to walk");
   measure(readings,"Health", `${body.health.toFixed(1)} / ${body.max_health}`);
   panel.append(readings,text("h4","Inventory"));
   if (!body.inventory.length) panel.append(text("p","Empty"));
@@ -505,10 +853,24 @@ $("views").addEventListener("click",event=>{
   const button=event.target.closest("[data-view]");
   if(button) select(button.dataset.view);
 });
+$("minecraft-mind").addEventListener("click",event=>{
+  const button = event.target.closest("[data-mind-stage]");
+  if (!button) return;
+  openMindStage(button.dataset.mindStage);
+  if (matchMedia("(max-width:995px)").matches) {
+    $("mind-detail").scrollIntoView({block:"start"});
+    $("mind-detail-title").focus({preventScroll:true});
+  }
+});
+openMindStage(mindStage);
 fetch("/api/deck").then(async response=>{
   if(!response.ok) throw Error("Hearth did not return its list of sessions.");
   const {benches,minecraft}=await response.json();
   voxelDeck = minecraft === true;
+  if (voxelDeck && access && benches.includes("inside")) {
+    $("mind-earlier").href = `/bench/inside/#${new URLSearchParams({access})}`;
+    $("mind-earlier").hidden = false;
+  }
   ready = voxelDeck ? new Set(["minecraft","inside","learning","resources"]) : new Set([...benches,"learning","design"]);
   document.querySelectorAll("[data-view]").forEach(button=>{button.hidden=!ready.has(button.dataset.view);});
   select(ready.has(start.get("view")) ? start.get("view") : voxelDeck ? "minecraft" : "town");
