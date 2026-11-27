@@ -217,8 +217,20 @@ def decision(giver, actor, current, town, heard, prior, weather):
             "take care of this before an outing. "
             "The errand continues while you talk. Choose 'stop meal errand' if you need to abandon it. "
             "If she doesn't answer, offer something she can see or try and give her time. "
+            "If you've just made the same offer and it got no response, change what you do. Move closer if you "
+            "cannot reach, give her space to try, or start a different shared activity. "
             "A portion you put down gives her a chance to try on her own."
         )
+    hunger = (current.get("felt") or {}).get("hunger", 0)
+    if hunger >= 0.9:
+        if meal == "Bringing food to Ember":
+            instruction += " Your hunger is now severe. Stop the current errand to make time for your own meal."
+        elif not meal and held:
+            instruction += " Your hunger is now severe and you have food in hand. Eat that portion now before continuing your plans."
+        elif not held and not current.get("can_walk", True):
+            instruction += " Your hunger has left you unable to walk. Ask someone within earshot to bring you food."
+        elif not meal:
+            instruction += " Your hunger is now severe. Choose 'get a meal' while you can still walk."
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
                 "nearby_people": nearby, "nearby_objects": objects, "heard_here": list(heard),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
@@ -301,7 +313,7 @@ def main():
                     try:
                         turn = pending[name].result()
                         submit(home, turn)
-                        prior[name].append({key: turn[key] for key in ("goal", "visit", "say")})
+                        prior[name].append({key: turn[key] for key in ("goal", "visit", "say", "food")})
                         completed += 1
                         print(json.dumps({"tick":tick, **turn}, ensure_ascii=False), flush=True)
                     except (OSError, RuntimeError, KeyError, ValueError) as error:
