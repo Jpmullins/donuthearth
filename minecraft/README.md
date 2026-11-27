@@ -18,7 +18,7 @@ Start the Fabric server from that directory with its own save. Run `function hea
   --microphone runs/minecraft-client/config/hearth-agent
 ```
 
-The resident process sees what each resident can see or hear nearby, their own bodily sensations, their agenda, and their recent decisions. Movement goes through Minecraft's navigation. Feeding requires a piece of food in Mara's hand and physical reach. The game consumes the piece and updates Ember's actual hunger meter.
+The resident process sees what each resident can see or hear nearby, their own bodily sensations, their agenda, and their recent decisions. Movement goes through Minecraft's navigation. Feeding requires Mara to carry a piece of food and be within reach of Ember. The game consumes the piece and updates Ember's actual hunger meter.
 
 ## Observe and connect a learner
 

@@ -79,6 +79,13 @@ function select(next) {
     node.addEventListener("load",()=>{
       const inner = node.contentDocument;
       if (!inner?.body) return;
+      if (voxelDeck && name === "inside") {
+        const probe = inner.getElementById("show-language");
+        if (probe) {
+          probe.click();
+          probe.parentElement.hidden = true;
+        }
+      }
       const size = () => {
         if (!node.hidden) {
           const height = Math.ceil(inner.body.getBoundingClientRect().height);
@@ -155,6 +162,7 @@ async function loadMinecraft() {
       row.append(text("strong",actor.name),
         text("small",actor.goal?.intent || "Waiting for a turn"),
         text("small",actor.plan ? `Plan · ${actor.plan.visit}` : ""));
+      if (actor.felt) row.append(text("small",`Discomfort ${Math.round(100*actor.felt.discomfort)}% · Effort ${Math.round(100*actor.felt.exertion)}%`));
       roster.append(row);
     }
     $("minecraft-events").replaceChildren(...state.events.slice(-8).reverse().map(event=>

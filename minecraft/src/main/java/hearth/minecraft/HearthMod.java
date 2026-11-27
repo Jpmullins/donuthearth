@@ -16,7 +16,6 @@ import net.minecraft.block.entity.SignBlockEntity;
 import net.minecraft.command.argument.EntityAnchorArgumentType;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.FoodComponent;
-import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.passive.VillagerEntity;
 import net.minecraft.entity.decoration.DisplayEntity;
 import net.minecraft.item.ItemStack;
@@ -295,8 +294,8 @@ public final class HearthMod implements ModInitializer {
 
     private void useFood(ServerWorld world, VillagerEntity resident, ServerPlayerEntity learner, String option) {
         if (option == null || option.isBlank()) return;
-        ItemStack portion = resident.getMainHandStack();
-        if ("take food".equals(option) && portion.isEmpty()) {
+        int held = foodSlot(resident);
+        if ("take food".equals(option) && held < 0) {
             for (Place place : places.values()) {
                 for (int[] at : place.containers()) {
                     if (resident.squaredDistanceTo(at[0] + 0.5, at[1], at[2] + 0.5) > 9
@@ -304,7 +303,13 @@ public final class HearthMod implements ModInitializer {
                     for (int slot = 0; slot < storage.size(); slot++) {
                         if (storage.getStack(slot).contains(DataComponentTypes.FOOD)) {
                             ItemStack taken = storage.removeStack(slot, 1);
-                            resident.equipStack(EquipmentSlot.MAINHAND, taken);
+                            ItemStack remaining = resident.getInventory().addStack(taken);
+                            if (!remaining.isEmpty()) {
+                                ItemStack stayed = storage.getStack(slot);
+                                if (stayed.isEmpty()) storage.setStack(slot, remaining);
+                                else stayed.increment(remaining.getCount());
+                                return;
+                            }
                             storage.markDirty();
                             event(world, resident, "food", "Took " + taken.getName().getString() + " from the stock.");
                             return;
@@ -314,23 +319,31 @@ public final class HearthMod implements ModInitializer {
             }
             return;
         }
+        if (held < 0) return;
+        ItemStack portion = resident.getInventory().getStack(held);
         FoodComponent nutrition = portion.get(DataComponentTypes.FOOD);
         if (nutrition == null) return;
         String food = portion.getName().getString();
         if ("eat".equals(option)) {
             Physiology felt = bodies.computeIfAbsent(resident.getName().getString(), unused -> new Physiology());
             felt.nourishment = Math.min(20.0, felt.nourishment + nutrition.nutrition());
-            resident.equipStack(EquipmentSlot.MAINHAND, resident.eatFood(world, portion, nutrition));
+            resident.eatFood(world, resident.getInventory().removeStack(held, 1), nutrition);
             event(world, resident, "food", "Ate " + food + ".");
         } else if ("feed Ember".equals(option) && "Mara".equals(resident.getName().getString())
                 && learner != null && resident.squaredDistanceTo(learner) <= 6.25 && resident.canSee(learner)) {
-            resident.equipStack(EquipmentSlot.MAINHAND, learner.eatFood(world, portion, nutrition));
+            learner.eatFood(world, resident.getInventory().removeStack(held, 1), nutrition);
             event(world, resident, "feeding", "Fed Ember " + food + ".");
         } else if ("set food down".equals(option)) {
-            resident.dropStack(portion.copy());
-            resident.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+            resident.dropStack(resident.getInventory().removeStack(held, 1));
             event(world, resident, "food", "Set down " + food + ".");
         }
+    }
+
+    private int foodSlot(VillagerEntity resident) {
+        for (int slot = 0; slot < resident.getInventory().size(); slot++) {
+            if (resident.getInventory().getStack(slot).contains(DataComponentTypes.FOOD)) return slot;
+        }
+        return -1;
     }
 
     static String shortText(String input, int max) {
@@ -421,7 +434,8 @@ public final class HearthMod implements ModInitializer {
             Physiology body = bodies.computeIfAbsent(name, unused -> new Physiology());
             person.add("felt", JSON.toJsonTree(Map.of("discomfort",Math.max(0, (18 - body.nourishment) / 18),
                 "chill",body.chill,"exertion",body.exertion,"soreness",body.soreness)));
-            if (!actor.getMainHandStack().isEmpty()) person.addProperty("in_hand",actor.getMainHandStack().getName().getString());
+            int portion = foodSlot(actor);
+            if (portion >= 0) person.addProperty("carrying_food",actor.getInventory().getStack(portion).getName().getString());
             if (agendas.has(name)) person.add("plan", agendas.getAsJsonArray(name).get(phase));
             if (goals.containsKey(name)) person.add("goal", JSON.toJsonTree(goals.get(name)));
             person.addProperty("moving", !actor.getNavigation().isIdle());

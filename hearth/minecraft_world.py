@@ -91,7 +91,7 @@ def household(location, board, families, enclosed, number):
         for row in (z0,z1):
             commands.append(fill((x0+3,FLOOR+2,row),(x0+5,FLOOR+3,row),"minecraft:glass"))
         if door_x == x0:
-            commands.append(fill((x0-2,FLOOR,door_z),(x0+1,FLOOR,door_z+1),"minecraft:gravel"))
+            commands.append(fill((x0-2,FLOOR,door_z),(x0+1,FLOOR,door_z+1),"minecraft:cobblestone"))
     else:
         commands[0] = fill((x0, FLOOR, z0), (x1, FLOOR, z1), "minecraft:grass_block")
     commands.append(sign(*board, location.name))
@@ -102,6 +102,7 @@ def household(location, board, families, enclosed, number):
             f'{{Slot:{index}b,id:"{asset(item)}",count:1,components:{{"minecraft:custom_name":{snbt_text(item.name)}}}}}'
             for index, item in enumerate(items)
         )
+        commands.append(setblock(sx, FLOOR+1, sz, "minecraft:air"))
         commands.append(setblock(sx, FLOOR+1, sz, f"minecraft:barrel[facing=up]{{Items:[{entries}]}}"))
         containers.append([sx,FLOOR+1,sz])
     gather = stock(families, 6, number * 9)
@@ -125,12 +126,19 @@ def terrain(width, height):
     commands = []
     for z in range(0,height,24):
         commands.append(fill((0,FLOOR,z),(width-1,FLOOR,min(z+23,height-1)),FOUNDATION))
-    for x0,z0,x1,z1 in ((0,18,width-1,21),(29,0,32,height-1),(0,59,width-1,62),
-                      (0,104,width-1,107),(77,0,78,height-1),(153,0,154,height-1),(187,0,188,height-1)):
-        commands.append(fill((x0,FLOOR,z0),(x1,FLOOR,z1),"minecraft:gravel"))
-    commands.append(fill((27,FLOOR,14),(39,FLOOR,23),"minecraft:stone_bricks"))
+    commands.extend(paths(width,height))
     for x, z in ((21,20),(30,24),(35,19),(49,19),(65,18),(103,60),(147,60),(154,96),(188,107)):
         commands.extend((setblock(x,FLOOR+1,z,"minecraft:oak_fence"),setblock(x,FLOOR+2,z,"minecraft:lantern")))
+    return commands
+
+
+def paths(width,height):
+    commands = []
+    for x0,z0,x1,z1 in ((0,18,width-1,21),(29,0,32,height-1),(0,59,width-1,62),
+                      (0,104,width-1,107),(77,0,78,height-1),(153,0,154,height-1),(187,0,188,height-1)):
+        commands.append(fill((x0,FLOOR,z0),(x1,FLOOR,z1),"minecraft:cobblestone"))
+    commands.append(fill((27,FLOOR,14),(39,FLOOR,23),"minecraft:stone_bricks"))
+    commands.append(fill((59,FLOOR-1,90),(91,FLOOR-1,93),"minecraft:mud"))
     return commands
 
 
@@ -142,7 +150,7 @@ def orchard_and_water():
             commands.append(fill((x-2,FLOOR+4,z-2),(x+2,FLOOR+5,z+2),"minecraft:oak_leaves[persistent=true]"))
             commands.append(setblock(x,FLOOR+6,z,"minecraft:oak_leaves[persistent=true]"))
     commands.append(fill((59,FLOOR,90),(91,FLOOR,93),"minecraft:water"))
-    commands.append(fill((59,FLOOR-1,90),(91,FLOOR-1,93),"minecraft:sand"))
+    commands.append(fill((59,FLOOR-1,90),(91,FLOOR-1,93),"minecraft:mud"))
     commands.append(fill((164,FLOOR,123),(203,FLOOR,127),"minecraft:water"))
     commands.append(fill((164,FLOOR-1,123),(203,FLOOR-1,127),"minecraft:clay"))
     commands.append(sign(54,87,"Riverbank","Wet stones"))
@@ -173,10 +181,11 @@ def export(root):
     overview["places"].append({"name":"Square","bounds":[27,14,39,23],"door":[30,65,18],
                                 "notice":[31,65,20],"rooms":False,"containers":[[28,65,20]],"original_stock":["bread"]})
     portions = ",".join(f'{{Slot:{index}b,id:"minecraft:bread",count:1}}' for index in range(8))
-    square = [sign(31,20,"Hearth","Town square"), sign(31,22,"Calendar"),
+    square = [sign(31,20,"Hearth","Town square"), sign(31,22,"Calendar"), setblock(28,65,20,"minecraft:air"),
               setblock(28,65,20,f'minecraft:barrel[facing=up]{{Items:[{portions}]}}'),
               "difficulty easy"]
     (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
+    (functions / "paths.mcfunction").write_text("\n".join(paths(width,height))+"\n")
     init = (
         "gamerule doMobSpawning false", "gamerule fallDamage false", "gamerule fireDamage false",
         "gamerule drowningDamage false", "gamerule mobGriefing false", "difficulty easy",

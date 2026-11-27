@@ -6,6 +6,11 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.DisconnectedScreen;
+import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
+import net.minecraft.client.network.ServerAddress;
+import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.option.Perspective;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.util.math.MathHelper;
@@ -36,6 +41,7 @@ public final class HearthClient implements ClientModInitializer {
     private double sensation;
     private long newestCommand = -1;
     private long latestSound = -1;
+    private int disconnectedTicks;
 
     @Override
     public void onInitializeClient() {
@@ -51,7 +57,17 @@ public final class HearthClient implements ClientModInitializer {
     }
 
     private void tick(MinecraftClient client) {
-        if (client.player == null || client.world == null) return;
+        if (client.player == null || client.world == null) {
+            String server = System.getProperty("hearth.agentServer");
+            if (server != null && server.startsWith("127.0.0.1:") && client.isFinishedLoading() &&
+                    (client.currentScreen instanceof TitleScreen || client.currentScreen instanceof DisconnectedScreen) &&
+                    ++disconnectedTicks % 100 == 0) {
+                ConnectScreen.connect(new TitleScreen(), client, ServerAddress.parse(server),
+                    new ServerInfo("Hearth",server,ServerInfo.ServerType.OTHER), true, null);
+            }
+            return;
+        }
+        disconnectedTicks = 0;
         client.options.hudHidden = true;
         client.options.setPerspective(Perspective.FIRST_PERSON);
         if (holding > 0 && --holding == 0) release(client);

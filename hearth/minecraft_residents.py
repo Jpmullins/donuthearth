@@ -72,7 +72,7 @@ def decision(giver, actor, current, town, heard, prior, weather):
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
                 "nearby_people": nearby, "nearby_objects": objects, "heard_here": list(heard),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
-                "what_you_hold": current.get("in_hand")}
+                "food_you_are_carrying": current.get("carrying_food")}
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     reply = giver.respond(instruction, json.dumps(evidence, ensure_ascii=False), schema)
     return {**reply, "resident": actor.name}
