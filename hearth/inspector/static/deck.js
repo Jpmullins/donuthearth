@@ -15,6 +15,7 @@ let voxelDeck = false;
 let frameUrl;
 let hearing;
 let hearingUrl;
+let liveAudio;
 
 function text(tag, content, name) {
   const output = document.createElement(tag);
@@ -43,7 +44,10 @@ function readout(data) {
 
 function select(next) {
   if (next === view || !ready.has(next)) return;
-  if (view === "minecraft" && game && !game.state.paused) sendMinecraftControl({operation:"pause"});
+  if (view === "minecraft") {
+    if (game && !game.state.paused) sendMinecraftControl({operation:"pause"});
+    stopListening();
+  }
   if (frames.has(view)) {
     frames.get(view).node.contentWindow.postMessage({kind:"hearth-suspend"},location.origin);
     frames.get(view).node.hidden = true;
@@ -57,10 +61,11 @@ function select(next) {
     if (button.dataset.view === view) button.setAttribute("aria-current","page");
     else button.removeAttribute("aria-current");
   });
-  const world = !["inside","design","learning"].includes(view);
+  const world = !["inside","design","learning","resources"].includes(view);
   $("readouts").hidden = !world;
   $("learning").hidden = view !== "learning";
   $("minecraft").hidden = view !== "minecraft";
+  $("resources").hidden = view !== "resources";
   $("minecraft-mind").hidden = !voxelDeck || view !== "inside";
   if (view === "minecraft") {
     readout({});
@@ -73,7 +78,7 @@ function select(next) {
     loadMeasurements();
     return;
   }
-  if (view === "inside" && voxelDeck) {
+  if (view === "resources" || (view === "inside" && voxelDeck)) {
     connection("Model inspection");
     loadMinecraft();
     return;
@@ -112,27 +117,32 @@ function select(next) {
 function printMap(atlas, state) {
   const canvas = $("minecraft-map"), ctx = canvas.getContext("2d");
   const width = canvas.width, height = canvas.height, pad = 14;
-  const sx = (width - pad * 2) / atlas.width, sz = (height - pad * 2) / atlas.depth;
+  const verge = atlas.verge || 0;
+  const sx = (width - pad * 2) / (atlas.width + 2 * verge);
+  const sz = (height - pad * 2) / (atlas.depth + 2 * verge);
+  const atX = x => pad + (x + verge) * sx;
+  const atZ = z => pad + (z + verge) * sz;
   ctx.clearRect(0,0,width,height);
   ctx.strokeStyle = "#354437";ctx.lineWidth = 1;
-  for (let x=0; x<atlas.width; x+=16) {
-    ctx.beginPath();ctx.moveTo(pad+x*sx,pad);ctx.lineTo(pad+x*sx,height-pad);ctx.stroke();
+  for (let x=-verge; x<atlas.width+verge; x+=16) {
+    ctx.beginPath();ctx.moveTo(atX(x),pad);ctx.lineTo(atX(x),height-pad);ctx.stroke();
   }
-  for (let z=0; z<atlas.depth; z+=16) {
-    ctx.beginPath();ctx.moveTo(pad,pad+z*sz);ctx.lineTo(width-pad,pad+z*sz);ctx.stroke();
+  for (let z=-verge; z<atlas.depth+verge; z+=16) {
+    ctx.beginPath();ctx.moveTo(pad,atZ(z));ctx.lineTo(width-pad,atZ(z));ctx.stroke();
   }
   ctx.font = "12px system-ui";ctx.textAlign = "center";ctx.textBaseline = "middle";
   for (const district of atlas.places) {
     const [left,top,right,bottom] = district.bounds;
-    const x=pad+left*sx,z=pad+top*sz,w=(right-left+1)*sx,h=(bottom-top+1)*sz;
+    const x=atX(left),z=atZ(top),w=(right-left+1)*sx,h=(bottom-top+1)*sz;
     ctx.fillStyle = district.rooms ? "#2e4637" : "#3a4430";
     ctx.fillRect(x,z,w,h);ctx.strokeStyle = "#607661";ctx.strokeRect(x+.5,z+.5,w-1,h-1);
     ctx.fillStyle = "#e6eee5";ctx.fillText(district.name,x+w/2,z+h/2,w-5);
   }
-  const persons={Mara:"#a8dfbc",Iona:"#f0b481",Nell:"#cabae3",Idris:"#a1bfdb"};
+  const persons={Mara:"#a8dfbc",Iona:"#f0b481",Nell:"#cabae3",Idris:"#a1bfdb",Ember:"#f2dd89"};
+  const tracked = state.ember ? [...state.residents,{name:"Ember",position:state.ember}] : state.residents;
   ctx.font = "bold 12px system-ui";ctx.textAlign = "left";
-  for (const person of state.residents) {
-    const [east,,south] = person.position, x=pad+east*sx,y=pad+south*sz;
+  for (const person of tracked) {
+    const [east,,south] = person.position, x=atX(east),y=atZ(south);
     ctx.fillStyle = persons[person.name] || "#cbd9c9";
     ctx.beginPath();ctx.arc(x,y,6,0,Math.PI*2);ctx.fill();
     ctx.strokeStyle="#13221a";ctx.lineWidth=3;
@@ -141,7 +151,7 @@ function printMap(atlas, state) {
 }
 
 async function loadMinecraft() {
-  if (loadingGame || !voxelDeck || !["minecraft","inside"].includes(view) || !access) return;
+  if (loadingGame || !voxelDeck || !["minecraft","inside","resources"].includes(view) || !access) return;
   loadingGame = true;
   try {
     const response = await fetch("/api/minecraft",{headers});
@@ -149,6 +159,11 @@ async function loadMinecraft() {
     game = await response.json();
     if (view === "inside") {
       showLearner($("minecraft-mind-status"),game.learner);
+      return;
+    }
+    if (view === "resources") {
+      connection(game.state.paused ? "World paused" : "World running", !game.state.paused);
+      showResources($("resources-window"),game.state);
       return;
     }
     if (view !== "minecraft") return;
@@ -164,6 +179,7 @@ async function loadMinecraft() {
     const preview = capture?.displayStride !== 0;
     $("minecraft-preview-note").hidden = !ember || preview;
     $("minecraft-date").textContent = `Year ${state.year} · Month ${state.month} · Day ${state.day} · ${state.phase}`;
+    showResources($("minecraft-resources"),state);
     const stock = Object.values(state.inventory).reduce((left,right)=>left+right,0);
     $("minecraft-stock").textContent = `${atlas.places.length} places · ${stock.toLocaleString()} items in working containers`;
     const sensed=$("minecraft-sensed");
@@ -177,6 +193,9 @@ async function loadMinecraft() {
       }
     } else sensed.append(text("p","Waiting for the learner client."));
     $("minecraft-hearing").hidden = !(senses?.heard_sequence>=0);
+    $("minecraft-listen").disabled = !ember;
+    $("minecraft-voice").hidden = !game.vocal;
+    queueHeard(senses?.heard_sequence);
     showLearner($("minecraft-learner"),learner);
     printMap(atlas,state);
     const roster=$("minecraft-cast");roster.replaceChildren();
@@ -209,7 +228,7 @@ async function loadMinecraft() {
       $("minecraft-view-status").hidden = false;
     }
   } catch(error) {
-    if(["minecraft","inside"].includes(view)) showError(error.message);
+    if(["minecraft","inside","resources"].includes(view)) showError(error.message);
   } finally { loadingGame=false; }
 }
 
@@ -226,6 +245,11 @@ async function sendMinecraftControl(payload) {
 
 $("minecraft-play").onclick=()=>sendMinecraftControl({operation:game?.state.paused?"play":"pause"});
 $("minecraft-step").onclick=()=>sendMinecraftControl({operation:"step"});
+$("open-resources").onclick=()=>{
+  const url = new URL(location.href);
+  url.hash = new URLSearchParams({access,view:"resources"});
+  window.open(url.href,"hearth-resources","popup,width=460,height=620");
+};
 $("minecraft-rate").onchange=async event=>{
   const control=event.target;
   control.disabled=true;
@@ -238,9 +262,71 @@ $("minecraft-training").onchange=async event=>{
   await sendMinecraftControl({operation:"capture",training:control.checked});
   control.disabled=false;
 };
-$("minecraft-hearing").onclick=async ()=>{
+function stopListening() {
+  if (liveAudio) {
+    const audio = liveAudio;
+    liveAudio = null;
+    audio.context.close().catch(()=>{});
+  }
+  $("minecraft-listen").setAttribute("aria-pressed","false");
+  $("minecraft-listen").textContent = "Listen live";
+}
+
+async function queueHeard(newest) {
+  const player = liveAudio;
+  if (!player || player.loading || !(newest >= 0)) return;
+  if (player.sequence > newest) player.sequence = newest - 1;
+  if (newest <= player.sequence) return;
+  player.loading = true;
   try {
-    const rec=await fetch("/api/minecraft/hearing",{headers});
+    for (let sequence = Math.max(player.sequence + 1, newest - 5); sequence <= newest; sequence++) {
+      if (liveAudio !== player) break;
+      const response = await fetch(`/api/minecraft/hearing/${sequence}`,{headers});
+      if (response.ok) {
+        const sound = await player.context.decodeAudioData(await response.arrayBuffer());
+        if (liveAudio !== player) break;
+        const wave = player.context.createBufferSource();
+        wave.buffer = sound;
+        wave.connect(player.context.destination);
+        const now = player.context.currentTime;
+        // Keep playback at a natural rate without leaving the observer far behind fast capture.
+        if (player.next - now > 3 && sequence < newest) {
+          player.sequence = sequence;
+          continue;
+        }
+        const start = Math.max(now + 0.04, Math.min(player.next, now + 3));
+        wave.start(start);
+        player.next = start + sound.duration;
+      }
+      player.sequence = sequence;
+    }
+  } catch(error) {
+    if (liveAudio === player) showError(error.message);
+  } finally {
+    player.loading = false;
+  }
+}
+
+$("minecraft-listen").onclick=async ()=>{
+  if (liveAudio) {
+    stopListening();
+    return;
+  }
+  try {
+    if (hearing) hearing.pause();
+    const context = new AudioContext();
+    await context.resume();
+    const sequence = game?.senses?.heard_sequence ?? -1;
+    liveAudio = {context, sequence, next:0, loading:false};
+    $("minecraft-listen").setAttribute("aria-pressed","true");
+    $("minecraft-listen").textContent = "Mute live audio";
+  } catch(error) {showError(error.message);}
+};
+
+async function replaySound(url) {
+  try {
+    stopListening();
+    const rec=await fetch(url,{headers});
     if(!rec.ok) throw Error("Ember’s latest audio is unavailable.");
     if(hearing) hearing.pause();
     if(hearingUrl) URL.revokeObjectURL(hearingUrl);
@@ -248,7 +334,10 @@ $("minecraft-hearing").onclick=async ()=>{
     hearing=new Audio(hearingUrl);
     await hearing.play();
   } catch(error) {showError(error.message);}
-};
+}
+
+$("minecraft-hearing").onclick=()=>replaySound("/api/minecraft/hearing");
+$("minecraft-voice").onclick=()=>replaySound("/api/minecraft/voice");
 setInterval(loadMinecraft,650);
 
 window.addEventListener("message",event=>{
@@ -277,7 +366,34 @@ function showLearner(panel, learner) {
   measure(panel,"Weight updates",learner.updates.toLocaleString());
   measure(panel,"Speech clips heard",learner.heard.toLocaleString());
   measure(panel,"Print encounters",learner.pages.toLocaleString());
+  if (learner.voice) {
+    measure(panel,"Vocal practice updates",learner.voice.updates.toLocaleString());
+    measure(panel,"Own sounds heard",learner.heard_self.toLocaleString());
+  }
   if (learner.parameters) measure(panel,"Trainable parameters",learner.parameters.toLocaleString());
+}
+
+function showResources(panel, state) {
+  const body = state.ember_resources;
+  panel.replaceChildren();
+  if (!body) {
+    panel.append(text("p","Waiting for Ember’s body readings."));
+    return;
+  }
+  const readings = text("div",null,"resource-readings");
+  measure(readings,"Time of day",state.phase);
+  measure(readings,"Hearth date", `Year ${state.year} · Month ${state.month} · Day ${state.day} · ${state.season}`);
+  measure(readings,"Food", `${body.food} / 20`);
+  measure(readings,"Food reserve", body.saturation.toFixed(1));
+  measure(readings,"Health", `${body.health.toFixed(1)} / ${body.max_health}`);
+  panel.append(readings,text("h4","Inventory"));
+  if (!body.inventory.length) panel.append(text("p","Empty"));
+  else {
+    for (const item of body.inventory) {
+      const held = item.slot === body.selected_slot || item.slot === 40;
+      measure(panel,item.name,`${item.count}×${held ? " · In hand" : ""}`);
+    }
+  }
 }
 
 function plot(records) {
@@ -393,7 +509,7 @@ fetch("/api/deck").then(async response=>{
   if(!response.ok) throw Error("Hearth did not return its list of sessions.");
   const {benches,minecraft}=await response.json();
   voxelDeck = minecraft === true;
-  ready = voxelDeck ? new Set(["minecraft","inside","learning"]) : new Set([...benches,"learning","design"]);
+  ready = voxelDeck ? new Set(["minecraft","inside","learning","resources"]) : new Set([...benches,"learning","design"]);
   document.querySelectorAll("[data-view]").forEach(button=>{button.hidden=!ready.has(button.dataset.view);});
   select(ready.has(start.get("view")) ? start.get("view") : voxelDeck ? "minecraft" : "town");
   if(!access) showError("Open the complete deck link to use live observations.");

@@ -6,6 +6,7 @@ import argparse
 from base64 import b64encode
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import blake2b
 from io import BytesIO
 import json
 import math
@@ -15,10 +16,14 @@ from uuid import uuid4
 import wave
 
 import numpy as np
+import torch
+from websockets.exceptions import WebSocketException
 from .english.caregiver import OpenAICaregiver
 from .english.hearing_stream import read_wave
 from .english.speak import hear_caregiver
 from .english.voice import RATE
+from .minecraft_voice import render_effort
+from .resident_voice import ResidentVoice
 from .town_content import notices
 from .town_people import PEOPLE
 
@@ -61,6 +66,96 @@ def spatial_audio(mono_wav, source, ear):
     return target.getvalue()
 
 
+class HearthAir:
+    """Carry sounds accepted by the world to the nearby ears that heard them."""
+
+    def __init__(self, home: Path, microphone: Path | None, teacher, workers: ThreadPoolExecutor):
+        self.home, self.microphone, self.teacher = home, microphone, teacher
+        self.workers = workers
+        self.synthesis = {}
+        self.receipts = home / "audio-receipts.json"
+        self.audio = 0
+        self.old_tick = -1
+        self.heard = deque(maxlen=256)
+        if self.receipts.is_file():
+            saved = read(self.receipts)
+            self.heard.extend(saved["events"])
+            self.old_tick = saved.get("through", -1)
+        if microphone:
+            (microphone / "hearing").mkdir(parents=True, exist_ok=True)
+            try:
+                last = read(microphone / "sound.json")
+                self.audio = last["sequence"]
+                if not self.receipts.exists():
+                    self.old_tick = last["tick"]
+            except (OSError, ValueError, KeyError):
+                pass
+
+    def deliver(self, event: dict) -> bool | None:
+        voice = event["kind"] == "vocal"
+        if event.get("ear") is None or (not self.microphone and not voice):
+            return False
+        key = blake2b(json.dumps(event, sort_keys=True).encode(), digest_size=16).hexdigest()
+        if key in self.heard or event["tick"] <= self.old_tick:
+            return False
+        if voice:
+            name = event.get("voice", "")
+            if not name or any(ch not in "0123456789-" for ch in name):
+                return False
+            folder = self.home / "voice"
+            bands = folder / f"{name}.bands"
+            emitted = folder / f"{name}.wav"
+            if emitted.is_file():
+                encoded = emitted.read_bytes()
+            else:
+                encoded = render_effort(bands.read_bytes())
+                temporary = emitted.with_suffix(".tmp")
+                temporary.write_bytes(encoded)
+                temporary.replace(emitted)
+            stage = self.home / "vocal.tmp"
+            stage.write_bytes(encoded)
+            stage.replace(self.home / "vocal.wav")
+        else:
+            job = self.synthesis.get(key)
+            if job is None:
+                if len(self.synthesis) >= 64:
+                    self.synthesis = {item: pending for item, pending in self.synthesis.items() if not pending.done()}
+                self.synthesis[key] = self.workers.submit(self.teacher, event["who"], event["content"])
+                return None
+            if not job.done():
+                return None
+            del self.synthesis[key]
+            try:
+                encoded = job.result()
+            except (OSError, RuntimeError, ValueError, WebSocketException) as failure:
+                print(f"Resident voice {event['who']}: {type(failure).__name__}", flush=True)
+                return False
+        if self.microphone:
+            self.send(encoded, event, voice)
+        self.heard.append(key)
+        write_atomic(self.receipts, {"through": self.old_tick, "events": list(self.heard)})
+        if voice:
+            bands.unlink(missing_ok=True)
+        return True
+
+    def send(self, encoded: bytes, event: dict, voice: bool) -> None:
+        folder = self.microphone / "hearing"
+        self.audio += 1
+        heard_wave = spatial_audio(encoded, event["origin"], event["ear"])
+        clip = folder / f"{self.audio:09d}.wav"
+        temporary = clip.with_suffix(".tmp")
+        temporary.write_bytes(heard_wave)
+        if voice:
+            clip.with_suffix(".self").touch()
+        temporary.replace(clip)
+        write_atomic(self.microphone / "sound.json", {"sequence": self.audio, "tick": event["tick"],
+                                                     "wave": b64encode(heard_wave).decode()})
+        if self.audio > 40:
+            expired = folder / f"{self.audio - 40:09d}"
+            expired.with_suffix(".wav").unlink(missing_ok=True)
+            expired.with_suffix(".self").unlink(missing_ok=True)
+
+
 def decision(giver, actor, current, town, heard, prior, weather):
     known = sorted({place["name"] for place in town["places"]})
     objects = current.get("nearby_objects", [])[:18]
@@ -91,6 +186,7 @@ def decision(giver, actor, current, town, heard, prior, weather):
         " You feel the effects of walking, weather, and eating. If you want to eat or share food, "
         "first get a portion from reachable stock, then eat it or set it down. "
         "Taking food only works near a container that actually has something to eat."
+        " If you hear a sound from Ember without clear words, respond as you would to a young child's sound."
     )
     if actor.caregiver:
         instruction += (
@@ -124,7 +220,7 @@ def main():
     parser.add_argument("--server", type=Path, required=True, help="Directory containing the Minecraft server")
     parser.add_argument("--key", type=Path, required=True)
     parser.add_argument("--microphone", type=Path, help="Optional directory for the learner client's heard packets")
-    parser.add_argument("--teacher-voice", default="runs/hearth-audio-runtime/espeak-ng")
+    parser.add_argument("--teacher-voice", help="Optional local synthesizer in place of the resident voice service")
     parser.add_argument("--turns", type=int, help="Stop after this many submitted resident turns")
     args = parser.parse_args()
     home = args.server / "config/hearth"
@@ -138,15 +234,15 @@ def main():
     urgent = set()
     visited_events = deque(maxlen=256)
     completed = 0
-    audio = 0
-    if args.microphone:
-        args.microphone.mkdir(parents=True, exist_ok=True)
-        (args.microphone / "hearing").mkdir(exist_ok=True)
-        try:
-            audio = read(args.microphone / "sound.json")["sequence"]
-        except (OSError, ValueError, KeyError):
-            pass
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-resident") as pool:
+    torch.set_num_threads(2)
+    if args.teacher_voice:
+        def voice(_name, line):
+            return hear_caregiver(args.teacher_voice, line.encode())
+    else:
+        voice = ResidentVoice(args.key)
+    with (ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-resident") as pool,
+          ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-voice") as speakers):
+        air = HearthAir(home, args.microphone, voice, speakers)
         while args.turns is None or completed < args.turns:
             try:
                 state = read(home / "observer.json")
@@ -154,27 +250,25 @@ def main():
                 sleep(0.5)
                 continue
             for event in state.get("events", []):
-                identity = (event["tick"], event["who"], event["kind"], event["content"])
-                if identity in visited_events or event["kind"] != "speech":
+                identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
+                if identity in visited_events or event["kind"] not in ("speech", "vocal", "gesture"):
                     continue
+                if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):
+                    try:
+                        fresh = air.deliver(event)
+                    except (OSError, ValueError, RuntimeError) as failure:
+                        print(f"Sound delivery: {type(failure).__name__}", flush=True)
+                        continue
+                    if fresh is None:
+                        continue
+                    if event["kind"] == "vocal" and not fresh:
+                        visited_events.append(identity)
+                        continue
                 visited_events.append(identity)
                 for listener in event["audience"]:
                     if listener in roles:
                         heard[listener].append((event["who"], event["content"]))
                         urgent.add(listener)
-                if args.microphone and event["who"] in roles and event.get("ear") is not None:
-                    encoded = hear_caregiver(args.teacher_voice, event["content"].encode())
-                    audio += 1
-                    heard_wave = spatial_audio(encoded,event["origin"],event["ear"])
-                    folder = args.microphone / "hearing"
-                    clip = folder / f"{audio:09d}.wav"
-                    temporary = clip.with_suffix(".tmp")
-                    temporary.write_bytes(heard_wave)
-                    temporary.replace(clip)
-                    write_atomic(args.microphone / "sound.json", {"sequence": audio, "tick":event["tick"],
-                                                                  "wave": b64encode(heard_wave).decode()})
-                    if audio > 40:
-                        (folder / f"{audio-40:09d}.wav").unlink(missing_ok=True)
             tick = state["tick"]
             dated = {**notices_for(state), "phase": state["phase"], "season": state["season"]}
             for resident in state["residents"]:

@@ -22,6 +22,7 @@ from torch.nn import functional as F
 
 from .english.model import BEGIN, END, PAD
 from .minecraft_mind import CONTEXT, HORIZONS, MODALITIES, PRINT_BYTES, Ember, policy_statistics
+from .minecraft_voice import VocalPractice
 
 
 HISTORY = 8192
@@ -52,11 +53,14 @@ class Ears:
         self.heard = initial
         self.wave = np.empty((0, 2), dtype=np.float32)
         self.clips = 0
+        self.own_clips = 0
+        self.other: Path | None = None
 
     def receive(self, sequence: int, ticks: int) -> np.ndarray:
         for index in range(max(self.heard + 1, sequence - 39, 0), sequence + 1):
+            source = self.archive / f"{index:09d}.wav"
             try:
-                with wave.open(str(self.archive / f"{index:09d}.wav"), "rb") as clip:
+                with wave.open(str(source), "rb") as clip:
                     if (clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) != (2, 2, BODY_RATE):
                         continue
                     sound = np.frombuffer(clip.readframes(clip.getnframes()), dtype="<i2").reshape(-1, 2)
@@ -65,7 +69,11 @@ class Ears:
             if len(sound) > len(self.wave):
                 self.wave = np.pad(self.wave, ((0, len(sound) - len(self.wave)), (0, 0)))
             self.wave[:len(sound)] += sound.astype(np.float32) / 32768
-            self.clips += 1
+            if source.with_suffix(".self").exists():
+                self.own_clips += 1
+            else:
+                self.clips += 1
+                self.other = source
         self.heard = max(self.heard, sequence)
         samples = BODY_RATE * min(24, max(1, ticks)) // 20
         span = np.zeros((samples, 2), dtype=np.float32)
@@ -134,6 +142,9 @@ class Learner:
         self.views = deque(maxlen=384)
         self.segment = 0
         self.frames = self.updates = self.pages = self.heard = self.moving = 0
+        self.heard_self = 0
+        voice_path = directory / "voice"
+        self.voice = VocalPractice(voice_path, device, self.mind.width)
         self.metrics = {}
         if self.checkpoint.exists():
             saved = torch.load(self.checkpoint, map_location=device, weights_only=True)
@@ -146,6 +157,7 @@ class Learner:
             self.updates = saved["updates"]
             self.pages = saved["pages"]
             self.heard = saved["heard"]
+            self.heard_self = saved.get("heard_self", 0)
             self.moving = saved.get("moving", 0)
             self.segment = saved["segment"] + 1
             self.metrics = saved["metrics"]
@@ -175,7 +187,7 @@ class Learner:
         return reward
 
     @torch.inference_mode()
-    def choose(self, moment: Moment) -> tuple[np.ndarray, float]:
+    def choose(self, moment: Moment) -> tuple[np.ndarray, float, Tensor]:
         batch = tensors([[moment]], self.device)
         seen = self.mind.senses(*(batch[key] for key in MODALITIES))
         self.trace.append(self.mind.events(seen, batch["previous"]))
@@ -184,7 +196,7 @@ class Learner:
         logits = self.mind.policy(memory)
         drive = torch.cat([torch.multinomial(head.softmax(-1), 1) for head in logits], dim=-1)
         logp, _ = policy_statistics(logits, drive)
-        return drive[0].cpu().numpy(), float(logp[0])
+        return drive[0].cpu().numpy(), float(logp[0]), memory
 
     def accept(self, previous: Moment, senses: dict[str, np.ndarray]) -> None:
         relief = float(previous.senses["body"][-1] - senses["body"][-1])
@@ -291,8 +303,12 @@ class Learner:
             stage.replace(name)
             self.unwritten = []
         state = {"frames": self.frames, "updates": self.updates, "pages": self.pages, "heard": self.heard,
-                 "moving": self.moving, "parameters": sum(parameter.numel() for parameter in self.mind.parameters()),
+                 "moving": self.moving, "heard_self": self.heard_self,
+                 "parameters": sum(parameter.numel() for parameter in self.mind.parameters()),
                  "segment": self.segment, "metrics": self.metrics}
+        state["voice"] = {"updates": self.voice.steps, "attempts": self.voice.attempts,
+                          "opportunities": self.voice.opportunities}
+        self.voice.persist()
         stage = self.checkpoint.with_suffix(".tmp")
         torch.save({"format": "ember-minecraft-v1", "weights": self.mind.state_dict(), "target": self.target.state_dict(),
                     "optimizer": self.optimizer.state_dict(), **state}, stage)
@@ -312,6 +328,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
         sequence = max(sequence, int(json.loads(effort_path.read_text())["sequence"]))
     old_frames = learner.frames
     heard_at_start = learner.heard
+    self_at_start = learner.heard_self
     last_packet = first["frame"], first["world_tick"]
     pending = None
     previous_drive = np.zeros(8, dtype=np.int64)
@@ -334,6 +351,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             last_advance = monotonic()
             sense, ink = observe(packet, ears, tick - previous_tick)
             learner.heard = heard_at_start + ears.clips
+            learner.heard_self = self_at_start + ears.own_clips
             if pending is not None and packet["effort"] == sequence and 0 < tick - pending.tick < 24 and frame > previous_frame:
                 learner.accept(pending, sense)
                 previous_drive = pending.drive
@@ -345,9 +363,12 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             previous_ink = ink
             if limit is not None and learner.frames - old_frames >= limit:
                 break
-            pending.drive, pending.logp = learner.choose(pending)
+            pending.drive, pending.logp, context = learner.choose(pending)
             sequence += 1
             publish(effort_path, effort(pending.drive, sequence))
+            utterance = learner.voice.decide(tick, context, ears.other, float(sense["body"][-1]))
+            if utterance is not None:
+                publish(client / "voice.json", utterance)
     except KeyboardInterrupt:
         pass
     finally:

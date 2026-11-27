@@ -1,6 +1,6 @@
 # Hearth in Minecraft
 
-Hearth runs as a Fabric mod for Minecraft Java 1.21.1. The world pack builds a fixed town, an orchard and riverbank, and other places from [the Hearth catalogue](../hearth/town_content.py). Barrels contain individual items that can be taken, offered, and eaten. Adult residents have proposed schedules, their own goals, and local observations. Their language model can change the day’s plan when someone asks for help or wants to do something together.
+Hearth runs as a Fabric mod for Minecraft Java 1.21.1. The world pack builds a fixed town, an orchard and riverbank, and other places from [the Hearth catalogue](../hearth/town_content.py). Barrels contain individual items that can be taken, offered, and eaten. Mara, Iona, Nell, and Idris have custom bodies and appearances, with individual schedules, goals, and local observations. Luna can change the day’s plan when someone asks for help or wants to do something together. Existing tagged villagers migrate to these custom bodies on startup, retaining their names, positions, and contents of their inventories. Vanilla villagers are disabled in the Hearth overworld.
 
 ## Build and start
 
@@ -18,13 +18,15 @@ Start the Fabric server from that directory with its own save. Run `function hea
   --microphone runs/minecraft-client/config/hearth-agent
 ```
 
-The resident process sees what each resident can see or hear nearby, their own bodily sensations, their agenda, and their recent decisions. Mara can approach a visible Ember or look where she last saw her. Movement goes through Minecraft's navigation. Feeding requires Mara to carry a piece of food and be within reach of Ember. The game consumes the piece and updates Ember's actual hunger meter.
+The resident process sees what each resident can see or hear nearby, their own bodily sensations, their agenda, and their recent decisions. Mara can approach a visible Ember or look where she last saw her. Movement goes through Minecraft's navigation. A reach toward a resident registers as a gesture. Feeding requires Mara to carry a piece of food and be within reach of Ember. The game consumes the piece and updates Ember's actual hunger meter. The default resident voice service uses each character’s distinct AI-generated voice to read the lines from Luna. To use a local synthesizer, pass its executable with `--teacher-voice`.
 
 To add the grounded meadow and stone boundary to an existing town, regenerate the data pack and run `reload` in the server console. Run `forceload add -16 -16 261 151`, then `function hearth:surroundings` once the chunks load. This leaves the town's existing buildings, residents, and stock in place.
 
 ## Observe and connect a learner
 
 Open the Hearth Observation Deck. When it finds the Minecraft server’s observer state, it uses Minecraft for the world view. Play, Pause, Step, and Speed operate on Minecraft’s own clock.
+
+Use **Listen live** to hear incoming stereo clips in Ember’s vicinity. You can replay the latest clip or listen to Ember’s latest vocalization by itself. The resources panel below her camera shows the native food meter, reserve, health, inventory, and the Hearth calendar. **Pop out** opens a window with just those readings. The observer has the inventory and exact meter values, and Ember’s sensory exchange contains only the resulting bodily signals.
 
 An Ember client uses the mod with `-Dhearth.agent=true`. The optional Gradle launch profile `gradle -p minecraft -PhearthClient runClient` uses a loopback-only development server at port 25567. Its client directory is `runs/minecraft-client`. Keep any unauthenticated development server on loopback. A regular Minecraft account can connect to an authenticated server using the same mod.
 
@@ -41,6 +43,8 @@ The learner reads `config/hearth-agent/sense.json` for first-person pixels, sens
 Start the learner with the client connected. Use Play to collect experience or Pause to inspect the same world. `--frames` sets the number of new acknowledged transitions to collect before exiting. The command starts from random weights on a new run and resumes from `ember.pt` on later runs. The saved experience windows contain the local senses and the learner's own issued efforts. `status.json` supplies the Deck's learning counters.
 
 Four sensory encoders learn representations of color frames, bodily sensations, stereo sound, and seen bytes. A shared attention layer combines them with a representation of the previous effort. A temporal transformer integrates the latest 24 encounters. The heads learn to anticipate representations of future experience, select relative motor efforts, and predict the next byte in encountered print. The learner gets sensory changes and relief from discomfort as its initial reinforcement. The print objective uses bytes actually seen in the world. Hearing uses audio features produced from the wave without speech transcripts or word boundaries. Conversational expression, acquired skills, and generalization require separate live evaluation.
+
+The mouth learns from waveforms received during the run. A neural acoustic encoder groups short intervals, and a causal transformer learns how those intervals continue. Predicted pressure bands drive the learner’s vocal organ. Nearby residents can respond to the resulting sound, and Ember hears her own voice through the same audio exchange. To start from random weights again, stop the learner and move the existing run directory aside before relaunching. Only newly received sound is practiced in the fresh run.
 
 ## Accelerate data collection
 

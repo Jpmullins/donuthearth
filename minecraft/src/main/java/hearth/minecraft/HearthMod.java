@@ -9,7 +9,11 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.entity.BarrelBlockEntity;
 import net.minecraft.block.entity.SignBlockEntity;
@@ -24,10 +28,12 @@ import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,6 +60,7 @@ public final class HearthMod implements ModInitializer {
     private final Map<String, Physiology> bodies = new HashMap<>();
     private final Map<String, Dialogue> dialogues = new HashMap<>();
     private final ArrayDeque<Event> events = new ArrayDeque<>();
+    private final ArrayDeque<VillagerEntity> legacyResidents = new ArrayDeque<>();
     private Path home;
     private JsonObject atlas;
     private String learner = "Ember";
@@ -62,11 +69,15 @@ public final class HearthMod implements ModInitializer {
     private Vec3d maraLastSawEmber;
     private Vec3d maraSearchTarget;
     private long maraSearchingUntil;
+    private long lastVocalTick = -60;
+    private long lastVocalSequence = -1;
+    private long lastReachTick = -60;
 
     record Place(String name, int[] bounds, int[] door, int[] notice, boolean rooms, int[][] containers,
                  String[] original_stock) {}
     record Goal(String intent, String destination) {}
-    record Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear) {}
+    record Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
+                 String voice) {}
     record Order(String resident, String goal, String visit, String say, String carry, String lookAt, String note,
                  String food, String address, boolean seek) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter) {}
@@ -82,7 +93,29 @@ public final class HearthMod implements ModInitializer {
     public void onInitialize() {
         home = FabricLoader.getInstance().getConfigDir().resolve("hearth");
         readAtlas();
+        HearthResident.register();
+        ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {
+            if (atlas != null && world.getRegistryKey().equals(World.OVERWORLD) && entity instanceof VillagerEntity villager) {
+                legacyResidents.addLast(villager);
+            }
+        });
+        PayloadTypeRegistry.playC2S().register(VocalPulse.ID, VocalPulse.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(VocalPulse.ID, (pulse, context) -> vocalize(context.player(), pulse));
         ServerTickEvents.END_SERVER_TICK.register(this::update);
+        UseEntityCallback.EVENT.register((player, world, hand, target, hit) -> {
+            if (atlas == null || !(world instanceof ServerWorld) || !learner.equalsIgnoreCase(player.getName().getString())
+                    || !(target instanceof HearthResident resident) || !resident.getCommandTags().contains("hearth_resident")) {
+                return ActionResult.PASS;
+            }
+            long tick = world.getTime();
+            if (hand == Hand.MAIN_HAND && !world.getTickManager().isFrozen() && tick - lastReachTick >= 60) {
+                lastReachTick = tick;
+                String name = resident.getName().getString();
+                keep(new Event(tick, "Ember", "gesture", "Reached toward " + name + ".", position(player.getEyePos()),
+                               new String[] {name}, null, null));
+            }
+            return ActionResult.SUCCESS;
+        });
         ServerMessageEvents.CHAT_MESSAGE.register((message,sender,params) -> {
             if (atlas == null) return;
             ServerWorld world = sender.getServerWorld();
@@ -90,7 +123,7 @@ public final class HearthMod implements ModInitializer {
                 .filter(resident -> resident.squaredDistanceTo(sender) <= 64 && resident.canSee(sender))
                 .map(resident -> resident.getName().getString()).toArray(String[]::new);
             keep(new Event(world.getTime(), publicName(sender), "speech",
-                shortText(message.getContent().getString(), 105), position(sender.getPos()), hearers, null));
+                shortText(message.getContent().getString(), 105), position(sender.getPos()), hearers, null, null));
         });
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
             dispatcher.register(CommandManager.literal("hearth").requires(source -> source.hasPermissionLevel(4))
@@ -157,6 +190,7 @@ public final class HearthMod implements ModInitializer {
     private void update(MinecraftServer server) {
         if (atlas == null || server.getTicks() % 10 != 0) return;
         try {
+            migrateResidents(server.getOverworld());
             try (var files = Files.list(home.resolve("inbox"))) {
                 for (Path file : files.filter(p -> p.getFileName().toString().endsWith(".json")).sorted().limit(20).toList()) {
                     boolean clock = file.getFileName().toString().startsWith("clock-");
@@ -189,6 +223,34 @@ public final class HearthMod implements ModInitializer {
         }
     }
 
+    private void migrateResidents(ServerWorld world) {
+        while (!legacyResidents.isEmpty()) {
+            VillagerEntity old = legacyResidents.removeFirst();
+            if (old.isRemoved()) continue;
+            if (!old.getCommandTags().contains("hearth_resident")) {
+                old.discard();
+                continue;
+            }
+            HearthResident resident = HearthResident.TYPE.create(world);
+            if (resident == null) continue;
+            resident.refreshPositionAndAngles(old.getX(), old.getY(), old.getZ(), old.getYaw(), old.getPitch());
+            resident.setHeadYaw(old.getHeadYaw());
+            resident.setBodyYaw(old.getBodyYaw());
+            resident.setCustomName(old.getCustomName());
+            resident.setCustomNameVisible(old.isCustomNameVisible());
+            resident.setHealth(old.getHealth());
+            for (String tag : old.getCommandTags()) resident.addCommandTag(tag);
+            for (int slot = 0; slot < old.getInventory().size(); slot++) {
+                resident.getInventory().setStack(slot, old.getInventory().getStack(slot).copy());
+            }
+            if (world.spawnEntity(resident)) {
+                for (var passenger : old.getPassengerList()) passenger.startRiding(resident, true);
+                old.discard();
+                LOGGER.info("Replaced legacy Hearth villager {}", resident.getName().getString());
+            }
+        }
+    }
+
     private void updateCalendar(ServerWorld world) {
         long tick = world.getTime();
         long slot = tick / (DAY / PHASES.length);
@@ -209,7 +271,7 @@ public final class HearthMod implements ModInitializer {
             .withMessage(3,Text.literal(notice)),true);
     }
 
-    private void walk(ServerWorld world, VillagerEntity resident, Place place) {
+    private void walk(ServerWorld world, HearthResident resident, Place place) {
         int[] door = place.door();
         boolean accepted = resident.getNavigation().startMovingTo(door[0] + 0.5, door[1], door[2] + 0.5, 0.68);
         event(world, resident, "walk", accepted ? place.name() : "Route unavailable to " + place.name());
@@ -217,12 +279,12 @@ public final class HearthMod implements ModInitializer {
 
     private void continueDialogues(ServerWorld world, ServerPlayerEntity ember) {
         if (dialogues.isEmpty()) return;
-        Map<String, VillagerEntity> cast = residents(world);
+        Map<String, HearthResident> cast = residents(world);
         long now = world.getTime();
         for (var incoming : dialogues.entrySet().stream().toList()) {
             String name = incoming.getKey();
             Dialogue turn = incoming.getValue();
-            VillagerEntity speaker = cast.get(name);
+            HearthResident speaker = cast.get(name);
             if (speaker == null || now >= turn.deadline()) {
                 dialogues.remove(name);
             } else if (turn.leaveAfter() == 0 && canHear(speaker, ember)) {
@@ -237,16 +299,16 @@ public final class HearthMod implements ModInitializer {
         }
     }
 
-    private static boolean canHear(VillagerEntity person, ServerPlayerEntity listener) {
+    private static boolean canHear(HearthResident person, ServerPlayerEntity listener) {
         return listener != null && person.squaredDistanceTo(listener) <= 49 && person.canSee(listener);
     }
 
-    private static boolean canSeeEmber(VillagerEntity resident, ServerPlayerEntity ember) {
+    private static boolean canSeeEmber(HearthResident resident, ServerPlayerEntity ember) {
         return ember != null && ember.isAlive() && resident.squaredDistanceTo(ember) <= 196 && resident.canSee(ember);
     }
 
     private void followEmber(ServerWorld world, ServerPlayerEntity ember) {
-        VillagerEntity mara = residents(world).get("Mara");
+        HearthResident mara = residents(world).get("Mara");
         if (mara == null || (ember != null && ember.getVehicle() == mara)) return;
         if (canSeeEmber(mara, ember)) maraLastSawEmber = ember.getPos();
         Vec3d seen = maraLastSawEmber;
@@ -268,7 +330,7 @@ public final class HearthMod implements ModInitializer {
         if (elapsed == 0) return;
         boolean winter = (tick / DAY) % 336 >= 252;
         for (var entry : residents(world).entrySet()) {
-            VillagerEntity resident = entry.getValue();
+            HearthResident resident = entry.getValue();
             Physiology felt = bodies.computeIfAbsent(entry.getKey(), unused -> new Physiology());
             double speed = resident.getVelocity().horizontalLength();
             double cold = resident.isTouchingWater() ? 0.66 :
@@ -300,10 +362,12 @@ public final class HearthMod implements ModInitializer {
         }
     }
 
-    private Map<String, VillagerEntity> residents(ServerWorld world) {
-        Map<String, VillagerEntity> found = new LinkedHashMap<>();
-        Box town = new Box(-3, 25, -3, atlas.get("width").getAsInt() + 3, 110, atlas.get("depth").getAsInt() + 3);
-        for (VillagerEntity villager : world.getEntitiesByClass(VillagerEntity.class, town,
+    private Map<String, HearthResident> residents(ServerWorld world) {
+        Map<String, HearthResident> found = new LinkedHashMap<>();
+        int verge = atlas.has("verge") ? atlas.get("verge").getAsInt() + 2 : 18;
+        Box town = new Box(-verge, 25, -verge, atlas.get("width").getAsInt() + verge, 110,
+                           atlas.get("depth").getAsInt() + verge);
+        for (HearthResident villager : world.getEntitiesByClass(HearthResident.class, town,
                 entity -> entity.getCommandTags().contains("hearth_resident"))) {
             found.put(villager.getName().getString(), villager);
         }
@@ -313,7 +377,7 @@ public final class HearthMod implements ModInitializer {
     private boolean apply(MinecraftServer server, Order order) {
         if (atlas == null || order == null || order.resident() == null) return false;
         ServerWorld world = server.getOverworld();
-        VillagerEntity resident = residents(world).get(order.resident());
+        HearthResident resident = residents(world).get(order.resident());
         if (resident == null) return false;
         Place place = places.get(order.visit());
         Goal previous = goals.get(order.resident());
@@ -406,7 +470,7 @@ public final class HearthMod implements ModInitializer {
         return true;
     }
 
-    private void useFood(ServerWorld world, VillagerEntity resident, ServerPlayerEntity learner, String option) {
+    private void useFood(ServerWorld world, HearthResident resident, ServerPlayerEntity learner, String option) {
         if (option == null || option.isBlank()) return;
         int held = foodSlot(resident);
         if ("take food".equals(option) && held < 0) {
@@ -453,7 +517,7 @@ public final class HearthMod implements ModInitializer {
         }
     }
 
-    private int foodSlot(VillagerEntity resident) {
+    private int foodSlot(HearthResident resident) {
         for (int slot = 0; slot < resident.getInventory().size(); slot++) {
             if (resident.getInventory().getStack(slot).contains(DataComponentTypes.FOOD)) return slot;
         }
@@ -466,7 +530,7 @@ public final class HearthMod implements ModInitializer {
         return cleaned.substring(0, Math.min(max, cleaned.length()));
     }
 
-    private void event(ServerWorld world, VillagerEntity source, String kind, String content) {
+    private void event(ServerWorld world, HearthResident source, String kind, String content) {
         var players = world.getPlayers().stream().filter(listener -> source.squaredDistanceTo(listener) <= 49
             && source.canSee(listener)).map(this::publicName);
         var people = residents(world).values().stream().filter(listener -> listener != source
@@ -475,7 +539,33 @@ public final class HearthMod implements ModInitializer {
         ServerPlayerEntity ember = world.getServer().getPlayerManager().getPlayer(learner);
         double[] ear = kind.equals("speech") && canHear(source,ember) ?
             new double[] {ember.getX(),ember.getEyeY(),ember.getZ(),ember.getYaw()} : null;
-        keep(new Event(world.getTime(), source.getName().getString(), kind, content, position(source.getEyePos()), hearers, ear));
+        keep(new Event(world.getTime(), source.getName().getString(), kind, content, position(source.getEyePos()), hearers, ear, null));
+    }
+
+    private void vocalize(ServerPlayerEntity source, VocalPulse pulse) {
+        ServerWorld world = source.getServerWorld();
+        long tick = world.getTime();
+        if (atlas == null || !learner.equalsIgnoreCase(source.getName().getString()) || !source.isAlive()
+                || world.getTickManager().isFrozen() || !pulse.fitsBody() || pulse.sequence() <= lastVocalSequence
+                || tick - lastVocalTick < 30) return;
+        String voice = tick + "-" + pulse.sequence();
+        Path folder = home.resolve("voice");
+        try {
+            Files.createDirectories(folder);
+            Path stage = folder.resolve(voice + ".tmp");
+            Files.write(stage, pulse.bands());
+            Files.move(stage, folder.resolve(voice + ".bands"), StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException failure) {
+            LOGGER.warn("Could not carry Ember's vocal effort to Hearth");
+            return;
+        }
+        lastVocalSequence = pulse.sequence();
+        lastVocalTick = tick;
+        String[] audience = residents(world).values().stream()
+            .filter(resident -> resident.squaredDistanceTo(source) <= 49 && source.canSee(resident))
+            .map(resident -> resident.getName().getString()).toArray(String[]::new);
+        double[] ear = {source.getX(), source.getEyeY(), source.getZ(), source.getYaw()};
+        keep(new Event(tick, "Ember", "vocal", "Ember made a sound.", position(source.getEyePos()), audience, ear, voice));
     }
 
     private void keep(Event encounter) {
@@ -489,7 +579,7 @@ public final class HearthMod implements ModInitializer {
         }
     }
 
-    private java.util.List<DisplayEntity.ItemDisplayEntity> exhibits(ServerWorld world, VillagerEntity resident) {
+    private java.util.List<DisplayEntity.ItemDisplayEntity> exhibits(ServerWorld world, HearthResident resident) {
         return world.getEntitiesByClass(DisplayEntity.ItemDisplayEntity.class, resident.getBoundingBox().expand(6),
             exhibit -> exhibit.getCommandTags().contains("hearth_display") && resident.canSee(exhibit));
     }
@@ -530,12 +620,15 @@ public final class HearthMod implements ModInitializer {
         state.addProperty("paused", server.getTickManager().isFrozen());
         state.addProperty("tick_rate", server.getTickManager().getTickRate());
         ServerPlayerEntity ember = server.getPlayerManager().getPlayer(learner);
-        if (ember != null) state.add("ember", JSON.toJsonTree(position(ember.getPos())));
+        if (ember != null) {
+            state.add("ember", JSON.toJsonTree(position(ember.getPos())));
+            state.add("ember_resources", resources(ember));
+        }
         JsonArray cast = new JsonArray();
         JsonObject agendas = atlas.getAsJsonObject("agenda");
         for (var entry : residents(world).entrySet()) {
             String name = entry.getKey();
-            VillagerEntity actor = entry.getValue();
+            HearthResident actor = entry.getValue();
             JsonObject person = new JsonObject();
             person.addProperty("name", name);
             person.add("position", JSON.toJsonTree(position(actor.getPos())));
@@ -579,5 +672,27 @@ public final class HearthMod implements ModInitializer {
         for (Place place : places.values()) rooms.addProperty(place.name(),stock(world,place));
         state.add("inventory", rooms);
         save(home.resolve("observer.json"), JSON.toJson(state));
+    }
+
+    private static JsonObject resources(ServerPlayerEntity ember) {
+        JsonObject view = new JsonObject();
+        view.addProperty("food", ember.getHungerManager().getFoodLevel());
+        view.addProperty("saturation", ember.getHungerManager().getSaturationLevel());
+        view.addProperty("health", ember.getHealth());
+        view.addProperty("max_health", ember.getMaxHealth());
+        var pockets = ember.getInventory();
+        view.addProperty("selected_slot", pockets.selectedSlot);
+        JsonArray items = new JsonArray();
+        for (int slot = 0; slot < pockets.size(); slot++) {
+            ItemStack stack = pockets.getStack(slot);
+            if (stack.isEmpty()) continue;
+            JsonObject item = new JsonObject();
+            item.addProperty("slot", slot);
+            item.addProperty("name", stack.getName().getString());
+            item.addProperty("count", stack.getCount());
+            items.add(item);
+        }
+        view.add("inventory", items);
+        return view;
     }
 }

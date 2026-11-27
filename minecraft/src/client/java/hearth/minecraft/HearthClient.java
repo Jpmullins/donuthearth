@@ -4,10 +4,12 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.DisconnectedScreen;
 import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
 import net.minecraft.client.network.ServerAddress;
 import net.minecraft.client.network.ServerInfo;
@@ -46,6 +48,7 @@ public final class HearthClient implements ClientModInitializer {
     private double sensation;
     private long newestCommand = -1;
     private long latestSound = -1;
+    private long newestVoice = -1;
     private int disconnectedTicks;
     private int senseStride = 5;
     private int displayStride = 10;
@@ -56,6 +59,7 @@ public final class HearthClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        ResidentRenderer.register();
         if (!Boolean.getBoolean("hearth.agent")) return;
         home = FabricLoader.getInstance().getConfigDir().resolve("hearth-agent");
         try {
@@ -85,6 +89,7 @@ public final class HearthClient implements ClientModInitializer {
         if (holding > 0 && --holding == 0) release(client);
         try {
             readEffort(client);
+            if (age % 4 == 0) readVoice(client);
             float depletion = MathHelper.clamp((18.0f - client.player.getHungerManager().getFoodLevel()) / 16.0f, 0, 1);
             sensation += 0.08 * (depletion - sensation);
             if (++age % 20 == 0) profile();
@@ -132,6 +137,7 @@ public final class HearthClient implements ClientModInitializer {
         if (!message.has("sequence") || message.get("sequence").getAsLong() <= newestCommand) return;
         Effort effort = HearthMod.JSON.fromJson(message, Effort.class);
         newestCommand = message.get("sequence").getAsLong();
+        if (effort.backward() && client.currentScreen instanceof HandledScreen<?>) client.player.closeHandledScreen();
         var options = client.options;
         client.player.setYaw(client.player.getYaw() + MathHelper.clamp(effort.yaw(), -18, 18));
         client.player.setPitch(MathHelper.clamp(client.player.getPitch() + MathHelper.clamp(effort.pitch(), -14, 14), -80, 80));
@@ -144,6 +150,19 @@ public final class HearthClient implements ClientModInitializer {
         options.useKey.setPressed(effort.reach());
         options.attackKey.setPressed(effort.touch());
         holding = Math.max(1, Math.min(8, effort.ticks()));
+    }
+
+    private void readVoice(MinecraftClient client) throws IOException {
+        if (!ClientPlayNetworking.canSend(VocalPulse.ID) || !client.world.getTickManager().shouldTick()) return;
+        Path inbox = home.resolve("voice.json");
+        if (!Files.isRegularFile(inbox)) return;
+        JsonObject turn = JsonParser.parseString(Files.readString(inbox)).getAsJsonObject();
+        long sequence = turn.get("sequence").getAsLong();
+        if (sequence <= newestVoice || client.world.getTime() > turn.get("until").getAsLong()) return;
+        VocalPulse pulse = new VocalPulse(sequence, Base64.getDecoder().decode(turn.get("bands").getAsString()));
+        if (!pulse.fitsBody()) return;
+        newestVoice = sequence;
+        ClientPlayNetworking.send(pulse);
     }
 
     private void release(MinecraftClient client) {

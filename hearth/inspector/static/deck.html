@@ -54,6 +54,11 @@
               <p id="minecraft-view-status">Waiting for Ember’s camera frame.</p>
             </div>
             <p id="minecraft-preview-note" hidden>Showing the last preview frame. Ember’s camera is still sampling.</p>
+            <section class="body-resources" aria-labelledby="body-resources-title">
+              <div class="learning-head"><h3 id="body-resources-title">Ember’s resources</h3>
+                <button type="button" id="open-resources">Pop out</button></div>
+              <div id="minecraft-resources"></div>
+            </section>
             <details class="minecraft-atlas">
               <summary>Open the overhead map</summary>
               <canvas id="minecraft-map" width="850" height="488" role="img" aria-label="Hearth atlas and live Minecraft resident positions"></canvas>
@@ -62,13 +67,22 @@
           </section>
           <div>
             <section class="card"><h3>Ember’s senses</h3><div id="minecraft-sensed"></div>
-              <button type="button" id="minecraft-hearing" hidden>Hear Ember’s latest audio</button>
+              <div class="minecraft-audio-controls">
+                <button type="button" id="minecraft-listen" aria-pressed="false">Listen live</button>
+                <button type="button" id="minecraft-hearing" hidden>Replay last sound</button>
+                <button type="button" id="minecraft-voice" hidden>Hear Ember’s voice</button>
+              </div>
+              <p class="audio-credit">Resident voices are AI-generated.</p>
             </section>
             <section class="card"><h3>Ember’s learning in Hearth</h3><div id="minecraft-learner"></div></section>
             <section class="card"><h3>Residents and plans</h3><div id="minecraft-cast"></div></section>
             <section class="card minecraft-history"><h3>What happened</h3><ol id="minecraft-events"></ol></section>
           </div>
         </div>
+      </section>
+      <section id="resources" aria-labelledby="resources-title" hidden>
+        <section class="card"><h2 id="resources-title">Ember’s resources</h2>
+          <div id="resources-window"></div></section>
       </section>
       <section id="minecraft-mind" aria-labelledby="minecraft-mind-title" hidden>
         <div class="learning-head"><div><h2 id="minecraft-mind-title">Inside Ember</h2>
@@ -86,7 +100,8 @@
             <details><summary>How print shapes expression</summary><p>A two-layer byte decoder practices predicting the next symbol in print she encountered. Current print is withheld from the shared representation on those training examples, and the decoder sees the preceding bytes.</p></details>
           </article>
           <article class="card"><h3>Motor control</h3>
-            <p>Eight learned controls issue relative efforts for head movement, legs, and hands. Minecraft resolves contact and motion. The model sees what the body senses afterward.</p>
+            <p>Learned controls issue relative efforts for head movement, legs, hands, and voice. Hearth resolves contact, motion, and who can hear a sound.</p>
+            <details><summary>Voice</summary><p>A learned acoustic encoder groups sound in short intervals. A separate causal attention stack predicts how those intervals may continue. Its outputs drive bands of pressure in Ember’s mouth.</p></details>
             <details><summary>What motivates exploration</summary><p>Changing what she can see and relief from discomfort provide early feedback. The model receives the sensation and learns which efforts tend to lead to relief.</p></details>
           </article>
           <article class="card"><h3>Saved learning</h3><div id="minecraft-mind-status"></div></article>

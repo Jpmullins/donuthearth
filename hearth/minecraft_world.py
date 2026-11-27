@@ -187,7 +187,7 @@ def export(root):
     pack = functions.parents[2]
     (pack / "pack.mcmeta").write_text(json.dumps({"pack":{"pack_format":48,"description":"Hearth, an authored learning town"}},indent=2)+"\n")
     width, height = [value * SCALE for value in WIDE_SIZE]
-    overview = {"width":width,"depth":height,"level":FLOOR,"places":[],"residents":RESIDENTS,
+    overview = {"width":width,"depth":height,"level":FLOOR,"verge":VERGE,"places":[],"residents":RESIDENTS,
                 "agenda":{name:[asdict(agenda) for agenda in schedule] for name,schedule in AGENDAS.items()},
                 "kinds":len(KINDS)}
     blocks = terrain(width,height)
@@ -220,7 +220,7 @@ def export(root):
              *orchard_and_water(),
              "kill @e[tag=hearth_resident]"]
     for name,(x,z) in RESIDENTS.items():
-        build.append(f"summon minecraft:villager {x}.5 {FLOOR+1} {z}.5 "
+        build.append(f"summon hearth:resident {x}.5 {FLOOR+1} {z}.5 "
                      f"{{Tags:[\"hearth_resident\",\"hearth_{key(name)}\"],"
                      f"PersistenceRequired:1b,CustomName:{snbt_text(name)}}}")
     build.append('say Hearth has opened.')

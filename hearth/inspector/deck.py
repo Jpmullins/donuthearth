@@ -131,7 +131,8 @@ def handler(services, access, runs):
                             learning = json.loads(learner.read_text())
                         except (OSError, json.JSONDecodeError):
                             learning = None
-                        self.json({"state":world,"atlas":atlas,"senses":sensed,"capture":capture,"learner":learning})
+                        self.json({"state":world,"atlas":atlas,"senses":sensed,"capture":capture,"learner":learning,
+                                   "vocal": (minecraft / "vocal.wav").is_file()})
                     except (OSError, json.JSONDecodeError):
                         self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "The Hearth Minecraft observer is offline")
             elif self.path == "/api/minecraft/view":
@@ -147,6 +148,19 @@ def handler(services, access, runs):
                         self.content(b64decode(wave, validate=True),"audio/wav")
                     except (OSError, ValueError, KeyError):
                         self.send_error(HTTPStatus.NOT_FOUND, "Ember has not received a speech recording")
+            elif clip := re.fullmatch(r"/api/minecraft/hearing/([0-9]{1,9})", self.path):
+                if self.authorized():
+                    try:
+                        source = embodied / "hearing" / f"{int(clip[1]):09d}.wav"
+                        self.content(source.read_bytes(), "audio/wav")
+                    except OSError:
+                        self.send_error(HTTPStatus.NOT_FOUND, "That sound is no longer in the live buffer")
+            elif self.path == "/api/minecraft/voice":
+                if self.authorized():
+                    try:
+                        self.content((minecraft / "vocal.wav").read_bytes(), "audio/wav")
+                    except OSError:
+                        self.send_error(HTTPStatus.NOT_FOUND, "Ember has not vocalized yet")
             else:
                 self.bench("GET")
 
