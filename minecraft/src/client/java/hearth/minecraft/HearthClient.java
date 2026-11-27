@@ -141,11 +141,12 @@ public final class HearthClient implements ClientModInitializer {
         var options = client.options;
         client.player.setYaw(client.player.getYaw() + MathHelper.clamp(effort.yaw(), -18, 18));
         client.player.setPitch(MathHelper.clamp(client.player.getPitch() + MathHelper.clamp(effort.pitch(), -14, 14), -80, 80));
-        options.forwardKey.setPressed(effort.forward());
-        options.backKey.setPressed(effort.backward());
-        options.leftKey.setPressed(effort.left());
-        options.rightKey.setPressed(effort.right());
-        options.jumpKey.setPressed(effort.jump());
+        boolean canMove = client.player.getHungerManager().getFoodLevel() > 0;
+        options.forwardKey.setPressed(canMove && effort.forward());
+        options.backKey.setPressed(canMove && effort.backward());
+        options.leftKey.setPressed(canMove && effort.left());
+        options.rightKey.setPressed(canMove && effort.right());
+        options.jumpKey.setPressed(canMove && effort.jump());
         options.sneakKey.setPressed(effort.crouch());
         options.useKey.setPressed(effort.reach());
         options.attackKey.setPressed(effort.touch());

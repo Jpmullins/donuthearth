@@ -163,17 +163,26 @@ def decision(giver, actor, current, town, heard, prior, weather):
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
     can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
+    meal = current.get("meal_errand")
+    held = current.get("carrying_food")
+    food = ["", "get a meal"]
+    food.extend(("eat", "set food down") if held else ("take food",))
+    if actor.caregiver and can_seek:
+        food.append("get Ember a meal")
+    if actor.caregiver and held and "Ember" in nearby:
+        food.append("feed Ember")
+    if meal:
+        food = ["", "stop meal errand"]
     properties = {
         "goal": {"type": "string", "maxLength": 100},
-        "visit": {"type": "string", "enum": ["", *known]},
+        "visit": {"type": "string", "enum": [""] if meal else ["", *known]},
         "say": {"type": "string", "maxLength": 105},
         "address": {"type": "string", "enum": ["", *sorted(audience)]},
         "seek": {"type": "boolean", "enum": [False, True] if can_seek and not current.get("ember_in_arms") else [False]},
         "lookAt": {"type": "string", "enum": ["", *objects]},
         "note": {"type": "string", "maxLength": 57},
         "carry": {"type": "string", "enum": ["", "pick up", "set down"] if actor.caregiver and "Ember" in nearby else [""]},
-        "food": {"type": "string", "enum": ["", "take food", "eat", "set food down"] +
-                 (["feed Ember"] if actor.caregiver and "Ember" in nearby else [])},
+        "food": {"type": "string", "enum": food},
     }
     instruction = (
         f"You are {actor.name}, a resident of Hearth. {actor.personality} Your long-term aim is {actor.aim} "
@@ -186,6 +195,8 @@ def decision(giver, actor, current, town, heard, prior, weather):
         " You feel the effects of walking, weather, and eating. If you want to eat or share food, "
         "first get a portion from reachable stock, then eat it or set it down. "
         "Taking food only works near a container that actually has something to eat."
+        " 'get a meal' travels to a real pantry and then eats the food you find. Sleep, conversation, or a meal errand can interrupt an agenda. "
+        "Prioritize getting food when you feel hungry. If you cannot walk and are carrying food, eat it where you are."
         " If you hear a sound from Ember without clear words, respond as you would to a young child's sound."
     )
     if actor.caregiver:
@@ -200,16 +211,25 @@ def decision(giver, actor, current, town, heard, prior, weather):
             "When a real sign or note would help, give her time to look at it."
             " She is learning how to eat and get food on her own. Offer to feed her directly when she needs help "
             "and is within reach. Offer food at mealtimes or if you haven't seen her eat for a while. "
+            " 'get Ember a meal' lets you go to a pantry, take a real portion, return to where you saw her, and offer it "
+            "when you can reach her. Each errand handles one meal. If Ember has eaten recently and you're hungry, "
+            "use 'get a meal' for yourself before another errand. If she hasn't shared a meal with you recently, "
+            "take care of this before an outing. "
+            "The errand continues while you talk. Choose 'stop meal errand' if you need to abandon it. "
             "If she doesn't answer, offer something she can see or try and give her time. "
             "A portion you put down gives her a chance to try on her own."
         )
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
                 "nearby_people": nearby, "nearby_objects": objects, "heard_here": list(heard),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
-                "food_you_are_carrying": current.get("carrying_food")}
+                "food_you_are_carrying": held, "meal_errand":meal,
+                "can_walk":current.get("can_walk", True)}
     if actor.caregiver:
+        last_meal = current.get("since_mara_fed_ember")
         evidence.update(ember_visible=ember_visible, ember_in_your_arms=current.get("ember_in_arms", False),
-                        remember_where_ember_was=current.get("remembers_where_ember_was", False))
+                        remember_where_ember_was=current.get("remembers_where_ember_was", False),
+                        meal_errand=meal, last_shared_meal=("none remembered" if last_meal is None
+                                                         else "recent" if last_meal < 1350 else "a while ago"))
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     reply = giver.respond(instruction, json.dumps(evidence, ensure_ascii=False), schema)
     return {**reply, "resident": actor.name}

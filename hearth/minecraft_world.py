@@ -32,6 +32,10 @@ VANILLA = {
 RESIDENTS = {
     "Mara": (27, 19), "Iona": (46, 10), "Nell": (10, 27), "Idris": (45, 27),
 }
+COMMUNITY_PANTRIES = {
+    "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
+    "School": (52, 65, 63), "Garden": (26, 65, 58),
+}
 
 
 def key(title):
@@ -178,6 +182,27 @@ def orchard_and_water():
     return commands
 
 
+def community_pantries():
+    """Put a shared food cupboard on the accessible side of each busy place."""
+    staples = ("bread", "apple", "carrot", "baked_potato", "bread", "apple") * 4
+    stock = ",".join(f'{{Slot:{slot}b,id:"minecraft:{kind}",count:1}}' for slot, kind in enumerate(staples))
+    for place, at in COMMUNITY_PANTRIES.items():
+        x, y, z = at
+        label = snbt_text(f"{place} pantry")
+        barrel = f"minecraft:barrel[facing=up]{{CustomName:{label},Items:[{stock}]}}"
+        yield f"execute if block {x} {y} {z} minecraft:air run {setblock(x, y, z, barrel)}"
+
+
+def repair_floors(width, depth, sites):
+    """Restore gaps in existing floors without replacing blocks already there."""
+    for number, (location, enclosed, _) in enumerate(sites):
+        if enclosed:
+            x0, z0, x1, z1 = box(location.bounds)
+            yield fill((x0, FLOOR, z0), (x1, FLOOR, z1), f"minecraft:{MATERIALS[number % len(MATERIALS)]}_planks keep")
+    for z in range(-VERGE, depth + VERGE, 24):
+        yield fill((-VERGE, FLOOR, z), (width + VERGE - 1, FLOOR, min(z + 23, depth + VERGE - 1)), FOUNDATION + " keep")
+
+
 def export(root):
     root = Path(root)
     atlas_dir = root / "config/hearth"
@@ -197,6 +222,8 @@ def export(root):
         x,z = location.sign
         boundary = (x*SCALE,z*SCALE)
         commands,entry = household(location,boundary,families,enclosed,index)
+        if location.name in COMMUNITY_PANTRIES:
+            entry["containers"].append(list(COMMUNITY_PANTRIES[location.name]))
         (functions / f"{key(location.name)}.mcfunction").write_text("\n".join(commands)+"\n")
         overview["places"].append(entry)
     overview["places"].append({"name":"Square","bounds":[27,14,39,23],"door":[30,65,18],
@@ -208,6 +235,8 @@ def export(root):
     (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
     (functions / "paths.mcfunction").write_text("\n".join(paths(width,height))+"\n")
     (functions / "surroundings.mcfunction").write_text("\n".join(surroundings(width, height))+"\n")
+    (functions / "community_pantries.mcfunction").write_text("\n".join(community_pantries())+"\n")
+    (functions / "repair_floors.mcfunction").write_text("\n".join(repair_floors(width, height, legacy + next_districts))+"\n")
     init = (
         "gamerule doMobSpawning false", "gamerule fallDamage false", "gamerule fireDamage false",
         "gamerule drowningDamage false", "gamerule mobGriefing false", "difficulty easy",
@@ -217,7 +246,7 @@ def export(root):
     )
     build = ["kill @e[tag=hearth_display]", "function hearth:surroundings", *blocks,
              *(f"function hearth:{key(place['name'])}" for place in overview["places"]),
-             *orchard_and_water(),
+             *orchard_and_water(), "function hearth:community_pantries",
              "kill @e[tag=hearth_resident]"]
     for name,(x,z) in RESIDENTS.items():
         build.append(f"summon hearth:resident {x}.5 {FLOOR+1} {z}.5 "
@@ -226,7 +255,8 @@ def export(root):
     build.append('say Hearth has opened.')
     (functions / "build.mcfunction").write_text("\n".join(init)+"\n")
     (functions / "construct.mcfunction").write_text("\n".join(build)+"\n")
-    overview["storage_items"] = sum(len(place["containers"]) * 27 for place in overview["places"][:-1]) + 8
+    containers = sum(len(place["containers"]) for place in overview["places"][:-1])
+    overview["storage_items"] = (containers - len(COMMUNITY_PANTRIES)) * 27 + len(COMMUNITY_PANTRIES) * 24 + 8
     (atlas_dir / "atlas.json").write_text(json.dumps(overview,indent=2,ensure_ascii=False)+"\n")
     return overview
 

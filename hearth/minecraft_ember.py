@@ -40,7 +40,7 @@ def publish(path: Path, content: dict) -> None:
 
 def effort(drive: np.ndarray, sequence: int) -> dict:
     yaw, pitch, stride, side, jump, crouch, reach, touch = map(int, drive)
-    return {"sequence": sequence, "yaw": (0, -9, 9)[yaw], "pitch": (0, -7, 7)[pitch],
+    return {"sequence": sequence, "yaw": (0, -6, 6)[yaw], "pitch": (0, -5, 5)[pitch],
             "forward": stride == 1, "backward": stride == 2, "left": side == 1, "right": side == 2,
             "jump": bool(jump), "crouch": bool(crouch), "reach": bool(reach), "touch": bool(touch), "ticks": 5}
 
@@ -110,6 +110,7 @@ class Moment:
     tick: int
     printed: bool
     reward: float = 0
+    steady: bool = False
 
 
 def tensors(batch: list[list[Moment]], device: torch.device) -> dict[str, Tensor]:
@@ -119,7 +120,7 @@ def tensors(batch: list[list[Moment]], device: torch.device) -> dict[str, Tensor
     values = {name: put([[moment.senses[name] for moment in window] for window in batch],
                         torch.long if name == "ink" else None) for name in MODALITIES}
     for name, dtype in (("previous", torch.long), ("drive", torch.long), ("logp", torch.float32),
-                        ("printed", torch.bool), ("reward", torch.float32)):
+                        ("printed", torch.bool), ("reward", torch.float32), ("steady", torch.bool)):
         values[name] = put([[getattr(moment, name) for moment in window] for window in batch], dtype)
     return values
 
@@ -166,11 +167,12 @@ class Learner:
             for record in records[-HISTORY // CHUNK:]:
                 with np.load(record, allow_pickle=False) as data:
                     columns = {key: data[key] for key in data.files}
+                steady = columns.get("steady", np.zeros(len(columns["tick"]), dtype=bool))
                 for index, tick in enumerate(columns["tick"]):
                     data_at = {key: columns[key][index] for key in MODALITIES}
                     self.history.append(Moment(data_at, columns["previous"][index], columns["drive"][index],
                                                float(columns["logp"][index]), int(columns["segment"][index]), int(tick),
-                                               bool(columns["printed"][index]), float(columns["reward"][index])))
+                                               bool(columns["printed"][index]), float(columns["reward"][index]), bool(steady[index])))
 
     def separate(self) -> None:
         self.trace.clear()
@@ -193,14 +195,19 @@ class Learner:
         self.trace.append(self.mind.events(seen, batch["previous"]))
         self.recent.append(moment)
         memory = self.mind.remember(torch.cat(tuple(self.trace), dim=1))[:, -1]
-        logits = self.mind.policy(memory)
+        logits = self.mind.policy(memory, batch["previous"][:, -1])
         drive = torch.cat([torch.multinomial(head.softmax(-1), 1) for head in logits], dim=-1)
         logp, _ = policy_statistics(logits, drive)
         return drive[0].cpu().numpy(), float(logp[0]), memory
 
     def accept(self, previous: Moment, senses: dict[str, np.ndarray]) -> None:
         relief = float(previous.senses["body"][-1] - senses["body"][-1])
-        previous.reward = self.novelty(senses["light"]) + 0.5 * relief
+        body = senses["body"]
+        pace = np.linalg.norm(body[[0, 2]])
+        moved = min(1.0, float(pace) / 0.12) * (1.0 - float(body[5]))
+        switches = np.count_nonzero(previous.drive != previous.previous)
+        previous.reward = self.novelty(senses["light"]) * (0.12 + 0.88 * moved) + 0.5 * relief - 0.002 * switches
+        previous.steady = True
         self.history.append(previous)
         self.unwritten.append(previous)
         self.frames += 1
@@ -218,6 +225,9 @@ class Learner:
         if not starts:
             return
         indexes = self.rng.choice(starts, size=min(12, len(starts)), replace=False).tolist()
+        current = [index for index in starts[-384:] if entries[index].steady]
+        if current:
+            indexes.extend(self.rng.choice(current, size=min(6, len(current)), replace=False).tolist())
         reading = [index for index in starts if any(moment.printed for moment in entries[index:index + CONTEXT])]
         if reading:
             indexes.extend(self.rng.choice(reading, size=min(4, len(reading)), replace=False).tolist())
@@ -279,16 +289,20 @@ class Learner:
     def control_loss(self, memory: Tensor, batch: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
         latest = CONTEXT - 8
         values = self.mind.value(memory).squeeze(-1)
+        active = batch["steady"].unfold(1, 8, 1)[:, :latest].all(-1)
+        if not active.any():
+            return values.sum() * 0, values.sum() * 0
         returns = values[:, 8:].detach()
         gain = batch["reward"][:, :latest].clone()
         for step in range(1, 8):
             gain = gain + (0.97 ** step) * batch["reward"][:, step:step+latest]
         gain = gain + (0.97 ** 8) * returns
         advantage = (gain - values[:, :latest]).detach()
-        logp, entropy = policy_statistics(self.mind.policy(memory[:, :latest]), batch["drive"][:, :latest])
+        drives = self.mind.policy(memory[:, :latest], batch["previous"][:, :latest])
+        logp, entropy = policy_statistics(drives, batch["drive"][:, :latest])
         ratio = (logp - batch["logp"][:, :latest]).exp()
         objective = torch.minimum(ratio * advantage, ratio.clamp(0.85, 1.15) * advantage)
-        return -objective.mean() - 0.009 * entropy.mean(), F.mse_loss(values[:, :latest], gain)
+        return -objective[active].mean() - 0.009 * entropy[active].mean(), F.mse_loss(values[:, :latest][active], gain[active])
 
     def save(self) -> None:
         if self.unwritten:
@@ -296,7 +310,7 @@ class Learner:
             name = self.directory / f"experience-{self.frames:012d}.npz"
             data = {key: np.stack([moment.senses[key] for moment in records]) for key in MODALITIES}
             data.update({key: np.asarray([getattr(moment, key) for moment in records])
-                         for key in ("previous", "drive", "logp", "segment", "tick", "printed", "reward")})
+                         for key in ("previous", "drive", "logp", "segment", "tick", "printed", "reward", "steady")})
             stage = name.with_suffix(".tmp")
             with stage.open("wb") as stream:
                 np.savez_compressed(stream, **data)

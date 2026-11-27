@@ -98,8 +98,13 @@ class Ember(nn.Module):
         causal = torch.ones((length, length), dtype=torch.bool, device=events.device).triu(1)
         return self.timeline(events + self.time[-length:], mask=causal, is_causal=True)
 
-    def policy(self, memory: Tensor) -> tuple[Tensor, ...]:
-        return self.motor(memory).split(MOTOR_SIZES, dim=-1)
+    def policy(self, memory: Tensor, prior: Tensor) -> tuple[Tensor, ...]:
+        """Carry recent leg effort forward as a physical bias, with neutral head and hand positions."""
+        parts = self.motor(memory).split(MOTOR_SIZES, dim=-1)
+        neutral = (0.85, 1.1, 0.35, 0.35, 1.4, 1.6, 0.9, 1.4)
+        return tuple(part + part.new_tensor([rest] + [0] * (size - 1))
+                     + F.one_hot(prior[..., axis], size) * (1.65 if axis in (2, 3) else 0)
+                     for axis, (part, rest, size) in enumerate(zip(parts, neutral, MOTOR_SIZES, strict=True)))
 
     def forecast(self, memory: Tensor, issued: Tensor) -> Tensor:
         condition = torch.cat((memory, motor_bits(issued).float()), dim=-1)
