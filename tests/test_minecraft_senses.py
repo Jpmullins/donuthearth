@@ -3,8 +3,10 @@ from unittest import TestCase
 import wave
 
 import numpy as np
+import torch
 
 from hearth.english.voice import pcm
+from hearth.minecraft_mind import Ember, MODALITIES, PRINT_BYTES
 from hearth.minecraft_residents import spatial_audio
 
 
@@ -24,3 +26,21 @@ class MinecraftSensesTest(TestCase):
         self.assertLess(left[:,0].argmax(),left[:,1].argmax())
         np.testing.assert_array_equal(hear((2,0,0),(0,0,0,180)),right)
         self.assertLess(hear((5,0,0)).max(),left.max())
+
+    def test_expression_cannot_read_current_target_or_future(self):
+        model = Ember(width=32, depth=1).eval()
+        with torch.inference_mode():
+            sensed = torch.randn((1, 6, len(MODALITIES), model.width))
+            motor = torch.zeros((1, 6, 8), dtype=torch.long)
+            conceal = torch.tensor([[False, False, True, False, False, False]])
+            memory = model.remember(model.events(sensed, motor, conceal))
+            changed = sensed.clone()
+            changed[:, 2, 3] += 50
+            changed[:, 3:] *= -10
+            revised = model.remember(model.events(changed, motor, conceal))
+            torch.testing.assert_close(memory[:, :3], revised[:, :3])
+            prefix = torch.randint(0, 256, (1, PRINT_BYTES))
+            initial = model.write_logits(memory[:, 2], prefix)
+            prefix[:, 6:] = (prefix[:, 6:] + 143) % 256
+            updated = model.write_logits(memory[:, 2], prefix)
+            torch.testing.assert_close(initial[:, :6], updated[:, :6])

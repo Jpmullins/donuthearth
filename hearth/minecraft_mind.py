@@ -1,0 +1,132 @@
+"""A fresh multimodal Ember model for the Minecraft body."""
+
+from __future__ import annotations
+
+from math import log
+
+import torch
+from torch import Tensor, nn
+from torch.nn import functional as F
+
+from .english.model import BEGIN, END, PAD
+
+
+MOTOR_SIZES = (3, 3, 3, 3, 2, 2, 2, 2)
+CONTEXT = 24
+PRINT_BYTES = 96
+MODALITIES = ("light", "body", "air", "ink")
+HORIZONS = ((1, 2, 3), (5, 6, 7, 8))
+
+
+def motor_bits(drive: Tensor) -> Tensor:
+    return torch.cat([F.one_hot(choice, size) for choice, size in
+                      zip(drive.unbind(dim=-1), MOTOR_SIZES, strict=True)], dim=-1)
+
+
+def attention(width: int, depth: int) -> nn.TransformerEncoder:
+    layers = nn.TransformerEncoderLayer(width, 4, width * 3, dropout=0, batch_first=True, norm_first=True)
+    return nn.TransformerEncoder(layers, depth, norm=nn.LayerNorm(width), enable_nested_tensor=False)
+
+
+class Senses(nn.Module):
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        self.light = nn.Sequential(
+            nn.Conv2d(3, 24, 5, stride=3, padding=2), nn.GELU(),
+            nn.Conv2d(24, 48, 3, stride=2, padding=1), nn.GELU(),
+            nn.Conv2d(48, 64, 3, stride=2, padding=1), nn.GELU(),
+            nn.AdaptiveAvgPool2d((2, 3)), nn.Flatten(), nn.Linear(384, width), nn.LayerNorm(width),
+        )
+        self.body = nn.Sequential(nn.Linear(7, 48), nn.GELU(), nn.Linear(48, width), nn.LayerNorm(width))
+        self.air = nn.Sequential(
+            nn.Conv2d(2, 24, 5, stride=2, padding=2), nn.GELU(),
+            nn.Conv2d(24, 48, 3, stride=2, padding=1), nn.GELU(),
+            nn.AdaptiveAvgPool2d((2, 3)), nn.Flatten(), nn.Linear(288, width), nn.LayerNorm(width),
+        )
+        self.bytes = nn.Embedding(PAD + 1, width, padding_idx=PAD)
+        self.ink = nn.Sequential(nn.Conv1d(width, width, 5, padding=2), nn.GELU(), nn.Conv1d(width, width, 5, padding=2))
+        self.ink_out = nn.Linear(4 * width, width)
+
+    def forward(self, light: Tensor, body: Tensor, air: Tensor, ink: Tensor) -> Tensor:
+        batches, moments = body.shape[:2]
+        visual = self.light(light.flatten(0, 1).float() / 255)
+        bodily = self.body(body.flatten(0, 1))
+        acoustic = self.air(air.flatten(0, 1).float() / 255)
+        written = self.bytes(ink.flatten(0, 1)).transpose(1, 2)
+        written = self.ink(written).masked_fill(ink.flatten(0, 1)[:, None].eq(PAD), 0)
+        written = self.ink_out(F.adaptive_avg_pool1d(written, 4).flatten(1))
+        return torch.stack((visual, bodily, acoustic, written), dim=1).unflatten(0, (batches, moments))
+
+
+class Ember(nn.Module):
+    """Learn event structure and control from the same stream of encounters."""
+
+    def __init__(self, width: int = 128, depth: int = 3) -> None:
+        super().__init__()
+        self.width = width
+        self.senses = Senses(width)
+        self.sense_kind = nn.Parameter(torch.randn(len(MODALITIES) + 2, width) * 0.04)
+        self.no_ink = nn.Parameter(torch.zeros(width))
+        self.efference = nn.Linear(sum(MOTOR_SIZES), width)
+        self.fuse = attention(width, 1)
+        self.time = nn.Parameter(torch.randn(CONTEXT, width) * 0.04)
+        self.timeline = attention(width, depth)
+        self.motor = nn.Linear(width, sum(MOTOR_SIZES))
+        self.value = nn.Linear(width, 1)
+        nn.init.normal_(self.motor.weight, std=0.01)
+        nn.init.zeros_(self.motor.bias)
+        with torch.no_grad():
+            for part in self.motor.bias.split(MOTOR_SIZES):
+                part[0] = log(2 if len(part) == 3 else 4)
+        self.expected = nn.Sequential(nn.Linear(width + sum(MOTOR_SIZES), width * 2), nn.GELU(),
+                                      nn.Linear(width * 2, len(HORIZONS) * len(MODALITIES) * width))
+        self.ink_position = nn.Parameter(torch.randn(PRINT_BYTES + 1, width) * 0.04)
+        self.inscribe = attention(width, 2)
+        self.expression = nn.Linear(width, END + 1)
+
+    def events(self, sensed: Tensor, previous: Tensor, conceal_ink: Tensor | None = None) -> Tensor:
+        if conceal_ink is not None:
+            ink = torch.where(conceal_ink[..., None], self.no_ink, sensed[:, :, 3])
+            sensed = torch.cat((sensed[:, :, :3], ink.unsqueeze(2)), dim=2)
+        motor = self.efference(motor_bits(previous).float()).unsqueeze(2)
+        summary = sensed.new_zeros(*sensed.shape[:2], 1, self.width)
+        tokens = torch.cat((summary, sensed, motor), dim=2) + self.sense_kind
+        return self.fuse(tokens.flatten(0, 1))[:, 0].unflatten(0, sensed.shape[:2])
+
+    def remember(self, events: Tensor) -> Tensor:
+        length = events.size(1)
+        causal = torch.ones((length, length), dtype=torch.bool, device=events.device).triu(1)
+        return self.timeline(events + self.time[-length:], mask=causal, is_causal=True)
+
+    def policy(self, memory: Tensor) -> tuple[Tensor, ...]:
+        return self.motor(memory).split(MOTOR_SIZES, dim=-1)
+
+    def forecast(self, memory: Tensor, issued: Tensor) -> Tensor:
+        condition = torch.cat((memory, motor_bits(issued).float()), dim=-1)
+        return self.expected(condition).unflatten(-1, (len(HORIZONS), len(MODALITIES), self.width))
+
+    def write_logits(self, memory: Tensor, prefix: Tensor) -> Tensor:
+        prior = self.senses.bytes(prefix) + self.ink_position[:prefix.size(1)]
+        tokens = torch.cat((memory.unsqueeze(1), prior), dim=1)
+        causal = torch.ones((tokens.size(1), tokens.size(1)), dtype=torch.bool, device=tokens.device).triu(1)
+        return self.expression(self.inscribe(tokens, mask=causal, is_causal=True)[:, 1:])
+
+    @torch.inference_mode()
+    def write(self, memory: Tensor, limit: int = PRINT_BYTES) -> bytes:
+        prefix = torch.full((1, 1), BEGIN, dtype=torch.long, device=memory.device)
+        output = bytearray()
+        for _ in range(min(limit, PRINT_BYTES)):
+            symbol = int(self.write_logits(memory, prefix)[0, -1].argmax())
+            if symbol == END:
+                break
+            output.append(symbol)
+            prefix = F.pad(prefix, (0, 1), value=symbol)
+        return bytes(output)
+
+
+def policy_statistics(logits: tuple[Tensor, ...], drive: Tensor) -> tuple[Tensor, Tensor]:
+    choices = drive.split(1, dim=-1)
+    log_probs = [head.log_softmax(-1) for head in logits]
+    chosen = [head.gather(-1, choice).squeeze(-1) for head, choice in zip(log_probs, choices, strict=True)]
+    entropy = [-(head.exp() * head).sum(-1) for head in log_probs]
+    return torch.stack(chosen).sum(0), torch.stack(entropy).sum(0)

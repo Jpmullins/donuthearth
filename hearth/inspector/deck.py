@@ -77,6 +77,7 @@ def evidence(runs):
 def handler(services, access, runs):
     minecraft = runs / "minecraft-world/config/hearth"
     embodied = runs / "minecraft-client/config/hearth-agent"
+    learner = runs / "ember-minecraft/status.json"
 
     class Deck(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -126,7 +127,11 @@ def handler(services, access, runs):
                             capture = json.loads((embodied / "capture.json").read_text())
                         except (OSError, json.JSONDecodeError):
                             capture = INSPECTION
-                        self.json({"state":world,"atlas":atlas,"senses":sensed,"capture":capture})
+                        try:
+                            learning = json.loads(learner.read_text())
+                        except (OSError, json.JSONDecodeError):
+                            learning = None
+                        self.json({"state":world,"atlas":atlas,"senses":sensed,"capture":capture,"learner":learning})
                     except (OSError, json.JSONDecodeError):
                         self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "The Hearth Minecraft observer is offline")
             elif self.path == "/api/minecraft/view":

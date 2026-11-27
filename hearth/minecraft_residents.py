@@ -65,12 +65,15 @@ def decision(giver, actor, current, town, heard, prior, weather):
     known = sorted({place["name"] for place in town["places"]})
     objects = current.get("nearby_objects", [])[:18]
     nearby = current.get("nearby_people", [])
+    ember_visible = current.get("ember_in_view", "Ember" in nearby)
+    can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
+    audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     properties = {
         "goal": {"type": "string", "maxLength": 100},
         "visit": {"type": "string", "enum": ["", *known]},
         "say": {"type": "string", "maxLength": 105},
-        "address": {"type": "string", "enum": ["", *sorted(set(nearby) | {"Ember"})] if actor.caregiver
-                    else ["", *nearby]},
+        "address": {"type": "string", "enum": ["", *sorted(audience)]},
+        "seek": {"type": "boolean", "enum": [False, True] if can_seek and not current.get("ember_in_arms") else [False]},
         "lookAt": {"type": "string", "enum": ["", *objects]},
         "note": {"type": "string", "maxLength": 57},
         "carry": {"type": "string", "enum": ["", "pick up", "set down"] if actor.caregiver and "Ember" in nearby else [""]},
@@ -95,13 +98,22 @@ def decision(giver, actor, current, town, heard, prior, weather):
             "before settling on an agenda item. If she's close you may carry her to share a visit. "
             "Point to something actually in view and talk about it. Invite her to choose, compare, or try something. "
             "Her tone, pace, and gestures can tell you something, and you can ask a brief question if uncertain."
+            " If you lose sight of Ember, you are separated, even if your previous plan involved her. Search where "
+            "you last saw her using seek when available, or visit a likely place to look. If Ember is visible but "
+            "out of speaking or offering distance, approach with seek before trying to continue an outing with her. "
+            "When a real sign or note would help, give her time to look at it."
             " She is learning how to eat and get food on her own. Offer to feed her directly when she needs help "
-            "and is within reach. A portion you put down gives her a chance to try on her own."
+            "and is within reach. Offer food at mealtimes or if you haven't seen her eat for a while. "
+            "If she doesn't answer, offer something she can see or try and give her time. "
+            "A portion you put down gives her a chance to try on her own."
         )
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
                 "nearby_people": nearby, "nearby_objects": objects, "heard_here": list(heard),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
                 "food_you_are_carrying": current.get("carrying_food")}
+    if actor.caregiver:
+        evidence.update(ember_visible=ember_visible, ember_in_your_arms=current.get("ember_in_arms", False),
+                        remember_where_ember_was=current.get("remembers_where_ember_was", False))
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     reply = giver.respond(instruction, json.dumps(evidence, ensure_ascii=False), schema)
     return {**reply, "resident": actor.name}
@@ -154,13 +166,13 @@ def main():
                     encoded = hear_caregiver(args.teacher_voice, event["content"].encode())
                     audio += 1
                     heard_wave = spatial_audio(encoded,event["origin"],event["ear"])
-                    write_atomic(args.microphone / "sound.json", {"sequence": audio, "tick":event["tick"],
-                                                                  "wave": b64encode(heard_wave).decode()})
                     folder = args.microphone / "hearing"
                     clip = folder / f"{audio:09d}.wav"
                     temporary = clip.with_suffix(".tmp")
                     temporary.write_bytes(heard_wave)
                     temporary.replace(clip)
+                    write_atomic(args.microphone / "sound.json", {"sequence": audio, "tick":event["tick"],
+                                                                  "wave": b64encode(heard_wave).decode()})
                     if audio > 40:
                         (folder / f"{audio-40:09d}.wav").unlink(missing_ok=True)
             tick = state["tick"]

@@ -64,28 +64,51 @@
             <section class="card"><h3>Ember’s senses</h3><div id="minecraft-sensed"></div>
               <button type="button" id="minecraft-hearing" hidden>Hear Ember’s latest audio</button>
             </section>
+            <section class="card"><h3>Ember’s learning in Hearth</h3><div id="minecraft-learner"></div></section>
             <section class="card"><h3>Residents and plans</h3><div id="minecraft-cast"></div></section>
             <section class="card minecraft-history"><h3>What happened</h3><ol id="minecraft-events"></ol></section>
           </div>
         </div>
       </section>
+      <section id="minecraft-mind" aria-labelledby="minecraft-mind-title" hidden>
+        <div class="learning-head"><div><h2 id="minecraft-mind-title">Inside Ember</h2>
+          <p>The model controlling Ember’s Minecraft body.</p></div></div>
+        <div class="result-grid mind-grid">
+          <article class="card"><h3>Sensory encoders</h3>
+            <details><summary>Vision</summary><p>The game sends a 160 × 90 color frame. Ember processes an 80 × 45 version with three learned convolution layers that preserve where features appear in the view.</p></details>
+            <details><summary>Hearing</summary><p>Two channels of sound become a small map of time and frequency. Two learned convolution layers process the map. Distance and direction affect the wave itself.</p></details>
+            <details><summary>Bodily sensation</summary><p>Seven signals cover local movement, floor contact, collision, support, and discomfort. Two learned layers combine them into a body representation.</p></details>
+            <details><summary>Text sense</summary><p>Nearby print reaches Ember as bytes when she looks at it. The byte embeddings and the layers that combine them start from random weights.</p></details>
+          </article>
+          <article class="card"><h3>Attention and event memory</h3>
+            <p>Visual, acoustic, body, print, and recent effort embeddings meet in a shared attention layer. Three more attention layers integrate up to 24 consecutive encounters in time order.</p>
+            <details><summary>How an encounter trains memory</summary><p>The model tests its expectations against learned representations of the actual experiences that followed, at two time scales. It also compares those experiences with alternatives from its own replay.</p></details>
+            <details><summary>How print shapes expression</summary><p>A two-layer byte decoder practices predicting the next symbol in print she encountered. Current print is withheld from the shared representation on those training examples, and the decoder sees the preceding bytes.</p></details>
+          </article>
+          <article class="card"><h3>Motor control</h3>
+            <p>Eight learned controls issue relative efforts for head movement, legs, and hands. Minecraft resolves contact and motion. The model sees what the body senses afterward.</p>
+            <details><summary>What motivates exploration</summary><p>Changing what she can see and relief from discomfort provide early feedback. The model receives the sensation and learns which efforts tend to lead to relief.</p></details>
+          </article>
+          <article class="card"><h3>Saved learning</h3><div id="minecraft-mind-status"></div></article>
+        </div>
+      </section>
       <section id="learning" aria-labelledby="learning-title" hidden>
         <header class="learning-head">
-          <div><h2 id="learning-title">Learning</h2><p>Measured results from checkpoints. Open Inside Ember to run a prediction.</p></div>
+          <div><h2 id="learning-title">Learning</h2><p>Minecraft capture measurements and benchmarks from earlier simulator experiments.</p></div>
           <button type="button" id="refresh">Refresh measurements</button>
         </header>
         <section class="card lang" aria-labelledby="lang-title">
-          <h3 id="lang-title">General English</h3>
+          <h3 id="lang-title">English in the earlier simulator</h3>
           <div class="stats" id="language-stats"></div>
           <canvas id="learning-chart" width="820" height="260" role="img" aria-label="Held-out language loss over training updates"></canvas>
           <p>Lower loss means the model was less surprised by the next byte in held-out text.</p>
           <div id="acceptability"></div>
         </section>
         <div class="result-grid">
-          <section class="card" aria-labelledby="market-title"><h3 id="market-title">Town observations</h3><div id="market-data"></div></section>
-          <section class="card" aria-labelledby="audio-title"><h3 id="audio-title">Listening practice</h3><div id="audio-data"></div></section>
-          <section class="card" aria-labelledby="motor-title"><h3 id="motor-title">Movement and grip practice</h3><div id="motor-data"></div></section>
           <section class="card" aria-labelledby="capture-title"><h3 id="capture-title">Minecraft capture</h3><div id="capture-data"></div></section>
+          <section class="card" aria-labelledby="market-title"><h3 id="market-title">Earlier town observations</h3><div id="market-data"></div></section>
+          <section class="card" aria-labelledby="audio-title"><h3 id="audio-title">Earlier listening practice</h3><div id="audio-data"></div></section>
+          <section class="card" aria-labelledby="motor-title"><h3 id="motor-title">Earlier movement and grip practice</h3><div id="motor-data"></div></section>
         </div>
       </section>
     </section>

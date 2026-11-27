@@ -43,7 +43,7 @@ function readout(data) {
 
 function select(next) {
   if (next === view || !ready.has(next)) return;
-  if (view === "minecraft" && game && !game.state.paused) sendClock("pause");
+  if (view === "minecraft" && game && !game.state.paused) sendMinecraftControl({operation:"pause"});
   if (frames.has(view)) {
     frames.get(view).node.contentWindow.postMessage({kind:"hearth-suspend"},location.origin);
     frames.get(view).node.hidden = true;
@@ -61,6 +61,7 @@ function select(next) {
   $("readouts").hidden = !world;
   $("learning").hidden = view !== "learning";
   $("minecraft").hidden = view !== "minecraft";
+  $("minecraft-mind").hidden = !voxelDeck || view !== "inside";
   if (view === "minecraft") {
     readout({});
     connection("Connecting to Minecraft");
@@ -72,22 +73,20 @@ function select(next) {
     loadMeasurements();
     return;
   }
+  if (view === "inside" && voxelDeck) {
+    connection("Model inspection");
+    loadMinecraft();
+    return;
+  }
   if (!frames.has(view)) {
     const name = view, node = document.createElement("iframe");
     node.title = tables[name];
     const mounted = new URL(name === "design" ? "/design" : `/bench/${name}/`,location.origin);
-    if (access && name !== "design") mounted.hash = new URLSearchParams({access, ...(voxelDeck && name === "inside" ? {view:"language"} : {})});
+    if (access && name !== "design") mounted.hash = new URLSearchParams({access});
     node.src = mounted.href;
     node.addEventListener("load",()=>{
       const inner = node.contentDocument;
       if (!inner?.body) return;
-      if (voxelDeck && name === "inside") {
-        const probe = inner.getElementById("show-language");
-        if (probe) {
-          probe.click();
-          probe.parentElement.hidden = true;
-        }
-      }
       const size = () => {
         if (!node.hidden) {
           const height = Math.ceil(inner.body.getBoundingClientRect().height);
@@ -142,14 +141,18 @@ function printMap(atlas, state) {
 }
 
 async function loadMinecraft() {
-  if (loadingGame || view !== "minecraft" || !access) return;
+  if (loadingGame || !voxelDeck || !["minecraft","inside"].includes(view) || !access) return;
   loadingGame = true;
   try {
     const response = await fetch("/api/minecraft",{headers});
     if(!response.ok) throw Error("The Minecraft observer is unavailable.");
     game = await response.json();
+    if (view === "inside") {
+      showLearner($("minecraft-mind-status"),game.learner);
+      return;
+    }
     if (view !== "minecraft") return;
-    const {atlas,state,senses,capture} = game;
+    const {atlas,state,senses,capture,learner} = game;
     const ember = state.ember;
     readout({tick:state.tick, playing:!state.paused, place:`${state.season} · ${state.phase}`,
       activity:ember ? "In Hearth" : "Awaiting client",hearing:ember ? "Nearby speech" : "Awaiting input"});
@@ -174,6 +177,7 @@ async function loadMinecraft() {
       }
     } else sensed.append(text("p","Waiting for the learner client."));
     $("minecraft-hearing").hidden = !(senses?.heard_sequence>=0);
+    showLearner($("minecraft-learner"),learner);
     printMap(atlas,state);
     const roster=$("minecraft-cast");roster.replaceChildren();
     for(const actor of state.residents) {
@@ -205,7 +209,7 @@ async function loadMinecraft() {
       $("minecraft-view-status").hidden = false;
     }
   } catch(error) {
-    if(view==="minecraft") showError(error.message);
+    if(["minecraft","inside"].includes(view)) showError(error.message);
   } finally { loadingGame=false; }
 }
 
@@ -261,6 +265,19 @@ function measure(parent, label, value) {
   const row = text("div",null,"result");
   row.append(text("span",label),text("output",value));
   parent.append(row);
+}
+
+function showLearner(panel, learner) {
+  panel.replaceChildren();
+  if (!learner) {
+    panel.append(text("p","Waiting for Ember’s first learning checkpoint."));
+    return;
+  }
+  measure(panel,"Sensory and motor transitions",learner.frames.toLocaleString());
+  measure(panel,"Weight updates",learner.updates.toLocaleString());
+  measure(panel,"Speech clips heard",learner.heard.toLocaleString());
+  measure(panel,"Print encounters",learner.pages.toLocaleString());
+  if (learner.parameters) measure(panel,"Trainable parameters",learner.parameters.toLocaleString());
 }
 
 function plot(records) {

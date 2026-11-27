@@ -13,6 +13,7 @@ from .town_content import AGENDAS, DISTRICTS, KINDS, ROOM_STOCK, WIDE_SIZE
 
 FLOOR = 64
 SCALE = 2
+VERGE = 16
 FOUNDATION = "minecraft:grass_block"
 MATERIALS = ("oak", "spruce", "birch", "dark_oak", "cherry")
 VANILLA = {
@@ -132,6 +133,26 @@ def terrain(width, height):
     return commands
 
 
+def surroundings(width, depth):
+    """Support the town and give its edge an ordinary, visible stone boundary."""
+    low = -VERGE
+    high_x, high_z = width + VERGE - 1, depth + VERGE - 1
+    ground = ((low, low, high_x, -1), (low, depth, high_x, high_z),
+              (low, 0, -1, depth - 1), (width, 0, high_x, depth - 1))
+    commands = [fill((x0, FLOOR, z0), (x1, FLOOR, z1), FOUNDATION + " keep")
+                for x0, z0, x1, z1 in ground]
+    for z in range(low, high_z + 1, 24):
+        commands.append(fill((low, FLOOR - 3, z), (high_x, FLOOR - 1, min(z + 23, high_z)),
+                             "minecraft:dirt keep"))
+    enclosure = ((low, low, high_x, low), (low, high_z, high_x, high_z),
+                 (low, low + 1, low, high_z - 1), (high_x, low + 1, high_x, high_z - 1))
+    for x0, z0, x1, z1 in enclosure:
+        commands.append(fill((x0, FLOOR + 1, z0), (x1, FLOOR + 2, z1), "minecraft:stone_bricks"))
+        commands.append(fill((x0, FLOOR + 3, z0), (x1, FLOOR + 3, z1), "minecraft:stone_brick_wall"))
+    commands.append(sign(-7, 19, "West meadow", "Town wall ahead"))
+    return commands
+
+
 def paths(width,height):
     commands = []
     for x0,z0,x1,z1 in ((0,18,width-1,21),(29,0,32,height-1),(0,59,width-1,62),
@@ -186,14 +207,16 @@ def export(root):
               "difficulty easy"]
     (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
     (functions / "paths.mcfunction").write_text("\n".join(paths(width,height))+"\n")
+    (functions / "surroundings.mcfunction").write_text("\n".join(surroundings(width, height))+"\n")
     init = (
         "gamerule doMobSpawning false", "gamerule fallDamage false", "gamerule fireDamage false",
         "gamerule drowningDamage false", "gamerule mobGriefing false", "difficulty easy",
         "setworldspawn 30 65 18",
-        f"forceload add 0 0 {width-1} {height-1}",
+        f"forceload add {-VERGE} {-VERGE} {width + VERGE - 1} {height + VERGE - 1}",
         "schedule function hearth:construct 4s replace",
     )
-    build = ["kill @e[tag=hearth_display]", *blocks, *(f"function hearth:{key(place['name'])}" for place in overview["places"]),
+    build = ["kill @e[tag=hearth_display]", "function hearth:surroundings", *blocks,
+             *(f"function hearth:{key(place['name'])}" for place in overview["places"]),
              *orchard_and_water(),
              "kill @e[tag=hearth_resident]"]
     for name,(x,z) in RESIDENTS.items():

@@ -1,0 +1,379 @@
+"""Act and learn online from the local Minecraft body's sensory exchange."""
+
+from __future__ import annotations
+
+import argparse
+from base64 import b64decode
+from collections import deque
+from copy import deepcopy
+from dataclasses import dataclass
+import fcntl
+from io import BytesIO
+import json
+from pathlib import Path
+from time import monotonic, sleep
+import wave
+
+import numpy as np
+from PIL import Image
+import torch
+from torch import Tensor
+from torch.nn import functional as F
+
+from .english.model import BEGIN, END, PAD
+from .minecraft_mind import CONTEXT, HORIZONS, MODALITIES, PRINT_BYTES, Ember, policy_statistics
+
+
+HISTORY = 8192
+CHUNK = 128
+IMAGE_SIZE = (80, 45)
+BODY_RATE = 16_000
+EAR_WINDOW = np.hanning(256).astype(np.float32)
+
+
+def publish(path: Path, content: dict) -> None:
+    stage = path.with_suffix(".tmp")
+    stage.write_text(json.dumps(content))
+    stage.replace(path)
+
+
+def effort(drive: np.ndarray, sequence: int) -> dict:
+    yaw, pitch, stride, side, jump, crouch, reach, touch = map(int, drive)
+    return {"sequence": sequence, "yaw": (0, -9, 9)[yaw], "pitch": (0, -7, 7)[pitch],
+            "forward": stride == 1, "backward": stride == 2, "left": side == 1, "right": side == 2,
+            "jump": bool(jump), "crouch": bool(crouch), "reach": bool(reach), "touch": bool(touch), "ticks": 5}
+
+
+class Ears:
+    """Mix the physical wave packets as they arrive at Ember's body."""
+
+    def __init__(self, home: Path, initial: int):
+        self.archive = home / "hearing"
+        self.heard = initial
+        self.wave = np.empty((0, 2), dtype=np.float32)
+        self.clips = 0
+
+    def receive(self, sequence: int, ticks: int) -> np.ndarray:
+        for index in range(max(self.heard + 1, sequence - 39, 0), sequence + 1):
+            try:
+                with wave.open(str(self.archive / f"{index:09d}.wav"), "rb") as clip:
+                    if (clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) != (2, 2, BODY_RATE):
+                        continue
+                    sound = np.frombuffer(clip.readframes(clip.getnframes()), dtype="<i2").reshape(-1, 2)
+            except FileNotFoundError:
+                continue
+            if len(sound) > len(self.wave):
+                self.wave = np.pad(self.wave, ((0, len(sound) - len(self.wave)), (0, 0)))
+            self.wave[:len(sound)] += sound.astype(np.float32) / 32768
+            self.clips += 1
+        self.heard = max(self.heard, sequence)
+        samples = BODY_RATE * min(24, max(1, ticks)) // 20
+        span = np.zeros((samples, 2), dtype=np.float32)
+        copied = min(samples, len(self.wave))
+        span[:copied] = self.wave[:copied]
+        self.wave = self.wave[copied:]
+        if not copied:
+            return np.zeros((2, 24, 32), dtype=np.uint8)
+        offsets = np.linspace(0, samples - len(EAR_WINDOW), 24, dtype=np.int64)
+        windows = span[offsets[:, None] + np.arange(len(EAR_WINDOW))] * EAR_WINDOW[None, :, None]
+        power = np.abs(np.fft.rfft(windows, axis=1))[:, :128].reshape(24, 32, 4, 2).mean(axis=2)
+        return (255 * np.log1p(power.clip(0, 18)) / np.log(19)).astype(np.uint8).transpose(2, 0, 1)
+
+
+def observe(packet: dict, ears: Ears, ticks: int) -> tuple[dict[str, np.ndarray], bytes]:
+    with Image.open(BytesIO(b64decode(packet["light"]))) as frame:
+        light = np.asarray(frame.convert("RGB").resize(IMAGE_SIZE, Image.Resampling.BOX)).transpose(2, 0, 1)
+    body = np.asarray(packet["body"], dtype=np.float32)
+    ink = b64decode(packet.get("text", ""))[:PRINT_BYTES]
+    symbols = np.full(PRINT_BYTES + 2, PAD, dtype=np.int16)
+    if ink:
+        symbols[:len(ink) + 2] = [BEGIN, *ink, END]
+    return {"light": light, "body": body, "air": ears.receive(int(packet.get("heard_sequence", -1)), ticks),
+            "ink": symbols}, ink
+
+
+@dataclass
+class Moment:
+    senses: dict[str, np.ndarray]
+    previous: np.ndarray
+    drive: np.ndarray
+    logp: float
+    segment: int
+    tick: int
+    printed: bool
+    reward: float = 0
+
+
+def tensors(batch: list[list[Moment]], device: torch.device) -> dict[str, Tensor]:
+    def put(items, dtype=None) -> Tensor:
+        return torch.as_tensor(np.asarray(items), dtype=dtype, device=device)
+
+    values = {name: put([[moment.senses[name] for moment in window] for window in batch],
+                        torch.long if name == "ink" else None) for name in MODALITIES}
+    for name, dtype in (("previous", torch.long), ("drive", torch.long), ("logp", torch.float32),
+                        ("printed", torch.bool), ("reward", torch.float32)):
+        values[name] = put([[getattr(moment, name) for moment in window] for window in batch], dtype)
+    return values
+
+
+class Learner:
+    def __init__(self, directory: Path, device: torch.device, seed: int):
+        torch.manual_seed(seed)
+        self.device = device
+        self.rng = np.random.default_rng(seed)
+        self.mind = Ember().to(device)
+        self.target = deepcopy(self.mind.senses).eval().requires_grad_(False)
+        self.optimizer = torch.optim.AdamW(self.mind.parameters(), lr=0.0003, fused=device.type == "cuda")
+        self.directory = directory
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.checkpoint = directory / "ember.pt"
+        self.history = deque(maxlen=HISTORY)
+        self.unwritten = []
+        self.trace = deque(maxlen=CONTEXT)
+        self.recent = deque(maxlen=CONTEXT)
+        self.views = deque(maxlen=384)
+        self.segment = 0
+        self.frames = self.updates = self.pages = self.heard = self.moving = 0
+        self.metrics = {}
+        if self.checkpoint.exists():
+            saved = torch.load(self.checkpoint, map_location=device, weights_only=True)
+            if saved["format"] != "ember-minecraft-v1":
+                raise ValueError("Expected a Minecraft Ember checkpoint")
+            self.mind.load_state_dict(saved["weights"])
+            self.target.load_state_dict(saved["target"])
+            self.optimizer.load_state_dict(saved["optimizer"])
+            self.frames = saved["frames"]
+            self.updates = saved["updates"]
+            self.pages = saved["pages"]
+            self.heard = saved["heard"]
+            self.moving = saved.get("moving", 0)
+            self.segment = saved["segment"] + 1
+            self.metrics = saved["metrics"]
+            records = sorted(path for path in directory.glob("experience-*.npz")
+                             if int(path.stem.rsplit("-", 1)[-1]) <= self.frames)
+            for record in records[-HISTORY // CHUNK:]:
+                with np.load(record, allow_pickle=False) as data:
+                    columns = {key: data[key] for key in data.files}
+                for index, tick in enumerate(columns["tick"]):
+                    data_at = {key: columns[key][index] for key in MODALITIES}
+                    self.history.append(Moment(data_at, columns["previous"][index], columns["drive"][index],
+                                               float(columns["logp"][index]), int(columns["segment"][index]), int(tick),
+                                               bool(columns["printed"][index]), float(columns["reward"][index])))
+
+    def separate(self) -> None:
+        self.trace.clear()
+        self.recent.clear()
+        self.segment += 1
+
+    def novelty(self, light: np.ndarray) -> float:
+        coarse = light[:, ::7, ::8].astype(np.float32) / 255
+        reward = 0.0
+        if self.views:
+            distances = np.square(coarse - np.asarray(self.views)).mean(axis=(1, 2, 3))
+            reward = min(0.08, float(distances.min()))
+        self.views.append(coarse)
+        return reward
+
+    @torch.inference_mode()
+    def choose(self, moment: Moment) -> tuple[np.ndarray, float]:
+        batch = tensors([[moment]], self.device)
+        seen = self.mind.senses(*(batch[key] for key in MODALITIES))
+        self.trace.append(self.mind.events(seen, batch["previous"]))
+        self.recent.append(moment)
+        memory = self.mind.remember(torch.cat(tuple(self.trace), dim=1))[:, -1]
+        logits = self.mind.policy(memory)
+        drive = torch.cat([torch.multinomial(head.softmax(-1), 1) for head in logits], dim=-1)
+        logp, _ = policy_statistics(logits, drive)
+        return drive[0].cpu().numpy(), float(logp[0])
+
+    def accept(self, previous: Moment, senses: dict[str, np.ndarray]) -> None:
+        relief = float(previous.senses["body"][-1] - senses["body"][-1])
+        previous.reward = self.novelty(senses["light"]) + 0.5 * relief
+        self.history.append(previous)
+        self.unwritten.append(previous)
+        self.frames += 1
+        self.pages += int(previous.printed)
+        self.moving += int(np.linalg.norm(senses["body"][[0, 2]]) > 0.02)
+        if self.frames % 64 == 0:
+            self.train()
+        if len(self.unwritten) >= CHUNK:
+            self.save()
+
+    def train(self) -> None:
+        entries = list(self.history)
+        starts = [index for index in range(len(entries) - CONTEXT + 1)
+                  if entries[index].segment == entries[index + CONTEXT - 1].segment]
+        if not starts:
+            return
+        indexes = self.rng.choice(starts, size=min(12, len(starts)), replace=False).tolist()
+        reading = [index for index in starts if any(moment.printed for moment in entries[index:index + CONTEXT])]
+        if reading:
+            indexes.extend(self.rng.choice(reading, size=min(4, len(reading)), replace=False).tolist())
+        batch = tensors([entries[index:index + CONTEXT] for index in indexes], self.device)
+        data = tuple(batch[key] for key in MODALITIES)
+        seen = self.mind.senses(*data)
+        events = self.mind.events(seen, batch["previous"], batch["printed"])
+        memory = self.mind.remember(events)
+        forecasts = self.mind.forecast(memory, batch["drive"])
+        with torch.no_grad():
+            encoded = self.target(*data)
+        world_loss, margin = self.event_loss(forecasts, encoded, batch)
+        policy, utility = self.control_loss(memory, batch)
+        writing = batch["printed"]
+        ink_loss = memory.sum() * 0
+        if writing.any():
+            text = batch["ink"][writing]
+            letters = self.mind.write_logits(memory[writing], text[:, :-1])
+            wanted = text[:, 1:]
+            ink_loss = F.cross_entropy(letters.flatten(0, 1), wanted.flatten(), ignore_index=PAD)
+        loss = world_loss + 0.4 * ink_loss + 0.2 * policy + 0.1 * utility
+        self.optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(self.mind.parameters(), 1.0)
+        self.optimizer.step()
+        with torch.no_grad():
+            for target, source in zip(self.target.parameters(), self.mind.senses.parameters(), strict=True):
+                target.lerp_(source, 0.025)
+            if self.recent:
+                current = tensors([list(self.recent)], self.device)
+                encoded = self.mind.senses(*(current[key] for key in MODALITIES))
+                self.trace.clear()
+                self.trace.extend(self.mind.events(encoded, current["previous"]).split(1, dim=1))
+        self.updates += 1
+        self.metrics = {"event_loss": float(world_loss.detach()), "event_margin": float(margin.detach()),
+                        "ink_loss": float(ink_loss.detach()) if writing.any() else None,
+                        "policy_loss": float(policy.detach()), "value_loss": float(utility.detach())}
+
+    @staticmethod
+    def event_loss(forecasts: Tensor, encoded: Tensor, batch: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
+        losses, margins = [], []
+        air = batch["air"].ne(0).flatten(2).any(-1)
+        ink = batch["ink"].ne(PAD).any(-1)
+        always = torch.ones_like(air)
+        active = torch.stack([always, always, air, ink], dim=-1)
+        for head, offsets in enumerate(HORIZONS):
+            length = CONTEXT - offsets[-1]
+            source = F.normalize(forecasts[:, :length, head], dim=-1)
+            target = F.normalize(torch.stack([encoded[:, shift:shift+length] for shift in offsets]).mean(0), dim=-1)
+            actual = 1 - (source * target).sum(-1)
+            unrelated = 1 - (source * target.roll(1, dims=0 if target.size(0) > 1 else 1)).sum(-1)
+            observed = torch.stack([active[:, shift:shift+length] for shift in offsets]).any(0)
+            gap = (unrelated - actual)[observed]
+            variance = source[..., :2, :].flatten(0, 1).std(0, unbiased=False)
+            losses.append(actual[observed].mean() + F.relu(0.15 - gap).mean() + F.relu(0.045 - variance).mean())
+            margins.append(gap.mean())
+        return torch.stack(losses).mean(), torch.stack(margins).mean()
+
+    def control_loss(self, memory: Tensor, batch: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
+        latest = CONTEXT - 8
+        values = self.mind.value(memory).squeeze(-1)
+        returns = values[:, 8:].detach()
+        gain = batch["reward"][:, :latest].clone()
+        for step in range(1, 8):
+            gain = gain + (0.97 ** step) * batch["reward"][:, step:step+latest]
+        gain = gain + (0.97 ** 8) * returns
+        advantage = (gain - values[:, :latest]).detach()
+        logp, entropy = policy_statistics(self.mind.policy(memory[:, :latest]), batch["drive"][:, :latest])
+        ratio = (logp - batch["logp"][:, :latest]).exp()
+        objective = torch.minimum(ratio * advantage, ratio.clamp(0.85, 1.15) * advantage)
+        return -objective.mean() - 0.009 * entropy.mean(), F.mse_loss(values[:, :latest], gain)
+
+    def save(self) -> None:
+        if self.unwritten:
+            records = self.unwritten
+            name = self.directory / f"experience-{self.frames:012d}.npz"
+            data = {key: np.stack([moment.senses[key] for moment in records]) for key in MODALITIES}
+            data.update({key: np.asarray([getattr(moment, key) for moment in records])
+                         for key in ("previous", "drive", "logp", "segment", "tick", "printed", "reward")})
+            stage = name.with_suffix(".tmp")
+            with stage.open("wb") as stream:
+                np.savez_compressed(stream, **data)
+            stage.replace(name)
+            self.unwritten = []
+        state = {"frames": self.frames, "updates": self.updates, "pages": self.pages, "heard": self.heard,
+                 "moving": self.moving, "parameters": sum(parameter.numel() for parameter in self.mind.parameters()),
+                 "segment": self.segment, "metrics": self.metrics}
+        stage = self.checkpoint.with_suffix(".tmp")
+        torch.save({"format": "ember-minecraft-v1", "weights": self.mind.state_dict(), "target": self.target.state_dict(),
+                    "optimizer": self.optimizer.state_dict(), **state}, stage)
+        stage.replace(self.checkpoint)
+        publish(self.directory / "status.json", state)
+        print(json.dumps(state), flush=True)
+
+
+def live(client: Path, learner: Learner, limit: int | None) -> None:
+    sense_path = client / "sense.json"
+    effort_path = client / "effort.json"
+    first = json.loads(sense_path.read_text())
+    initial_clip = int(first.get("heard_sequence", -1))
+    ears = Ears(client, initial_clip)
+    sequence = int(first.get("effort", -1))
+    if effort_path.exists():
+        sequence = max(sequence, int(json.loads(effort_path.read_text())["sequence"]))
+    old_frames = learner.frames
+    heard_at_start = learner.heard
+    last_packet = first["frame"], first["world_tick"]
+    pending = None
+    previous_drive = np.zeros(8, dtype=np.int64)
+    previous_ink = b""
+    last_advance = monotonic()
+    try:
+        while limit is None or learner.frames - old_frames < limit:
+            packet = json.loads(sense_path.read_text())
+            frame, tick = packet["frame"], packet["world_tick"]
+            previous_frame, previous_tick = last_packet
+            if (frame, tick) == last_packet or tick == previous_tick:
+                if learner.unwritten and monotonic() - last_advance > 2:
+                    learner.save()
+                sleep(0.012)
+                continue
+            if pending is not None and packet["effort"] < sequence and 0 < tick - pending.tick < 24:
+                sleep(0.012)
+                continue
+            last_packet = frame, tick
+            last_advance = monotonic()
+            sense, ink = observe(packet, ears, tick - previous_tick)
+            learner.heard = heard_at_start + ears.clips
+            if pending is not None and packet["effort"] == sequence and 0 < tick - pending.tick < 24 and frame > previous_frame:
+                learner.accept(pending, sense)
+                previous_drive = pending.drive
+            else:
+                learner.separate()
+                previous_drive = np.zeros(8, dtype=np.int64)
+                previous_ink = b""
+            pending = Moment(sense, previous_drive, previous_drive, 0, learner.segment, tick, bool(ink and ink != previous_ink))
+            previous_ink = ink
+            if limit is not None and learner.frames - old_frames >= limit:
+                break
+            pending.drive, pending.logp = learner.choose(pending)
+            sequence += 1
+            publish(effort_path, effort(pending.drive, sequence))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        publish(effort_path, effort(np.zeros(8, dtype=np.int64), sequence + 1))
+        learner.save()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--client", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--frames", type=int)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--seed", type=int, default=181)
+    args = parser.parse_args()
+    if args.frames is not None and args.frames < 1:
+        parser.error("--frames must be positive")
+    torch.set_num_threads(2)
+    with (args.client / "motor.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("Another Ember learner is already controlling this body")
+        learner = Learner(args.out, torch.device(args.device), args.seed)
+        live(args.client, learner, args.frames)
+
+
+if __name__ == "__main__":
+    main()
