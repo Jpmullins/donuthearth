@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Hearth · Observation deck</title>
+  <link rel="stylesheet" href="/deck.css">
+  <script src="/deck.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#scene">Skip to the observation view</a>
+  <header class="deck-head">
+    <div class="brand">
+      <div class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div><p>Hearth</p><h1>Observation deck</h1></div>
+    </div>
+    <div class="connection" id="connection"><i aria-hidden="true"></i><span id="connection-text">Connecting</span></div>
+  </header>
+  <nav id="views" aria-label="Observation deck views">
+    <button type="button" data-view="town" aria-current="page">Town</button>
+    <button type="button" data-view="body" hidden>Body lab</button>
+    <button type="button" data-view="workshop">Workshop</button>
+    <button type="button" data-view="inside">Inside Ember</button>
+    <button type="button" data-view="learning">Learning</button>
+    <button type="button" data-view="naming" hidden>Naming rail</button>
+    <button type="button" data-view="repair" hidden>Delivery lab</button>
+    <button type="button" data-view="design">World design</button>
+  </nav>
+  <main>
+    <p id="deck-error" role="alert" hidden></p>
+    <section class="readouts" id="readouts" aria-label="Current observation">
+      <div><span>Hearth clock</span><output id="clock">—</output></div>
+      <div><span>Place</span><output id="place">—</output></div>
+      <div><span>Ember</span><output id="activity">—</output></div>
+      <div><span>Listening</span><output id="hearing">—</output></div>
+    </section>
+    <section id="scene" aria-label="Selected observation view">
+      <section id="learning" aria-labelledby="learning-title" hidden>
+        <header class="learning-head">
+          <div><h2 id="learning-title">Learning</h2><p>Measured results from checkpoints. Open Inside Ember to run a prediction.</p></div>
+          <button type="button" id="refresh">Refresh measurements</button>
+        </header>
+        <section class="card lang" aria-labelledby="lang-title">
+          <h3 id="lang-title">General English</h3>
+          <div class="stats" id="language-stats"></div>
+          <canvas id="learning-chart" width="820" height="260" role="img" aria-label="Held-out language loss over training updates"></canvas>
+          <p>Lower loss means the model was less surprised by the next byte in held-out text.</p>
+          <div id="acceptability"></div>
+        </section>
+        <div class="result-grid">
+          <section class="card" aria-labelledby="market-title"><h3 id="market-title">Town observations</h3><div id="market-data"></div></section>
+          <section class="card" aria-labelledby="audio-title"><h3 id="audio-title">Listening practice</h3><div id="audio-data"></div></section>
+          <section class="card" aria-labelledby="motor-title"><h3 id="motor-title">Movement and grip practice</h3><div id="motor-data"></div></section>
+        </div>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

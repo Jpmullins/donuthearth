@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Hearth Workshop</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><h1>Hearth</h1><span id="world-title" class="title-detail">Workshop</span></div>
+    <div class="header-right"><span class="mode" id="mode">Connecting</span><span class="session" id="session"></span></div>
+  </header>
+  <main>
+    <div class="work-area">
+      <section class="scene-panel" aria-label="Workshop">
+        <div class="panel-head">
+          <div><h2 id="scene-title">Workshop floor</h2><p id="visibility"></p></div>
+          <div class="view-buttons" role="group" aria-label="Point of view">
+            <button type="button" id="observer" aria-pressed="true">Observer</button>
+            <button type="button" id="ember-view" aria-pressed="false">Ember’s view</button>
+            <button type="button" id="anticipation" aria-pressed="false" hidden>Anticipation</button>
+          </div>
+        </div>
+        <div class="stage">
+          <canvas id="workshop" width="900" height="395" role="img" aria-describedby="scene-desc"></canvas>
+          <p class="sr-only" id="scene-desc"></p>
+        </div>
+        <div class="transport" aria-label="Time controls">
+          <div class="transport-row">
+            <button type="button" class="play" id="play">Play</button>
+            <button type="button" id="back" aria-label="Step back one tick" title="Step back one tick">‹</button>
+            <button type="button" id="step" aria-label="Step forward one tick" title="Step forward one tick">›</button>
+            <span class="separator" aria-hidden="true"></span>
+            <label class="sr-only" for="speed">Playback speed</label>
+            <select id="speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+            <button type="button" id="audio" class="subtle" aria-pressed="false">Sound off</button>
+            <label class="sr-only" for="cue">Pointing bench cues</label>
+            <select id="cue" hidden>
+              <option value="original">Original cues</option>
+              <option value="muted">Caregiver silent</option>
+              <option value="word">Reverse the words</option>
+              <option value="lamp">Move the lamp</option>
+              <option value="both">Reverse both cues</option>
+            </select>
+            <button type="button" id="restart" class="subtle restart">Restart</button>
+          </div>
+          <div class="timeline-row">
+            <label for="timeline">Timeline</label>
+            <input type="range" id="timeline" min="0" max="0" value="0">
+            <output id="time" for="timeline">Tick 0</output>
+          </div>
+          <div id="town-guide" hidden>
+            <span>Click the map near Ember to place a lantern.</span>
+            <button id="clear-guide" type="button" class="subtle">Put out lantern</button>
+          </div>
+          <div class="body-lab-controls" id="body-lab-controls" hidden>
+            <label for="body-case">Body lab setup</label>
+            <select id="body-case"></select>
+          </div>
+          <p id="error" role="alert" hidden></p>
+        </div>
+      </section>
+      <aside class="side" aria-label="Ember telemetry">
+        <section class="card">
+          <div class="card-title"><span class="ember-mark" aria-hidden="true"></span><h2>Ember</h2></div>
+          <p id="town-ember-activity" hidden></p>
+          <div id="town-motor" hidden>
+            <div class="voice-row"><span>Movement drive</span><output id="town-drive"></output></div>
+            <div class="voice-row"><span>Grip drive</span><output id="town-grip-drive"></output></div>
+          </div>
+          <div id="town-support-row" class="voice-row" hidden><span>Support felt</span><output id="town-support"></output></div>
+          <div class="gauges">
+            <div><div class="meter-text"><span>Grip force</span><output id="jaw-value"></output></div><meter id="jaw" min="0" max="1" value="0"></meter></div>
+            <div><div class="meter-text"><span>Contact load</span><output id="load-value"></output></div><meter id="load" min="0" max="1" value="0"></meter></div>
+            <div><div class="meter-text"><span>Bodily sensation</span><output id="sensation-value"></output></div><meter id="sensation" min="0" max="1" value="0"></meter></div>
+            <div id="reserve-row"><div class="meter-text"><span>Reserve <small>observer</small></span><output id="reserve-value"></output></div><meter id="reserve" min="0" max="1" value="0"></meter></div>
+          </div>
+          <div id="rail-camera-row" class="camera-row"><h3>Camera samples</h3><div id="camera" class="camera" aria-label="Thirteen local light samples"></div>
+            <output id="survey-gaze" hidden></output>
+            <output id="work-gaze" hidden></output>
+          </div>
+          <div class="camera-row" id="naming-camera-row" hidden><h3>Naming view</h3><div id="naming-camera" class="camera" aria-label="Finer camera samples for recognizing the named spool"></div></div>
+          <div class="camera-row" id="hearing-row" hidden><h3>Recent sound</h3>
+            <canvas id="hearing" width="300" height="48" role="img" aria-label="Sound energy by frequency over recent ticks, newest on the right"></canvas>
+          </div>
+          <div class="camera-row" id="sound-spans-row" hidden><h3>Sound grouping</h3>
+            <canvas id="sound-spans" width="300" height="32" role="img" aria-label="Short spans on the upper row, longer spans below, newest on the right"></canvas>
+          </div>
+          <div class="camera-row" id="town-writing" hidden><h3>Readable nearby</h3><ul id="town-words"></ul></div>
+        </section>
+        <section class="card communication">
+          <h2 id="talk-title">Voice</h2>
+          <p id="caregiver-model" hidden></p>
+          <div class="voice-row" id="caregiver-activity-row" hidden><span>Activity</span><output id="caregiver-activity"></output></div>
+          <div class="voice-row" id="caregiver-goal-row" hidden><span>Goal</span><output id="caregiver-goal"></output></div>
+          <div class="voice-row" id="inspection-window-row" hidden><span>Mara’s window</span><output id="inspection-window"></output></div>
+          <div class="voice-row" id="survey-task-row" hidden><span>Survey target</span><output id="survey-task"></output></div>
+          <div class="voice-row" id="remembered-row" hidden><span>Held in memory</span><output id="remembered"></output></div>
+          <div class="voice-row" id="delivery-order-row" hidden><span>Order</span><output id="delivery-order"></output></div>
+          <div class="voice-row" id="delivery-result-row" hidden><span>Placed</span><output id="delivery-result"></output></div>
+          <div class="voice-row" id="name-memory-row" hidden><span>Remembered names</span><output id="name-memory"></output></div>
+          <div class="voice-row"><span id="caregiver-label">Caregiver</span><output id="caregiver-voice"></output></div>
+          <div class="voice-row" id="ember-voice-row"><span>Ember</span><output id="ember-voice"></output></div>
+          <div class="voice-row" id="town-interpreted-row" hidden><span>Words Ember hears</span><output id="town-interpreted"></output></div>
+          <div class="voice-row" id="caregiver-heard-row" hidden><span>Caregiver heard</span><output id="caregiver-heard"></output></div>
+          <form id="speak-to-ember" hidden>
+            <label id="visitor-label" for="visitor-speech">Speak to Ember</label>
+            <p id="town-speech-status" hidden></p>
+            <div><input id="visitor-speech" maxlength="60" type="text" required><button type="submit">Speak</button></div>
+            <label id="run-with-speech" hidden><input id="run-when-speaking" type="checkbox" checked> Run when I speak</label>
+          </form>
+          <form id="town-note" hidden>
+            <label for="visitor-note">Write a note to Ember</label>
+            <div><input id="visitor-note" maxlength="160" placeholder="How many red apples are here?" required><button type="submit">Write</button></div>
+            <output id="town-answer" aria-live="polite"></output>
+          </form>
+          <div id="town-people" hidden><h3>Residents</h3><ul id="town-residents"></ul></div>
+          <div id="naming-controls" hidden>
+            <label for="name-lamp">Show a spool</label>
+            <div><select id="name-lamp"><option value="">Lamp off</option></select><button id="rearrange" type="button">Rearrange</button></div>
+          </div>
+        </section>
+      </aside>
+    </div>
+    <section class="event-panel" aria-label="Timeline events" id="event-panel">
+      <div class="panel-head event-heading"><h2>Events</h2><div class="tallies"><span><b id="repairs">0</b> <span id="completed-label">repairs</span></span><span id="timeout-tally"><b id="timeouts">0</b> timeouts</span></div></div>
+      <div id="town-event-filter" class="view-buttons" role="group" aria-label="Town event view" hidden>
+        <button type="button" id="ember-events" aria-pressed="true">Ember</button>
+        <button type="button" id="all-events" aria-pressed="false">Whole town</button>
+      </div>
+      <p id="no-events" hidden>No activity recorded for this view yet.</p>
+      <ol id="events"></ol>
+    </section>
+  </main>
+</body>
+</html>

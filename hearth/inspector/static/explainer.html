@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember · Architecture explorer</title>
+<style>
+:root{color-scheme:dark;--page:#131814;--panel:#1a211c;--paper:#222b24;--line:#39473e;--ink:#f2f3e9;--muted:#b0c0b3;--mint:#a8e7bb;--warm:#efbb83;--violet:#ccb6ed;--type:system-ui,sans-serif;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:15px/1.55 var(--type)}h1,h2,h3,p{margin:0}h1{font-size:clamp(2.3rem,6vw,4.6rem);font-weight:580;letter-spacing:-.07em;line-height:1.01}h2{font-size:1.35rem;font-weight:600;letter-spacing:-.027em}h3{font-size:.91rem;font-weight:650}p{color:var(--muted)}button,input,select,textarea{font:inherit}button,select,textarea{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:7px}button{cursor:pointer;min-height:39px;padding:6px 12px}button:hover{border-color:var(--muted);background:var(--paper)}button[aria-pressed=true],button[aria-selected=true]{border-color:var(--mint);color:var(--mint);background:#23352a}button:disabled{opacity:.52;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--warm);outline-offset:3px}input[type=range]{width:100%;accent-color:var(--mint)}code,.mono,output{font: .88rem/1.5 var(--mono)}label{display:block;color:var(--muted);font-size:.88rem}.wrap{width:min(1320px,calc(100% - 48px));margin:0 auto}.mast{padding:43px 0 21px;border-bottom:1px solid var(--line)}.intro{display:flex;align-items:flex-end;justify-content:space-between;gap:36px}.intro p{max-width:34ch}.tabs{display:flex;gap:8px;margin-top:25px}.tabs button{padding:8px 15px}.tab{padding:22px 0 40px}.section-top{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:13px}.small{font-size:.82rem;color:var(--muted)}.metric{color:var(--mint);font-family:var(--mono)}
+.components{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px;margin:0 0 18px}.branch{position:relative;display:grid;align-content:start;gap:7px}.branch:not(:last-child)::after{position:absolute;content:"→";right:-20px;top:57px;color:var(--muted)}.branch h3{color:var(--muted);margin-bottom:1px}.node{text-align:left;padding:9px 12px;min-height:65px}.node strong{display:block}.node small{display:block;color:var(--muted);font-size:.8rem}.branch:last-child .node[aria-pressed=true]{color:var(--warm);border-color:var(--warm);background:#392e23}
+.workspace{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px;align-items:start}.box{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:15px}.box-heading{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:9px;margin-bottom:11px}.detail p{max-width:62ch;margin:5px 0 13px}.detail code{display:block;color:var(--muted);margin-top:12px;overflow-wrap:anywhere}.rail{position:relative;height:156px;background:#18241e;border:1px solid var(--line);border-radius:7px;overflow:hidden}.rail::before{content:"";position:absolute;left:6%;right:6%;top:94px;border-top:2px solid #4d6759}.rail i{position:absolute;z-index:1;top:79px;transform:translateX(-50%);border:2px solid #33271d;background:var(--warm);width:22px;height:17px;border-radius:4px}.rail b{position:absolute;top:108px;transform:translateX(-50%);font-size:.76rem;color:var(--warm)}.spool{position:absolute;top:60px;transform:translateX(-50%);height:22px;border-radius:5px;border:1px solid #e4e1bc;width:14px;box-shadow:inset 0 -4px #0005}.spool.large{width:23px;height:28px;top:54px}.spool.held{top:29px}.tray{position:absolute;transform:translateX(-50%);top:96px;width:42px;height:10px;border:2px solid;border-radius:0 0 6px 6px}.filled{background:currentColor}.timeline{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;margin-top:12px}.jump,.voiceclips{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}.jump button,.voiceclips button{min-height:33px;font-size:.81rem}.caption{margin-top:9px;color:var(--muted);min-height:2.85em}
+.rays{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));gap:3px;margin:7px 0 8px}.ray{border-radius:4px;aspect-ratio:1/1.24}.bars{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));align-items:end;gap:3px;height:72px;border-bottom:1px solid var(--line);margin:3px 0 8px}.bars i{display:block;background:var(--mint);border-radius:2px 2px 0 0}.bars i+i{background:var(--mint)}canvas{display:block;width:100%;height:auto;background:#131a16;border-radius:5px}.spectral{image-rendering:pixelated}.grooves{display:grid;grid-template-columns:repeat(50,minmax(0,1fr));gap:2px;height:36px;align-items:end;margin:7px 0 10px}.grooves span{background:var(--mint);border-radius:2px 2px 0 0}.comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:5px 0}.reading{padding:8px 0;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:space-between}.vector{display:grid;grid-template-columns:repeat(18,minmax(0,1fr));gap:2px;margin:5px 0 11px}.vector i{aspect-ratio:1;border-radius:2px}.toggle{display:flex;align-items:center;gap:6px}.toggle input{accent-color:var(--mint)}
+.language-input{display:grid;gap:8px}.language-input textarea{resize:vertical;padding:9px;width:100%;min-height:69px}.examples{display:flex;flex-wrap:wrap;gap:6px}.examples button{font-size:.81rem;min-height:33px}.byte-grid{display:flex;gap:3px;flex-wrap:wrap;margin:8px 0 12px}.byte-grid button{padding:3px 5px;min-width:28px;min-height:31px;font: .78rem var(--mono)}.attention{width:min(100%,445px);aspect-ratio:1;image-rendering:pixelated;margin-top:8px}.candidate{display:grid;grid-template-columns:3rem minmax(0,1fr) 4.3rem;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}.candidate:last-child{border-bottom:0}.candidate span{height:8px;background:#2b3c30;border-radius:6px;overflow:hidden}.candidate i{display:block;background:var(--mint);height:100%}.candidate output{text-align:right}.continuation{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}.continuation samp{white-space:pre-wrap;overflow-wrap:anywhere;display:block;margin-top:5px;color:var(--ink);font: .90rem/1.55 var(--mono)}#status{margin-top:8px;min-height:1.5em}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}[hidden]{display:none!important}
+@media(max-width:840px){.workspace{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column;gap:9px}.mast{padding-top:30px}}
+@media(max-width:550px){.wrap{width:calc(100% - 24px)}.components{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.branch::after{display:none}.branch h3{font-size:.8rem}.node{min-height:54px;padding:6px 8px}.node small{font-size:.75rem}.box{padding:10px}.comparison{gap:6px}.tab{padding-top:14px}}
+.tabs{flex-wrap:wrap}.town-summary{margin-bottom:16px;max-width:78ch}.town-scenes{margin-bottom:12px}.town-scenes button{min-height:39px}.town-sights{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}.town-sights figure{margin:0;min-width:0}.town-sights figcaption{margin-bottom:4px}.town-lens{width:100%;max-width:240px;aspect-ratio:1;image-rendering:pixelated}.town-note{display:block;margin:12px 0;overflow-wrap:anywhere}.town-note-form{margin:14px 0 0;display:grid;gap:8px}.town-note-form textarea{width:100%;resize:vertical;min-height:62px;padding:8px}.town-note-form button{justify-self:start}.town-footnote{margin-top:14px}.town-patches{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin:9px 0}.town-patches button{font-size:.8rem;padding-inline:2px}.town-vector{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:3px;margin:8px 0}.town-vector i{aspect-ratio:1;border-radius:2px}.town-probe-choices{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.town-probe-choices button{min-height:37px;font-size:.86rem;padding-inline:8px}.reading output{min-width:0;overflow-wrap:anywhere}
+.training-summary{margin-top:16px;max-width:82ch;color:var(--muted)}.training-summary summary{cursor:pointer;color:var(--ink)}.training-summary ul{margin:8px 0 0;padding-left:22px}.training-summary li+li{margin-top:6px}
+.lesson-notes{margin:20px 0 0}.lesson-notes summary{font-weight:650;color:var(--ink)}.lesson-notes dd{margin:0 0 10px;color:var(--muted);max-width:70ch}.lesson-notes dt{font-weight:650;margin-top:7px}.model-readings{margin-top:16px;display:grid;gap:10px}.model-vector{margin-top:5px;display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:2px}.model-vector i{aspect-ratio:1;border-radius:2px}.head-control{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.head-control select{padding:4px 6px}.embedded .mast{padding-top:20px}
+</style>
+<body>
+<header class="mast"><div class="wrap">
+  <div class="intro"><h1>Inside Ember</h1><p>Follow a sense into a movement or a spoken answer. Open the individual models and inspect what they do with the signals they receive.</p></div>
+  <nav class="tabs" aria-label="Explorer views">
+    <button id="show-town" type="button" aria-pressed="false" hidden>Hearth town</button>
+    <button id="show-workshop" type="button" aria-pressed="true">Hearth exchange</button>
+    <button id="show-language" type="button" aria-pressed="false">General English</button>
+  </nav>
+</div></header>
+<main class="wrap">
+  <section id="town-tab" class="tab" aria-label="Hearth town" hidden>
+    <div class="section-top"><h2>From a town scene to a reply</h2><span id="town-size" class="small"></span></div>
+    <p class="town-summary">Ember’s town has separate learned models for walking, answering written notes, and speaking. The walker gets local light and a sense of motion. The reader gets two recent camera views and the writing in reach. The voice gets the reader’s answer.</p>
+    <div class="components" aria-label="Town architecture">
+      <div class="branch"><h3>Hearth</h3><button class="node" type="button" data-town-node="senses" aria-pressed="true"><strong>Local senses</strong><small>Camera, microphone, body and writing</small></button></div>
+      <div class="branch"><h3>Learned perception</h3><button class="node" type="button" data-town-node="patches" aria-pressed="false"><strong>Visual representations</strong><small>Make sense of two pictures</small></button></div>
+      <div class="branch"><h3>Learned decisions</h3><button class="node" type="button" data-town-node="reader" aria-pressed="false"><strong>Write an answer</strong><small>Choose each byte</small></button><button class="node" type="button" data-town-node="walk" aria-pressed="false"><strong>Choose a direction</strong><small>Move with light and motion</small></button></div>
+      <div class="branch"><h3>Body and voice</h3><button class="node" type="button" data-town-node="voice" aria-pressed="false"><strong>Make a sound</strong><small>Listen to her reply</small></button></div>
+    </div>
+    <div class="workspace">
+      <section class="box" aria-label="Market experiment">
+        <div class="box-heading"><h2>The market ledger</h2></div>
+        <div class="examples town-scenes" id="town-scenes" aria-label="Choose the market condition"></div>
+        <p class="small" id="town-scene-detail"></p>
+        <div class="town-sights" id="town-sights"></div>
+        <h3>Note within reach</h3><samp class="town-note" id="town-note"></samp>
+        <div id="town-recorded"></div>
+        <label class="toggle"><input id="town-observer" type="checkbox">Show observer’s count</label>
+        <p class="small" id="town-count" hidden></p>
+        <form class="town-note-form" id="town-form" hidden>
+          <label for="town-prompt">Try your own note using these views</label>
+          <textarea id="town-prompt" maxlength="192" rows="2" required></textarea>
+          <div class="examples"><button type="submit">Run through Ember</button><button id="town-reset" type="button" hidden>Restore ledger note</button></div>
+        </form>
+        <p class="small town-footnote" id="town-status" role="status"></p>
+      </section>
+      <section class="box detail" aria-labelledby="town-detail-title">
+        <div class="box-heading"><h2 id="town-detail-title"></h2></div>
+        <p id="town-detail-text"></p>
+        <div id="town-detail"></div>
+        <code id="town-detail-code"></code>
+      </section>
+    </div>
+    <details class="training-summary">
+      <summary>Where Ember learned these skills</summary>
+      <ul>
+        <li>Her walker practiced in many instances of Hearth. It got feedback based on changes in the lantern’s visible light, contact with walls, and whether it came to rest near the lantern.</li>
+        <li>Her reader started from a checkpoint trained on public English. It practiced on two views of a staged Hearth scene, a written question, and an example answer during training.</li>
+        <li>Her voice practiced with pairs of written utterances and recordings. The town inspector and these probes use fixed checkpoints. A new note can change her answer, and the town keeps a previous camera view for the next note.</li>
+      </ul>
+    </details>
+  </section>
+  <section id="workshop-tab" class="tab" aria-label="Hearth exchange">
+    <div class="section-top"><h2>From senses to action</h2><span id="work-size" class="small"></span></div>
+    <div class="components" aria-label="Handover architecture">
+      <div class="branch"><h3>Hearth</h3><button class="node" data-node="senses" aria-pressed="false"><strong>Available senses</strong><small>Light, pressure and sound</small></button></div>
+      <div class="branch"><h3>Learned perception</h3><button class="node" data-node="ear" aria-pressed="false"><strong>Hearing</strong><small>Groups of nearby sound</small></button><button class="node" data-node="sight" aria-pressed="true"><strong>Vision and attention</strong><small>What to reach toward</small></button></div>
+      <div class="branch"><h3>Learned event state</h3><button class="node" data-node="memory" aria-pressed="false"><strong>Event memory</strong><small>Pickup and landing</small></button><button class="node" data-node="writer" aria-pressed="false"><strong>Reply writer</strong><small>English one byte at a time</small></button></div>
+      <div class="branch"><h3>Body and voice</h3><button class="node" data-node="motor" aria-pressed="false"><strong>Motor policy</strong><small>Feet, pads and jaw</small></button><button class="node" data-node="voice" aria-pressed="false"><strong>Acoustic motor</strong><small>Sound enters Hearth</small></button></div>
+    </div>
+    <div class="workspace">
+      <section class="box" aria-label="Recorded workshop scene">
+        <div class="box-heading"><h2>Handover rail</h2><output id="time"></output></div>
+        <div id="rail" class="rail" role="img" aria-label="Recorded positions on the rail"></div>
+        <div class="timeline"><button id="run" type="button">Play</button><input id="tick" aria-label="Recorded time" type="range" min="0" value="0"><button id="step" type="button">Step</button></div>
+        <div class="jump" id="jump"></div>
+        <p id="event" class="caption"></p>
+      </section>
+      <section class="box detail" aria-labelledby="detail-title">
+        <div class="box-heading"><h2 id="detail-title"></h2><span class="small" id="detail-badge"></span></div>
+        <p id="detail-text"></p>
+        <div id="detail-viz"></div>
+        <code id="detail-code"></code>
+      </section>
+    </div>
+  </section>
+  <section id="language-tab" class="tab" aria-label="General English" hidden>
+    <div class="section-top"><h2>Next-byte prediction</h2><span id="language-size" class="small"></span></div>
+    <div class="workspace">
+      <section class="box language-input" aria-label="Language model input and attention">
+        <p>This separate training checkpoint learns from public English text. Its general language pathway is still being trained for use in Hearth.</p>
+        <div id="examples" class="examples" aria-label="Sample text"></div>
+        <form id="probe-form" hidden><label for="prompt">Try your own text</label><textarea id="prompt" maxlength="192"></textarea><button type="submit">Inspect prediction</button></form>
+        <div id="status" class="small" aria-live="polite"></div>
+        <h3>Raw input bytes</h3><div id="bytes" class="byte-grid" aria-label="Choose a byte position"></div>
+        <label for="layer">Transformer layer <output id="layer-label"></output></label><input type="range" id="layer" min="1" value="1">
+        <label class="head-control" for="head">Attention head <select id="head"><option value="-1">Average across heads</option></select></label>
+        <canvas id="attention" class="attention" width="256" height="256" role="img" aria-label="Causal attention, averaged across heads"></canvas>
+        <p class="small">Columns are earlier bytes. Bright cells show stronger attention. The upper right stays dark because later bytes are out of view.</p>
+      </section>
+      <section class="box" aria-label="Language model predictions">
+        <div class="box-heading"><h2>Likely next bytes</h2><output id="predicted-at"></output></div>
+        <div id="candidates"></div>
+        <div class="continuation"><h3>Sampled continuation</h3><samp id="continuation"></samp></div>
+        <div id="layer-values" class="model-readings"></div>
+      </section>
+    </div>
+    <details class="training-summary lesson-notes">
+      <summary>How these layers fit together</summary>
+      <dl id="language-design"></dl>
+    </details>
+  </section>
+</main>
+<script id="data" type="application/json"><!-- EMBER_DATA --></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const mounted = location.pathname.startsWith("/bench/");
+if (mounted) document.body.classList.add("embedded");
+const data = JSON.parse($("data").textContent);
+const {workshop, language, town} = data;
+const frames = workshop.frames;
+const desc = {
+  senses: ["Available senses", "Sensed inputs", "Ember samples reflected light, changing sound pressure, and her own body. Hearth’s reserve is visible to the observer. Ember feels a gradually changing discomfort signal.", "embodied/world.py · _body_need"],
+  ear: ["Hearing and grouping", "Learned acoustic groups", "Identically spaced microphone readings become learned, overlapping groups. The network can move or widen each group. A highlighted sound span can cover part of a word or several sounds.", "english/stream_experience.py · SoundGroups"],
+  sight: ["Vision and attention", "Local light → gaze", "The listener’s impression of the request helps select where to reach and where to carry. These are the attention weights the motor policy received on the selected tick.", "english/delivery_mind.py · locate"],
+  memory: ["Event memory", "Grip and landing", "Ember keeps a representation from the first steady grip and another from the tray clink. A later question can draw on either event. Each cell displays one learned value from the stored representation.", "english/delivery_mind.py · SharedWork.experience"],
+  writer: ["Reply writer", "Raw bytes", "The writer builds an answer one byte at a time from the heard question and the remembered events. Her own text then drives a separately learned voice.", "english/experience.py · write"],
+  motor: ["Motor policy", "Five outputs", "The model drives leg extension, the two foot pads, jaw pressure, and a voice control. Hearth applies those drives to the body, so a wanted outcome still depends on movement and contact.", "embodied/model.py · muscle_drives"],
+  voice: ["Acoustic motor", "Recorded sound", "A neural network converts the generated bytes into changing acoustic drives. These are recordings of what entered the room. The recognizer on the caregiver’s side hears the resulting waveform.", "english/voice.py · Voice.express"],
+};
+let step = 0, node = "sight", timer = null, tapped = null, observer = false, playingAudio = null;
+$("work-size").textContent = `${Object.values(workshop.parameters).reduce((a,b)=>a+b,0).toLocaleString()} learned parameters`;
+$("language-size").textContent = `${language.parameters.toLocaleString()} parameters · ${language.bytes.toLocaleString()} bytes read at this checkpoint`;
+$("tick").max = frames.length - 1;
+const color = {red:"#c77b69",blue:"#85b6d9",amber:"#e9b961",green:"#97ca9f",violet:"#bc9ddf"};
+const lane = x => `${50 + Math.max(-3.3,Math.min(x,3.3))*13.5}%`;
+const fmt = number => Number(number).toFixed(2);
+const clip = (tag, value, className) => {
+  const element = document.createElement(tag);
+  if (value != null) element.textContent = value;
+  if (className) element.className = className;
+  return element;
+};
+function addButton(label, action) {
+  const button = clip("button",label);
+  button.type = "button";
+  button.onclick = action;
+  return button;
+}
+function reading(key, value) {
+  const line = clip("div",null,"reading");
+  line.append(clip("span",key),clip("output",value));
+  return line;
+}
+function paintRail(frame) {
+  const center = (frame.feet[0]+frame.feet[1])/2;
+  const rail = $("rail");
+  rail.replaceChildren();
+  for (const tray of frame.trays) {
+    const block = clip("span",null,tray.occupied ? "tray filled" : "tray");
+    block.style.left = lane(tray.position); block.style.color = color[tray.color]; block.title = `${tray.color} tray`;
+    rail.append(block);
+  }
+  for (const spool of frame.spools) {
+    const mark = clip("span",null,`spool ${spool.size}${spool.carried?" held":""}`);
+    mark.style.left = lane(spool.position); mark.style.background = color[spool.color]; mark.title = `${spool.size} ${spool.color} spool`;
+    rail.append(mark);
+  }
+  const shape = clip("i"), label = clip("b","Ember");
+  shape.style.left = label.style.left = lane(center);
+  rail.append(shape,label);
+  rail.setAttribute("aria-label",`${frame.result || "Spools on the rail"}. Ember is ${frame.load>0.45?"carrying a spool":"free to move"}.`);
+}
+function rays(samples) {
+  const cells = clip("div",null,"rays");
+  for (const sample of samples) {
+    const cell = clip("span",null,"ray");
+    cell.style.background = `rgb(${sample.slice(0,3).map(n=>Math.round(18+228*n)).join(",")})`;
+    cells.append(cell);
+  }
+  cells.setAttribute("aria-label","Thirteen camera light samples");
+  return cells;
+}
+function bars(parent, label, values, hue) {
+  parent.append(clip("h3",label));
+  const bar = clip("div",null,"bars");
+  values.forEach((value,i)=>{
+    const column = clip("i"); column.title = `Camera sample ${i+1}, weight ${value}`;
+    column.style.height = `${value*100}%`; column.style.background = hue; bar.append(column);
+  });
+  parent.append(bar);
+}
+function waveform() {
+  const box = clip("div",null,"voiceclips");
+  workshop.turns.filter(turn=>turn.wave).forEach(turn=>box.append(addButton(`Listen to ${turn.label.toLowerCase()}`,()=>{
+    if (playingAudio) playingAudio.pause();
+    playingAudio = new Audio(`data:audio/wav;base64,${turn.wave}`);
+    playingAudio.play().catch(error=>{ $("event").textContent=error.message; });
+  })));
+  return box;
+}
+function paintDetail(frame) {
+  const [title,badge,explanation,source] = desc[node];
+  $("detail-title").textContent=title;
+  $("detail-badge").textContent=badge;
+  $("detail-text").textContent=explanation;
+  $("detail-code").textContent=source;
+  document.querySelectorAll("[data-node]").forEach(button=>button.setAttribute("aria-pressed",button.dataset.node===node));
+  const area=$("detail-viz"); area.replaceChildren();
+  if (node==="senses") {
+    const flag=clip("label",null,"toggle"), checkbox=clip("input");
+    checkbox.type="checkbox"; checkbox.checked=observer; checkbox.onchange=()=>{observer=checkbox.checked;reserve.hidden=!observer;};
+    const reserve=reading("Reserve · observer view",`${Math.round(frame.reserve)}%`); reserve.hidden=!observer;
+    flag.append(checkbox,"Show observer-only reserve");
+    area.append(rays(frame.camera),reading("Discomfort",fmt(frame.sensation)),reading("Jaw load",fmt(frame.load)),flag,reserve);
+  }
+  if (node==="ear") {
+    const plot=clip("canvas",null,"spectral"); plot.width=300; plot.height=72;
+    plot.setAttribute("aria-label","Microphone spectrogram, recent sound at right");
+    const ctx=plot.getContext("2d");
+    frame.spectrum.forEach((slice,x)=>slice.forEach((power,y)=>{
+      ctx.fillStyle=`rgba(168,231,187,${power/255})`;ctx.fillRect(x*10,(11-y)*6,10,6);
+    }));
+    const groups=clip("div",null,"grooves");
+    frame.groups.forEach(([center,signal])=>{
+      const bar=clip("span");bar.style.height=`${Math.min(100,signal*65)}%`;
+      bar.title=`Learned sound group at ${(center*7.5).toFixed(2)} seconds`;groups.append(bar);
+    });
+    const states=["Other speech","Full handover","Pickup","Place","Spool question","Tray question"];
+    const rank=frame.roles.indexOf(Math.max(...frame.roles));
+    area.append(clip("h3","Microphone history"),plot,clip("h3","Learned groups"),groups,reading("Strongest direction reading",states[rank]));
+  }
+  if (node==="sight") {
+    area.append(rays(frame.camera));
+    bars(area,"Reach toward spool",frame.aim[0],"var(--mint)");
+    bars(area,"Carry toward tray",frame.aim[1],"var(--violet)");
+  }
+  if (node==="memory") {
+    ["Pickup","Landing"].forEach((label,i)=>{
+      area.append(reading(label,frame.stored[i]?"Remembered":"Awaiting the event"));
+      const vector=clip("div",null,"vector");
+      frame.memory[i].forEach(value=>{
+        const cell=clip("i");cell.title=String(value);cell.style.background=value<0?"var(--violet)":"var(--mint)";
+        cell.style.opacity=String(.12+Math.min(.88,Math.abs(value)/3));vector.append(cell);
+      });area.append(vector);
+    });
+  }
+  if (node==="writer" || node==="voice") {
+    area.append(reading("Ember composed",frame.words||"Quiet"));
+    if (node==="voice") area.append(waveform(),reading("Caregiver heard",frame.heard||"Waiting for sound"));
+    else if (frame.words) {
+      const span=clip("div",null,"byte-grid");for (const byte of new TextEncoder().encode(frame.words)) {
+        const part=clip("code",byteName(byte));part.title=`Byte ${byte}`;span.append(part);
+      }area.append(span);
+    }
+  }
+  if (node==="motor") ["Leg extension","Left pad","Right pad","Jaw","Voice drive"].forEach((key,i)=>area.append(reading(key,frame.drives[i])));
+}
+function paint() {
+  const frame=frames[step];
+  $("tick").value=step;$("time").textContent=`${(frame.tick*workshop.seconds).toFixed(2)} s`;
+  $("step").disabled=step>=frames.length-1;
+  const heard=frame.heard ? `Caregiver heard “${frame.heard}”` : "";
+  $("event").textContent=[frame.result,heard].filter(Boolean).join(" · ") || (frame.load>.45?"Ember is carrying a spool.":"Ember is on the rail.");
+  paintRail(frame);paintDetail(frame);
+}
+function stop() { clearInterval(timer);timer=null;$("run").textContent="Play"; }
+$("run").onclick=()=>{
+  if (timer) {stop();return;}
+  if (step===frames.length-1) step=0;
+  $("run").textContent="Pause";
+  timer=setInterval(()=>{step=Math.min(step+1,frames.length-1);paint();if(step===frames.length-1)stop();},165);
+};
+$("tick").oninput=e=>{stop();step=Number(e.target.value);paint();};
+$("step").onclick=()=>{stop();step=Math.min(step+1,frames.length-1);paint();};
+for (const control of document.querySelectorAll("[data-node]")) control.onclick=()=>{node=control.dataset.node;paint();};
+const landmarks=[workshop.turns[0],{label:"Pickup",start:frames.find(f=>f.stored[0])?.tick},
+  {label:"Landing",start:frames.find(f=>f.stored[1])?.tick},workshop.turns.find(turn=>turn.label==="Reply")];
+landmarks.filter(stage=>stage?.start).forEach(stage=>$("jump").append(addButton(stage.label,()=>{
+  stop();step=Math.min(stage.start-1,frames.length-1);paint();
+})));
+step=Math.max(0,frames.findIndex(f=>f.aim[0].some(weight=>weight>.1)));
+paint();
+
+function tab(which) {
+  stop();
+  for (const key of ["town","workshop","language"]) {
+    const active=key===which;$(key+"-tab").hidden=!active;$("show-"+key).setAttribute("aria-pressed",active);
+  }
+}
+$("show-workshop").onclick=()=>tab("workshop");$("show-language").onclick=()=>tab("language");
+const access=new URLSearchParams(location.hash.slice(1)).get("access");
+const probeAllowed=location.protocol.startsWith("http")&&Boolean(access);
+$("probe-form").hidden=!probeAllowed;
+const examples=Object.entries(language.examples);
+let example=examples[0][1];
+const labels=["Continue a scene","Read a counting statement","Hear a question in text"];
+const byteName=b=>b===32?"␠":b===10?"↵":b>=33&&b<127?String.fromCharCode(b):`0x${b.toString(16).padStart(2,"0")}`;
+function renderLanguage() {
+  const at=tapped??example.raw.length-1;
+  const list=$("bytes"); list.replaceChildren();
+  example.raw.forEach((byte,i)=>{
+    const button=addButton(byteName(byte),()=>{tapped=i;renderLanguage();$("bytes").children[i].focus();});
+    button.title=`Position ${i+1}, byte ${byte}`;button.setAttribute("aria-pressed",i===at);list.append(button);
+  });
+  const layer=Number($("layer").value)-1;
+  $("layer-label").textContent=`${layer+1} of ${language.shape.depth}`;
+  const matrix=example.weights[layer], chosenHead=Number($("head").value);
+  const packed=chosenHead>=0 && example.individual ? atob(example.individual[layer]) : null;
+  const n=matrix.length, start=chosenHead*n*n;
+  const canvas=$("attention"),ctx=canvas.getContext("2d"),size=canvas.width/matrix.length;
+  ctx.fillStyle="#131a16";ctx.fillRect(0,0,canvas.width,canvas.height);
+  matrix.forEach((row,y)=>row.forEach((value,x)=>{
+    if(packed) value=(packed.charCodeAt(start+y*n+x)/255)**2;
+    if(value){ctx.fillStyle=`rgba(168,231,187,${Math.min(.99,Math.sqrt(value)*1.25)})`;
+      ctx.fillRect(x*size,y*size,Math.ceil(size),Math.ceil(size));}
+  }));
+  ctx.strokeStyle="#efbb83";ctx.lineWidth=1.4;ctx.strokeRect(.7,at*size+.7,canvas.width-1.4,size-1.4);
+  canvas.setAttribute("aria-label",`${packed?`Head ${chosenHead+1}`:"Mean attention"} in layer ${layer+1}. Row ${at+1} highlighted.`);
+  $("predicted-at").textContent=`After byte ${at+1}`;
+  $("candidates").replaceChildren(...example.candidates[at].map((byte,i)=>{
+    const entry=clip("div",null,"candidate"),track=clip("span"),bar=clip("i");
+    const chance=example.probabilities[at][i];bar.style.width=`${chance*100}%`;track.append(bar);
+    entry.append(clip("code",byteName(byte)),track,clip("output",`${(chance*100).toFixed(1)}%`));return entry;
+  }));
+  $("continuation").textContent=example.completion || "The continuation reached a turn boundary.";
+  const values=$("layer-values");values.replaceChildren();
+  if(example.encoding && example.layers) {
+    const branch=example.layers[layer];
+    const readings=[["Learned byte embedding",example.encoding.byte],["Position embedding",example.encoding.position],
+      ["Attention contribution",branch.attention],["Feed-forward contribution",branch.feed],["Layer output",branch.output]];
+    values.append(clip("p",`Byte ${at+1} · First 24 of ${language.shape.width} values in each row. Green is positive and lilac is negative.`,"small"));
+    for(const [label,vector] of readings) {
+      const line=clip("div");
+      line.append(clip("h3",label),clip("p",`Magnitude across the full vector ${vector.rms[at]}`,"small"));
+      const tiles=clip("div",null,"model-vector");
+      tiles.setAttribute("role","img");
+      tiles.setAttribute("aria-label",vector.values[at].join(", "));
+      const scale=Math.max(...vector.values[at].map(Math.abs),0.0001);
+      vector.values[at].forEach((value,i)=>{
+        const tile=clip("i");tile.title=`Dimension ${i+1}: ${value}`;
+        tile.style.background=value<0?"var(--violet)":"var(--mint)";
+        tile.style.opacity=String(.12+.88*Math.abs(value)/scale);tiles.append(tile);
+      });
+      line.append(tiles);values.append(line);
+    }
+  }
+}
+examples.forEach(([prompt,probe],i)=>$("examples").append(addButton(labels[i],()=>{
+  example=probe;tapped=null;$("prompt").value=prompt;renderLanguage();
+})));
+$("prompt").value=examples[0][0];$("layer").max=language.shape.depth;
+for(let i=0;i<language.shape.heads;i++) {
+  const option=clip("option",`Head ${i+1}`);option.value=i;$("head").append(option);
+}
+$("head").disabled=!example.individual;
+$("head").onchange=renderLanguage;
+const shape=language.shape;
+const design=[
+  ["Raw input",`Each piece of input is one of 256 byte values. The context can hold ${shape.context} bytes.`],
+  ["Embedding",`Every byte starts as a learned vector of ${shape.width} numbers. The model adds a learned vector for its position in the sequence.`],
+  ["Attention",`Each of ${shape.depth} layers contains ${shape.heads} attention heads. A head makes a query, key, and value from the current representation. The query and key set how much one byte can read from earlier bytes. The value supplies the information it reads.`],
+  ["Feed-forward layer","After attention, each position passes through two learned transformations with a nonlinear step in between. Attention and feed-forward each add their contribution to the running representation."],
+  ["Output","The final representation is compared with the learned byte vectors to score what could come next. The continuation repeats that process one choice at a time."]
+];
+for(const [label,explanation] of design) $("language-design").append(clip("dt",label),clip("dd",explanation));
+$("layer").oninput=renderLanguage;
+$("probe-form").onsubmit=async e=>{
+  e.preventDefault();const prompt=$("prompt").value.trim(), submit=e.currentTarget.querySelector("button");
+  if(!prompt||new TextEncoder().encode(prompt).length>192){$("status").textContent="Enter between 1 and 192 bytes.";return;}
+  submit.disabled=true;$("status").textContent="Reading the input…";
+  try {
+    const response=await fetch(mounted?"probe":"/probe",{method:"POST",headers:{Authorization:`Bearer ${access}`,"Content-Type":"application/json"},body:JSON.stringify({prompt})});
+    if(!response.ok)throw new Error(`The probe returned ${response.status}.`);
+    example=await response.json();tapped=null;renderLanguage();
+    $("status").textContent=new TextEncoder().encode(prompt).length>64 ? "Showing the last 64 input bytes." : "Prediction ready.";
+  } catch(error) { $("status").textContent=error.message; }
+  finally {submit.disabled=false;}
+};
+renderLanguage();
+
+if (town) {
+  const scenes=["Before the move","After the move","Camera covered"];
+  const sceneDetail=[
+    "The market before Iona carries three apples to the square.",
+    "The same ledger note after Iona carries three apples away.",
+    "The same note and market, with both camera images replaced by darkness for this probe."
+  ];
+  const townModules={
+    senses:["Local senses",
+      "Walls and distance limit Ember’s camera. She feels changes in motion and bodily discomfort. The amount in her reserve belongs to Hearth. The note is a sequence of raw UTF-8 bytes.",
+      "town.py · Town.observe"],
+    patches:["Visual representations",
+      "The reader learns to turn light from nine regions and the full image into numbers. It does this for each visit. Choose a region to see the first 32 values in its learned representation.",
+      "town_reading.py · GroundedReader.look"],
+    reader:["Write an answer",
+      "The reader combines the two pictures with the written note to choose the next byte. Each choice joins the prefix for the next one. Select a byte to inspect the alternatives the trained model considered.",
+      "town_reading.py · GroundedReader.reply"],
+    walk:["Choose a direction",
+      "A separate model uses nearby light and a sense of motion to steer. Compare the same spot with and without a lantern. Hearth then applies the strongest choice to the body.",
+      "town_walking.py · Walker.scores"],
+    voice:["Make a sound",
+      "The voice model turns Ember’s chosen bytes into a waveform. The independent listener gets only that sound. Compare what it heard with what she wrote.",
+      "english/voice.py · Voice.express"]
+  };
+  let townScene=0, townNode="senses", townMoment=1, patch=4, townByte=0, lit=1;
+  let townResult=town.variants[0].reply, customNote="", requestVersion=0;
+  let currentTownAudio=null;
+  const decoder=new TextDecoder();
+  const selected=(button,value)=>button.setAttribute("aria-pressed",value);
+  const conditionButtons=scenes.map((name,i)=>addButton(name,()=>{
+    townScene=i;townByte=0;
+    if(customNote) runTown(customNote);else restoreTown();
+  }));
+  $("town-scenes").append(...conditionButtons);
+  $("show-town").hidden=false;
+  $("show-town").onclick=()=>tab("town");
+  $("town-form").hidden=!probeAllowed;
+  $("town-prompt").value=town.note;
+  $("town-size").textContent=Object.values(town.parameters).reduce((a,b)=>a+b,0).toLocaleString()+" learned parameters";
+  document.querySelectorAll("[data-town-node]").forEach(button=>button.onclick=()=>{
+    townNode=button.dataset.townNode;paintTown();
+  });
+  $("town-observer").onchange=()=>{$("town-count").hidden=!$("town-observer").checked;};
+  $("town-reset").onclick=()=>{
+    customNote="";$("town-prompt").value=town.note;restoreTown();
+  };
+  $("town-form").onsubmit=e=>{
+    e.preventDefault();
+    const note=$("town-prompt").value.trim();
+    if(note && new TextEncoder().encode(note).length<=192) runTown(note);
+    else $("town-status").textContent="Enter a note between 1 and 192 UTF-8 bytes.";
+  };
+
+  function restoreTown() {
+    requestVersion++;
+    $("town-status").textContent="";
+    townResult=town.variants[townScene].reply;
+    townByte=0;
+    paintTown();
+  }
+
+  async function runTown(note) {
+    stopTownAudio();
+    const version=++requestVersion;
+    customNote=note;townResult=null;townByte=0;
+    $("town-status").textContent="Reading the note…";
+    paintTown();
+    try {
+      const response=await fetch(mounted?"town/probe":"/town/probe",{method:"POST",headers:{Authorization:`Bearer ${access}`,"Content-Type":"application/json"},
+        body:JSON.stringify({prompt:note,scene:townScene})});
+      if(!response.ok) throw new Error("The probe could not complete. Try a shorter note.");
+      const result=await response.json();
+      if(version!==requestVersion) return;
+      townResult=result;
+      $("town-status").textContent="Reply ready.";
+      paintTown();
+    } catch(error) {
+      if(version===requestVersion) $("town-status").textContent=error.message;
+    }
+  }
+
+  function lens(pixels, caption, region) {
+    const figure=clip("figure"), canvas=clip("canvas",null,"town-lens");
+    canvas.width=canvas.height=180;
+    canvas.setAttribute("role","img");
+    canvas.setAttribute("aria-label",caption+" from Ember’s camera");
+    const ctx=canvas.getContext("2d");
+    pixels.forEach((row,y)=>row.forEach((rgb,x)=>{
+      ctx.fillStyle=`rgb(${rgb.join(",")})`;
+      ctx.fillRect(x*20,y*20,20,20);
+    }));
+    ctx.strokeStyle="rgba(255,255,255,.11)";
+    for(let edge=20;edge<180;edge+=20) {
+      ctx.beginPath();ctx.moveTo(edge,0);ctx.lineTo(edge,180);ctx.moveTo(0,edge);ctx.lineTo(180,edge);ctx.stroke();
+    }
+    if(region!==undefined) {
+      const x=region===9?0:(region%3)*60,y=region===9?0:Math.floor(region/3)*60,size=region===9?180:60;
+      ctx.strokeStyle="#efbb83";ctx.lineWidth=3;ctx.strokeRect(x+2,y+2,size-4,size-4);
+    }
+    figure.append(clip("figcaption",caption,"small"),canvas);
+    return figure;
+  }
+
+  function stopTownAudio() {
+    if(currentTownAudio) currentTownAudio.pause();
+  }
+
+  function options(parent, labels, active, change) {
+    const row=clip("div",null,"town-probe-choices");
+    labels.forEach((label,i)=>{
+      const button=addButton(label,()=>{change(i);});
+      selected(button,i===active);row.append(button);
+    });
+    parent.append(row);
+    return row;
+  }
+
+  function probability(label, chance) {
+    const item=clip("div",null,"candidate"), track=clip("span"), bar=clip("i");
+    bar.style.width=`${chance*100}%`;track.append(bar);
+    item.append(clip("code",label),track,clip("output",`${(chance*100).toFixed(1)}%`));
+    return item;
+  }
+
+  function paintTown() {
+    const variant=town.variants[townScene], shown=townResult;
+    const [title,explanation,source]=townModules[townNode];
+    conditionButtons.forEach((button,i)=>selected(button,i===townScene));
+    document.querySelectorAll("[data-town-node]").forEach(button=>selected(button,button.dataset.townNode===townNode));
+    $("town-scene-detail").textContent=sceneDetail[townScene];
+    $("town-sights").replaceChildren(...variant.images.map((image,i)=>lens(image,i===0?"Earlier view":"View at the note",
+      townNode==="patches"&&townMoment===i?patch:undefined)));
+    $("town-note").textContent=customNote||town.note;
+    $("town-count").textContent=`There are ${town.counts[Math.min(townScene,1)]} red apples in the original view.`;
+    $("town-reset").hidden=!customNote;
+    $("town-recorded").replaceChildren(reading("Ember’s answer",shown?(shown.reply||"No answer"):"Waiting…"));
+    $("town-detail-title").textContent=title;
+    $("town-detail-text").textContent=explanation;
+    $("town-detail-code").textContent=source;
+    const area=$("town-detail");area.replaceChildren();
+    if(townNode==="senses") {
+      area.append(reading("Bodily discomfort",fmt(variant.body[4])),
+        reading("Jaw pressure",fmt(variant.body[2])),reading("Touch",variant.body[5]?"Bump":"No bump"));
+      if(shown) {
+        const bytes=clip("div",null,"byte-grid");
+        for(const byte of shown.input) {
+          const token=clip("code",byteName(byte));token.title=`UTF-8 byte ${byte}`;bytes.append(token);
+        }
+        area.append(clip("h3","Raw bytes of the note"),bytes);
+      }
+    }
+    if(townNode==="patches" && shown) {
+      const epoch=options(area,["Earlier view","View at the note"],townMoment,i=>{
+        townMoment=i;paintTown();area.querySelector(".town-probe-choices").children[i].focus();
+      });
+      epoch.setAttribute("aria-label","Camera moment");
+      const buttons=clip("div",null,"town-patches");
+      for(let i=0;i<10;i++) {
+        const button=addButton(i===9?"Full view":`Region ${i+1}`,()=>{
+          patch=i;paintTown();area.querySelector(".town-patches").children[i].focus();
+        });
+        selected(button,i===patch);buttons.append(button);
+      }
+      area.append(buttons);
+      const vector=clip("div",null,"town-vector");
+      vector.setAttribute("role","img");
+      vector.setAttribute("aria-label",`32 of ${shown.width} activation values`);
+      shown.patches[townMoment][patch].forEach((number,i)=>{
+        const tile=clip("i");tile.title=`Value ${i+1}: ${number}`;
+        tile.style.background=number<0?"var(--violet)":"var(--mint)";
+        tile.style.opacity=String(.13+Math.min(.87,Math.abs(number)/3));vector.append(tile);
+      });
+      area.append(vector,clip("p",`First 32 of ${shown.width} learned values · green positive · lilac negative`,"small"));
+    }
+    if(townNode==="reader" && shown) {
+      const list=clip("div",null,"byte-grid"), name=byte=>byte===10?"Stop":byteName(byte);
+      shown.steps.forEach(({byte},i)=>{
+        const button=addButton(name(byte),()=>{
+          townByte=i;paintTown();area.querySelector(".byte-grid").children[i].focus();
+        });
+        button.setAttribute("aria-label",`Reply position ${i+1}, ${name(byte)}`);
+        selected(button,i===townByte);list.append(button);
+      });
+      area.append(list);
+      const step=shown.steps[townByte];
+      if(step) {
+        const prefix=decoder.decode(Uint8Array.from(shown.steps.slice(0,townByte).map(s=>s.byte)));
+        area.append(reading("Reply so far",prefix||"Ready to start"));
+        area.append(clip("h3",`Likely choices at position ${townByte+1}`));
+        step.choices.forEach((choice,i)=>area.append(probability(name(choice),step.probabilities[i])));
+      }
+    }
+    if(townNode==="walk") {
+      const model=town.walking[lit];
+      const labels=["Stay","Left","Right","Up","Down"];
+      options(area,["Lantern off","Lantern on"],lit,i=>{
+        lit=i;paintTown();area.querySelector(".town-probe-choices").children[i].focus();
+      });
+      const views=clip("div",null,"town-sights");
+      const glow=model.glow.map(row=>row.map(value=>[value*237,value*184,value*114].map(Math.round)));
+      views.append(lens(model.light,"Local light"),lens(glow,"Lantern brightness"));
+      area.append(views,reading("Chosen movement",labels[model.action]));
+      labels.forEach((label,i)=>area.append(probability(label,model.scores[i])));
+    }
+    if(townNode==="voice" && shown) {
+      if(shown.wave) {
+        const plot=clip("canvas",null,"spectral");plot.width=320;plot.height=76;
+        plot.setAttribute("role","img");plot.setAttribute("aria-label","Loudness of Ember’s generated speech over time");
+        const ctx=plot.getContext("2d");ctx.fillStyle="#efbb83";
+        shown.envelope.forEach((value,i)=>{
+          const height=Math.min(70,value*145);
+          ctx.fillRect(i*4,38-height/2,3,Math.max(1,height));
+        });
+        const play=addButton("Play Ember’s voice",()=>{
+          stopTownAudio();currentTownAudio=new Audio(`data:audio/wav;base64,${shown.wave}`);
+          currentTownAudio.play().catch(error=>{$("town-status").textContent=error.message;});
+        });
+        area.append(plot,clip("div",null,"voiceclips"));area.lastChild.append(play);
+      }
+      area.append(reading("Independent listener heard",shown.heard||"No words recognized"));
+    }
+  }
+  paintTown();
+  tab("town");
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,215 @@
+"""Serve the observation deck and mount existing Hearth sessions without resetting them."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import IPv4Address
+import json
+from pathlib import Path
+import re
+import secrets
+from urllib.parse import parse_qs, urlsplit
+
+
+STATIC = Path(__file__).with_name("static")
+PROJECT = Path(__file__).resolve().parents[2]
+BENCHES = ("town", "body", "workshop", "inside", "naming", "repair")
+STATIC_ROUTES = {
+    "/": ("deck.html", "text/html; charset=utf-8"),
+    "/deck.css": ("deck.css", "text/css; charset=utf-8"),
+    "/deck.js": ("deck.js", "text/javascript; charset=utf-8"),
+}
+
+
+@dataclass(frozen=True)
+class Service:
+    address: str
+    port: int
+    access: str
+
+    @classmethod
+    def from_link(cls, link):
+        url = urlsplit(link)
+        address = str(IPv4Address(url.hostname))
+        if url.scheme != "http" or url.username or url.password or url.path not in ("", "/") or url.query:
+            raise ValueError("Each service needs a local HTTP inspector link")
+        access = parse_qs(url.fragment).get("access", [""])[0]
+        return cls(address, url.port or 80, access)
+
+
+def read_records(path):
+    if not path.is_file():
+        return []
+    records = []
+    for line in path.read_text().splitlines()[-100:]:
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return records
+
+
+def evidence(runs):
+    outcomes = {}
+    for name, path in (
+        ("market", runs / "ember-town/counterfactual/metrics.json"),
+        ("walking", runs / "ember-town/steady/metrics.json"),
+        ("hearing", runs / "ember-town/hearing/best.json"),
+        ("motor", runs / "ember-town/body-practice/metrics.json"),
+        ("motor_spatial", runs / "ember-town/body-spatial/metrics.json"),
+        ("acceptability", runs / "ember-language/assessment/expanded-blimp.json"),
+    ):
+        try:
+            outcomes[name] = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {"english": read_records(runs / "ember-language/expanded/learning.jsonl"), **outcomes}
+
+
+def handler(services, access, runs):
+    class Deck(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def authorized(self):
+            actual = self.headers.get("Authorization", "").encode()
+            if secrets.compare_digest(actual, f"Bearer {access}".encode()):
+                return True
+            self.send_error(HTTPStatus.UNAUTHORIZED)
+            return False
+
+        def content(self, data, media, status=200):
+            self.send_response(status)
+            self.send_header("Content-Type", media)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def json(self, payload):
+            self.content(json.dumps(payload).encode(), "application/json; charset=utf-8")
+
+        def do_GET(self):
+            if self.path in STATIC_ROUTES:
+                name, media = STATIC_ROUTES[self.path]
+                self.content((STATIC / name).read_bytes(), media)
+            elif self.path == "/design":
+                self.content((PROJECT / "hearth_world_architecture.html").read_bytes(), "text/html; charset=utf-8")
+            elif self.path == "/api/deck":
+                self.json({"benches": list(services)})
+            elif self.path == "/api/learning":
+                if self.authorized():
+                    self.json(evidence(runs))
+            else:
+                self.bench("GET")
+
+        def do_POST(self):
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host")
+            if origin and origin not in (f"http://{host}", f"https://{host}"):
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
+            self.bench("POST")
+
+        def bench(self, method):
+            path = urlsplit(self.path)
+            prefix = re.fullmatch(r"/bench/([a-z]+)/(.+)?", path.path)
+            if not prefix or prefix[1] not in services:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            key = prefix[1]
+            resource = "/" + (prefix[2] or "")
+            inspector = key != "inside"
+            script = {"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
+            if method == "GET" and inspector and resource[1:] in script:
+                self.content((STATIC / resource[1:]).read_bytes(), script[resource[1:]])
+                return
+            if method == "GET" and inspector and resource == "/":
+                template = (STATIC / "index.html").read_text()
+                template = template.replace('href="/app.css"', 'href="app.css"').replace('src="/app.js"', 'src="app.js"')
+                self.content(template.encode(), "text/html; charset=utf-8")
+                return
+            allowed = resource in ("/state", "/stream") or bool(re.fullmatch(r"/audio/\d{1,18}", resource))
+            valid_get = inspector and allowed or not inspector and resource == "/"
+            valid_post = resource == "/control" if inspector else resource in ("/probe", "/town/probe")
+            if not (valid_get if method == "GET" else valid_post):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            if resource != "/" and not self.authorized():
+                return
+            body = None
+            if method == "POST":
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < size <= 1200:
+                        raise ValueError
+                except ValueError:
+                    self.send_error(HTTPStatus.BAD_REQUEST)
+                    return
+                body = self.rfile.read(size)
+            target = resource + ("?" + path.query if resource == "/stream" and path.query else "")
+            self.forward(services[key], method, target, body)
+
+        def forward(self, service, method, target, body):
+            upstream = HTTPConnection(service.address, service.port, timeout=35)
+            headers = {"Authorization": f"Bearer {service.access}"} if service.access else {}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            begun = False
+            try:
+                upstream.request(method, target, body=body, headers=headers)
+                response = upstream.getresponse()
+                media = response.getheader("Content-Type", "application/octet-stream")
+                if target.split("?", 1)[0] != "/stream" or response.status != 200:
+                    data = response.read()
+                    begun = True
+                    self.content(data, media, response.status)
+                    return
+                self.send_response(response.status)
+                self.send_header("Content-Type", media)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                begun = True
+                while packet := response.readline():
+                    self.wfile.write(f"{len(packet):x}\r\n".encode() + packet + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+            except (OSError, HTTPException):
+                if not begun:
+                    self.send_error(HTTPStatus.BAD_GATEWAY, "This Hearth session is unavailable")
+                else:
+                    self.close_connection = True
+            finally:
+                upstream.close()
+
+    return Deck
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sessions", type=Path, required=True, help="JSON map of bench names to inspector links")
+    parser.add_argument("--runs", type=Path, default=PROJECT / "runs")
+    parser.add_argument("--access-file", type=Path, help="Reuse a stored deck access token")
+    parser.add_argument("--host", type=IPv4Address, default=IPv4Address("127.0.0.1"))
+    parser.add_argument("--port", type=int, default=8833)
+    args = parser.parse_args()
+    links = json.loads(args.sessions.read_text())
+    if not {"town", "workshop", "inside"} <= links.keys() or links.keys() - set(BENCHES):
+        parser.error("Provide town, workshop, and inside; body, naming, and repair are optional")
+    services = {name: Service.from_link(links[name]) for name in BENCHES if name in links}
+    access = args.access_file.read_text().strip() if args.access_file else secrets.token_urlsafe(24)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{24,128}", access):
+        parser.error("The deck access file needs one URL-safe access token")
+    with ThreadingHTTPServer((str(args.host), args.port), handler(services, access, args.runs)) as server:
+        print(f"Hearth observation deck http://{args.host}:{args.port}/#access={access}", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

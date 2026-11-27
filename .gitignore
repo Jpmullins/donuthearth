@@ -1,0 +1,6 @@
+__pycache__/
+.venv/
+runs/
+minecraft/.gradle/
+minecraft/build/
+minecraft/run/
