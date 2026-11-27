@@ -613,6 +613,12 @@ if (town) {
   paintTown();
   tab("town");
 }
+if (mounted && new URLSearchParams(location.hash.slice(1)).get("view") === "language") {
+  $("show-town").hidden=true;
+  $("show-workshop").hidden=true;
+  $("show-language").parentElement.hidden=true;
+  tab("language");
+}
 </script>
 </body>
 </html>

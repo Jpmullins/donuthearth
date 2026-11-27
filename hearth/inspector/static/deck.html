@@ -19,6 +19,7 @@
   </header>
   <nav id="views" aria-label="Observation deck views">
     <button type="button" data-view="town" aria-current="page">Town</button>
+    <button type="button" data-view="minecraft" hidden>Hearth</button>
     <button type="button" data-view="body" hidden>Body lab</button>
     <button type="button" data-view="workshop">Workshop</button>
     <button type="button" data-view="inside">Inside Ember</button>
@@ -36,6 +37,33 @@
       <div><span>Listening</span><output id="hearing">—</output></div>
     </section>
     <section id="scene" aria-label="Selected observation view">
+      <section id="minecraft" aria-labelledby="minecraft-title" hidden>
+        <div class="minecraft-layout">
+          <section class="card">
+            <div class="learning-head">
+              <div><h2 id="minecraft-title">Hearth in Minecraft</h2><p id="minecraft-date"></p></div>
+              <div id="minecraft-controls" aria-label="Minecraft time controls">
+                <button type="button" id="minecraft-play">Play</button>
+                <button type="button" id="minecraft-step">Step</button>
+                <label>Speed <select id="minecraft-rate"><option value="5">0.25×</option><option value="10">0.5×</option><option value="20" selected>1×</option><option value="40">2×</option><option value="80">4×</option></select></label>
+              </div>
+            </div>
+            <div class="minecraft-scene">
+              <img id="minecraft-view" alt="Ember’s first-person view in Minecraft" hidden>
+              <p id="minecraft-view-status">Waiting for Ember’s camera frame.</p>
+            </div>
+            <details class="minecraft-atlas">
+              <summary>Open the overhead map</summary>
+              <canvas id="minecraft-map" width="850" height="488" role="img" aria-label="Hearth atlas and live Minecraft resident positions"></canvas>
+            </details>
+            <p id="minecraft-stock"></p>
+          </section>
+          <div>
+            <section class="card"><h3>Residents and plans</h3><div id="minecraft-cast"></div></section>
+            <section class="card minecraft-history"><h3>What happened</h3><ol id="minecraft-events"></ol></section>
+          </div>
+        </div>
+      </section>
       <section id="learning" aria-labelledby="learning-title" hidden>
         <header class="learning-head">
           <div><h2 id="learning-title">Learning</h2><p>Measured results from checkpoints. Open Inside Ember to run a prediction.</p></div>

@@ -9,6 +9,10 @@ const frames = new Map();
 let ready = new Set();
 let view = "";
 let measured;
+let game;
+let loadingGame = false;
+let voxelDeck = false;
+let frameUrl;
 
 function text(tag, content, name) {
   const output = document.createElement(tag);
@@ -37,6 +41,7 @@ function readout(data) {
 
 function select(next) {
   if (next === view || !ready.has(next)) return;
+  if (view === "minecraft" && game && !game.state.paused) sendClock("pause");
   if (frames.has(view)) {
     frames.get(view).node.contentWindow.postMessage({kind:"hearth-suspend"},location.origin);
     frames.get(view).node.hidden = true;
@@ -53,6 +58,13 @@ function select(next) {
   const world = !["inside","design","learning"].includes(view);
   $("readouts").hidden = !world;
   $("learning").hidden = view !== "learning";
+  $("minecraft").hidden = view !== "minecraft";
+  if (view === "minecraft") {
+    readout({});
+    connection("Connecting to Minecraft");
+    loadMinecraft();
+    return;
+  }
   if (view === "learning") {
     connection("Training measurements");
     loadMeasurements();
@@ -62,7 +74,7 @@ function select(next) {
     const name = view, node = document.createElement("iframe");
     node.title = tables[name];
     const mounted = new URL(name === "design" ? "/design" : `/bench/${name}/`,location.origin);
-    if (access && name !== "design") mounted.hash = new URLSearchParams({access});
+    if (access && name !== "design") mounted.hash = new URLSearchParams({access, ...(voxelDeck && name === "inside" ? {view:"language"} : {})});
     node.src = mounted.href;
     node.addEventListener("load",()=>{
       const inner = node.contentDocument;
@@ -88,6 +100,99 @@ function select(next) {
     current.node.contentWindow.postMessage({kind:"hearth-status"},location.origin);
   } else connection(view === "inside" ? "Model inspection" : "World design");
 }
+
+function printMap(atlas, state) {
+  const canvas = $("minecraft-map"), ctx = canvas.getContext("2d");
+  const width = canvas.width, height = canvas.height, pad = 14;
+  const sx = (width - pad * 2) / atlas.width, sz = (height - pad * 2) / atlas.depth;
+  ctx.clearRect(0,0,width,height);
+  ctx.strokeStyle = "#354437";ctx.lineWidth = 1;
+  for (let x=0; x<atlas.width; x+=16) {
+    ctx.beginPath();ctx.moveTo(pad+x*sx,pad);ctx.lineTo(pad+x*sx,height-pad);ctx.stroke();
+  }
+  for (let z=0; z<atlas.depth; z+=16) {
+    ctx.beginPath();ctx.moveTo(pad,pad+z*sz);ctx.lineTo(width-pad,pad+z*sz);ctx.stroke();
+  }
+  ctx.font = "12px system-ui";ctx.textAlign = "center";ctx.textBaseline = "middle";
+  for (const district of atlas.places) {
+    const [left,top,right,bottom] = district.bounds;
+    const x=pad+left*sx,z=pad+top*sz,w=(right-left+1)*sx,h=(bottom-top+1)*sz;
+    ctx.fillStyle = district.rooms ? "#2e4637" : "#3a4430";
+    ctx.fillRect(x,z,w,h);ctx.strokeStyle = "#607661";ctx.strokeRect(x+.5,z+.5,w-1,h-1);
+    ctx.fillStyle = "#e6eee5";ctx.fillText(district.name,x+w/2,z+h/2,w-5);
+  }
+  const persons={Mara:"#a8dfbc",Iona:"#f0b481",Nell:"#cabae3",Idris:"#a1bfdb"};
+  ctx.font = "bold 12px system-ui";ctx.textAlign = "left";
+  for (const person of state.residents) {
+    const [east,,south] = person.position, x=pad+east*sx,y=pad+south*sz;
+    ctx.fillStyle = persons[person.name] || "#cbd9c9";
+    ctx.beginPath();ctx.arc(x,y,6,0,Math.PI*2);ctx.fill();
+    ctx.strokeStyle="#13221a";ctx.lineWidth=3;
+    ctx.strokeText(person.name,x+9,y-7);ctx.fillText(person.name,x+9,y-7);
+  }
+}
+
+async function loadMinecraft() {
+  if (loadingGame || view !== "minecraft" || !access) return;
+  loadingGame = true;
+  try {
+    const response = await fetch("/api/minecraft",{headers});
+    if(!response.ok) throw Error("The Minecraft observer is unavailable.");
+    game = await response.json();
+    if (view !== "minecraft") return;
+    const {atlas,state} = game;
+    const ember = state.ember;
+    readout({tick:state.tick, playing:!state.paused, place:`${state.season} · ${state.phase}`,
+      activity:ember ? "In Hearth" : "Awaiting client",hearing:ember ? "Nearby speech" : "Awaiting input"});
+    $("minecraft-play").textContent = state.paused ? "Play" : "Pause";
+    $("minecraft-date").textContent = `Year ${state.year} · Month ${state.month} · Day ${state.day} · ${state.phase}`;
+    const stock = Object.values(state.inventory).reduce((left,right)=>left+right,0);
+    $("minecraft-stock").textContent = `${atlas.places.length} places · ${stock.toLocaleString()} items in working containers`;
+    printMap(atlas,state);
+    const roster=$("minecraft-cast");roster.replaceChildren();
+    for(const actor of state.residents) {
+      const row=text("div",null,"result");
+      row.append(text("strong",actor.name),
+        text("small",actor.goal?.intent || "Waiting for a turn"),
+        text("small",actor.plan ? `Plan · ${actor.plan.visit}` : ""));
+      roster.append(row);
+    }
+    $("minecraft-events").replaceChildren(...state.events.slice(-8).reverse().map(event=>
+      text("li",`${event.who} · ${event.content}`)));
+    if (ember) {
+      const response = await fetch("/api/minecraft/view",{headers});
+      if (response.ok) {
+        const image = await response.blob();
+        if (frameUrl) URL.revokeObjectURL(frameUrl);
+        frameUrl = URL.createObjectURL(image);
+        $("minecraft-view").src = frameUrl;
+        $("minecraft-view").hidden = false;
+        $("minecraft-view-status").hidden = true;
+      }
+    } else {
+      $("minecraft-view").hidden = true;
+      $("minecraft-view-status").hidden = false;
+    }
+  } catch(error) {
+    if(view==="minecraft") showError(error.message);
+  } finally { loadingGame=false; }
+}
+
+async function sendClock(operation,rate=20) {
+  try {
+    const result=await fetch("/api/minecraft/control",{method:"POST",headers:{...headers,"Content-Type":"application/json"},
+      body:JSON.stringify({operation,rate})});
+    if(!result.ok) throw Error("Minecraft could not change its clock.");
+    if (view==="minecraft") showError();
+  } catch(error) {
+    if(view==="minecraft") showError(error.message);
+  }
+}
+
+$("minecraft-play").onclick=()=>sendClock(game?.state.paused?"play":"pause");
+$("minecraft-step").onclick=()=>sendClock("step");
+$("minecraft-rate").onchange=event=>sendClock("rate",Number(event.target.value));
+setInterval(loadMinecraft,650);
 
 window.addEventListener("message",event=>{
   if (event.origin !== location.origin || event.data?.kind !== "hearth-frame") return;
@@ -208,9 +313,10 @@ $("views").addEventListener("click",event=>{
 });
 fetch("/api/deck").then(async response=>{
   if(!response.ok) throw Error("Hearth did not return its list of sessions.");
-  const {benches}=await response.json();
-  ready=new Set([...benches,"learning","design"]);
+  const {benches,minecraft}=await response.json();
+  voxelDeck = minecraft === true;
+  ready = voxelDeck ? new Set(["minecraft","inside","learning"]) : new Set([...benches,"learning","design"]);
   document.querySelectorAll("[data-view]").forEach(button=>{button.hidden=!ready.has(button.dataset.view);});
-  select(ready.has(start.get("view")) ? start.get("view") : "town");
+  select(ready.has(start.get("view")) ? start.get("view") : voxelDeck ? "minecraft" : "town");
   if(!access) showError("Open the complete deck link to use live observations.");
 }).catch(error=>showError(error.message));

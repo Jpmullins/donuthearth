@@ -1,0 +1,47 @@
+plugins {
+    id "fabric-loom" version "1.8.13"
+}
+
+version = "0.1.0"
+group = "hearth"
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:1.21.1"
+    mappings "net.fabricmc:yarn:1.21.1+build.3:v2"
+    modImplementation "net.fabricmc:fabric-loader:0.16.14"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:0.115.4+1.21.1"
+}
+
+loom {
+    splitEnvironmentSourceSets()
+    runs {
+        client {
+            if (project.hasProperty("hearthClient")) {
+                runDir "../runs/minecraft-client"
+                programArg "--username"
+                programArg "Ember"
+                programArg "--width"
+                programArg "960"
+                programArg "--height"
+                programArg "540"
+                programArg "--quickPlayMultiplayer"
+                programArg "127.0.0.1:25567"
+                vmArg "-Dhearth.agent=true"
+            }
+        }
+    }
+    mods {
+        hearth {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}

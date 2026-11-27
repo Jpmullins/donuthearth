@@ -71,6 +71,9 @@ def evidence(runs):
 
 
 def handler(services, access, runs):
+    minecraft = runs / "minecraft-world/config/hearth"
+    camera = runs / "minecraft-client/config/hearth-agent/view.png"
+
     class Deck(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -101,10 +104,24 @@ def handler(services, access, runs):
             elif self.path == "/design":
                 self.content((PROJECT / "hearth_world_architecture.html").read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/api/deck":
-                self.json({"benches": list(services)})
+                self.json({"benches": list(services), "minecraft": (minecraft / "observer.json").is_file()})
             elif self.path == "/api/learning":
                 if self.authorized():
                     self.json(evidence(runs))
+            elif self.path == "/api/minecraft":
+                if self.authorized():
+                    try:
+                        world = json.loads((minecraft / "observer.json").read_text())
+                        atlas = json.loads((minecraft / "atlas.json").read_text())
+                        self.json({"state":world,"atlas":atlas})
+                    except (OSError, json.JSONDecodeError):
+                        self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "The Hearth Minecraft observer is offline")
+            elif self.path == "/api/minecraft/view":
+                if self.authorized():
+                    try:
+                        self.content(camera.read_bytes(), "image/png")
+                    except OSError:
+                        self.send_error(HTTPStatus.NOT_FOUND, "Waiting for Minecraft's learner client")
             else:
                 self.bench("GET")
 
@@ -114,7 +131,33 @@ def handler(services, access, runs):
             if origin and origin not in (f"http://{host}", f"https://{host}"):
                 self.send_error(HTTPStatus.FORBIDDEN)
                 return
-            self.bench("POST")
+            if self.path == "/api/minecraft/control":
+                if self.authorized():
+                    self.minecraft_control()
+            else:
+                self.bench("POST")
+
+        def minecraft_control(self):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length < 512:
+                    raise ValueError()
+                payload = json.loads(self.rfile.read(length))
+                mode = payload["operation"]
+                rate = payload.get("rate", 20)
+                if mode not in ("pause", "play", "step", "rate") or not isinstance(rate, (float, int)) or not 1 <= rate <= 80:
+                    raise ValueError()
+            except (ValueError, TypeError, KeyError):
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            stage = minecraft / "inbox" / f"clock-{secrets.token_hex(8)}.tmp"
+            try:
+                stage.write_text(json.dumps({"operation":mode,"rate":rate}))
+                stage.replace(stage.with_suffix(".json"))
+            except OSError:
+                self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "The Hearth Minecraft observer is offline")
+                return
+            self.json({"queued": True})
 
         def bench(self, method):
             path = urlsplit(self.path)

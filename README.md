@@ -376,6 +376,8 @@ Start the inspector sessions, then supply a JSON object with their full links un
 .venv/bin/python -m hearth.inspector.deck --sessions runs/observation-deck/sessions.json --host 127.0.0.1
 ```
 
+The [Minecraft runtime](minecraft/README.md) is the main world view when its observer is running. The deck keeps the research measurements and the language model explorer available alongside it.
+
 ### General English and the architecture explorer
 
 `language_data` prepares separate reading and conversation streams of raw UTF-8 bytes, with whole documents held aside for evaluation. The first run reads articles from FineWeb-Edu and conversational examples from SmolTalk. The latter are synthetic examples of ordinary exchanges and language tasks. `language` starts a randomly initialized Transformer and predicts successive bytes. Its checkpoint is a separate learner that can be inspected while training continues. The handover inspector still uses its embodied workshop checkpoints. [FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) · [SmolTalk](https://huggingface.co/datasets/HuggingFaceTB/smoltalk)

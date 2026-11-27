@@ -1,0 +1,211 @@
+"""Generate Hearth's authored Minecraft 1.21.1 world layers as a data pack."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import json
+from pathlib import Path
+
+from .town import PLACES
+from .town_content import AGENDAS, DISTRICTS, KINDS, ROOM_STOCK, WIDE_SIZE
+
+
+FLOOR = 64
+SCALE = 2
+FOUNDATION = "minecraft:grass_block"
+MATERIALS = ("oak", "spruce", "birch", "dark_oak", "cherry")
+VANILLA = {
+    "apple": "apple", "pear": "glow_berries", "plum": "sweet_berries", "bread": "bread", "garden": "carrot",
+    "grain": "wheat", "tool": "shears", "cloth": "blue_wool", "wood": "stick", "stone": "flint",
+    "crate": "item_frame", "cookware": "bowl", "paper": "paper", "counter": "clay_ball",
+    "toy": "brick", "music": "goat_horn",
+    "golden apple": "golden_apple", "rye loaf": "bread", "bun": "cookie", "seed packet": "wheat_seeds",
+    "dry leaf": "dead_bush", "mint sprig": "short_grass", "pumpkin": "pumpkin", "radish": "beetroot",
+    "blue spool": "blue_wool", "violet spool": "purple_wool", "red spool": "red_wool", "hammer": "wooden_axe",
+    "green cloth": "green_wool", "ledger": "book", "picture book": "book", "map sheet": "map",
+    "red counter": "redstone", "toy boat": "oak_boat", "wooden fox": "orange_wool",
+    "handbell": "bell", "wooden clapper": "note_block", "small drum": "note_block",
+}
+
+RESIDENTS = {
+    "Mara": (27, 19), "Iona": (46, 10), "Nell": (10, 27), "Idris": (45, 27),
+}
+
+
+def key(title):
+    return title.lower().replace(" ", "_")
+
+
+def component(value):
+    return json.dumps({"text": value}, ensure_ascii=False, separators=(",", ":"))
+
+
+def snbt_text(text):
+    return "'" + component(text).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def fill(a, b, block):
+    return f"fill {' '.join(map(str, (*a, *b)))} {block}"
+
+
+def setblock(x, y, z, block):
+    return f"setblock {x} {y} {z} {block}"
+
+
+def sign(x, z, title, subtitle=""):
+    messages = ",".join(snbt_text(line) for line in (title, subtitle, "", ""))
+    return setblock(x, FLOOR + 1, z, f"minecraft:oak_sign[rotation=0]{{front_text:{{messages:[{messages}]}}}}")
+
+
+def box(bounds):
+    x0, z0, x1, z1 = bounds
+    return x0 * SCALE, z0 * SCALE, x1 * SCALE + 1, z1 * SCALE + 1
+
+
+def asset(kind):
+    return "minecraft:" + VANILLA.get(kind.name, VANILLA[kind.family])
+
+
+def stock(families, amount, phase):
+    choices = []
+    for family in families:
+        choices.extend(item for item in KINDS.values() if item.family == family)
+    return [choices[(i + phase) % len(choices)] for i in range(amount)]
+
+
+def household(location, board, families, enclosed, number):
+    x0, z0, x1, z1 = box(location.bounds)
+    style = MATERIALS[number % len(MATERIALS)]
+    door_x, door_z = (coordinate * SCALE for coordinate in location.door)
+    commands = [fill((x0, FLOOR, z0), (x1, FLOOR, z1), f"minecraft:{style}_planks")]
+    if enclosed:
+        commands.extend([
+            fill((x0, FLOOR + 1, z0), (x0, FLOOR + 4, z1), f"minecraft:{style}_planks"),
+            fill((x1, FLOOR + 1, z0), (x1, FLOOR + 4, z1), f"minecraft:{style}_planks"),
+            fill((x0, FLOOR + 1, z0), (x1, FLOOR + 4, z0), f"minecraft:{style}_planks"),
+            fill((x0, FLOOR + 1, z1), (x1, FLOOR + 4, z1), f"minecraft:{style}_planks"),
+            fill((x0, FLOOR + 5, z0), (x1, FLOOR + 5, z1), f"minecraft:{style}_slab"),
+            fill((door_x, FLOOR + 1, door_z), (door_x + 1, FLOOR + 2, door_z + 1), "minecraft:air"),
+        ])
+        for row in (z0,z1):
+            commands.append(fill((x0+3,FLOOR+2,row),(x0+5,FLOOR+3,row),"minecraft:glass"))
+        if door_x == x0:
+            commands.append(fill((x0-2,FLOOR,door_z),(x0+1,FLOOR,door_z+1),"minecraft:gravel"))
+    else:
+        commands[0] = fill((x0, FLOOR, z0), (x1, FLOOR, z1), "minecraft:grass_block")
+    commands.append(sign(*board, location.name))
+    containers = []
+    for offset, (sx, sz) in enumerate(((x0+2,z0+2),(x0+3,z0+2),(x0+4,z0+2),(x0+5,z0+2))):
+        items = stock(families, 27, number * 7 + offset * 13)
+        entries = ",".join(
+            f'{{Slot:{index}b,id:"{asset(item)}",count:1,components:{{"minecraft:custom_name":{snbt_text(item.name)}}}}}'
+            for index, item in enumerate(items)
+        )
+        commands.append(setblock(sx, FLOOR+1, sz, f"minecraft:barrel[facing=up]{{Items:[{entries}]}}"))
+        containers.append([sx,FLOOR+1,sz])
+    gather = stock(families, 6, number * 9)
+    if location.name in ("Orchard", "Market"):
+        gather[0:3] = [KINDS[name] for name in ("red apple", "green apple", "golden apple")]
+    for i,item in enumerate(gather):
+        sx = x0 + 2 + i
+        sz = z0 + 5
+        commands.append(setblock(sx,FLOOR+1,sz,f"minecraft:{style}_slab"))
+        commands.append(
+            f'summon minecraft:item_display {sx+.5} {FLOOR+1.75} {sz+.5} '
+            f'{{Tags:["hearth_display","hearth_at_{key(location.name)}"],'
+            f'item:{{id:"{asset(item)}",count:1,components:{{"minecraft:custom_name":{snbt_text(item.name)}}}}}}}'
+        )
+    return commands, {"name":location.name, "bounds":[x0,z0,x1,z1], "door":[door_x,FLOOR+1,door_z],
+                      "notice":[board[0],FLOOR+1,board[1]], "rooms":enclosed, "containers":containers,
+                      "original_stock": [item.name for item in gather]}
+
+
+def terrain(width, height):
+    commands = []
+    for z in range(0,height,24):
+        commands.append(fill((0,FLOOR,z),(width-1,FLOOR,min(z+23,height-1)),FOUNDATION))
+    for x0,z0,x1,z1 in ((0,18,width-1,21),(29,0,32,height-1),(0,59,width-1,62),
+                      (0,104,width-1,107),(77,0,78,height-1),(153,0,154,height-1),(187,0,188,height-1)):
+        commands.append(fill((x0,FLOOR,z0),(x1,FLOOR,z1),"minecraft:gravel"))
+    commands.append(fill((27,FLOOR,14),(39,FLOOR,23),"minecraft:stone_bricks"))
+    for x, z in ((21,20),(30,24),(35,19),(49,19),(65,18),(103,60),(147,60),(154,96),(188,107)):
+        commands.extend((setblock(x,FLOOR+1,z,"minecraft:oak_fence"),setblock(x,FLOOR+2,z,"minecraft:lantern")))
+    return commands
+
+
+def orchard_and_water():
+    commands = []
+    for x in (72,78,84,90,96,102):
+        for z in (15,23,29):
+            commands.append(fill((x,FLOOR+1,z),(x,FLOOR+4,z),"minecraft:oak_log"))
+            commands.append(fill((x-2,FLOOR+4,z-2),(x+2,FLOOR+5,z+2),"minecraft:oak_leaves[persistent=true]"))
+            commands.append(setblock(x,FLOOR+6,z,"minecraft:oak_leaves[persistent=true]"))
+    commands.append(fill((59,FLOOR,90),(91,FLOOR,93),"minecraft:water"))
+    commands.append(fill((59,FLOOR-1,90),(91,FLOOR-1,93),"minecraft:sand"))
+    commands.append(fill((164,FLOOR,123),(203,FLOOR,127),"minecraft:water"))
+    commands.append(fill((164,FLOOR-1,123),(203,FLOOR-1,127),"minecraft:clay"))
+    commands.append(sign(54,87,"Riverbank","Wet stones"))
+    return commands
+
+
+def export(root):
+    root = Path(root)
+    atlas_dir = root / "config/hearth"
+    functions = root / "world/datapacks/hearth/data/hearth/function"
+    functions.mkdir(parents=True, exist_ok=True)
+    atlas_dir.mkdir(parents=True, exist_ok=True)
+    pack = functions.parents[2]
+    (pack / "pack.mcmeta").write_text(json.dumps({"pack":{"pack_format":48,"description":"Hearth, an authored learning town"}},indent=2)+"\n")
+    width, height = [value * SCALE for value in WIDE_SIZE]
+    overview = {"width":width,"depth":height,"level":FLOOR,"places":[],"residents":RESIDENTS,
+                "agenda":{name:[asdict(agenda) for agenda in schedule] for name,schedule in AGENDAS.items()},
+                "kinds":len(KINDS)}
+    blocks = terrain(width,height)
+    legacy = [(location, True, ROOM_STOCK[location.name]) for location in PLACES]
+    next_districts = [(location,location.enclosed,location.stocks) for location in DISTRICTS]
+    for index,(location,enclosed,families) in enumerate(legacy + next_districts):
+        x,z = location.sign
+        boundary = (x*SCALE,z*SCALE)
+        commands,entry = household(location,boundary,families,enclosed,index)
+        (functions / f"{key(location.name)}.mcfunction").write_text("\n".join(commands)+"\n")
+        overview["places"].append(entry)
+    overview["places"].append({"name":"Square","bounds":[27,14,39,23],"door":[30,65,18],
+                                "notice":[31,65,20],"rooms":False,"containers":[[28,65,20]],"original_stock":["bread"]})
+    portions = ",".join(f'{{Slot:{index}b,id:"minecraft:bread",count:1}}' for index in range(8))
+    square = [sign(31,20,"Hearth","Town square"), sign(31,22,"Calendar"),
+              setblock(28,65,20,f'minecraft:barrel[facing=up]{{Items:[{portions}]}}'),
+              "difficulty easy"]
+    (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
+    init = (
+        "gamerule doMobSpawning false", "gamerule fallDamage false", "gamerule fireDamage false",
+        "gamerule drowningDamage false", "gamerule mobGriefing false", "difficulty easy",
+        "setworldspawn 30 65 18",
+        f"forceload add 0 0 {width-1} {height-1}",
+        "schedule function hearth:construct 4s replace",
+    )
+    build = ["kill @e[tag=hearth_display]", *blocks, *(f"function hearth:{key(place['name'])}" for place in overview["places"]),
+             *orchard_and_water(),
+             "kill @e[tag=hearth_resident]"]
+    for name,(x,z) in RESIDENTS.items():
+        build.append(f"summon minecraft:villager {x}.5 {FLOOR+1} {z}.5 "
+                     f"{{Tags:[\"hearth_resident\",\"hearth_{key(name)}\"],"
+                     f"PersistenceRequired:1b,CustomName:{snbt_text(name)}}}")
+    build.append('say Hearth has opened.')
+    (functions / "build.mcfunction").write_text("\n".join(init)+"\n")
+    (functions / "construct.mcfunction").write_text("\n".join(build)+"\n")
+    overview["storage_items"] = sum(len(place["containers"]) * 27 for place in overview["places"][:-1]) + 8
+    (atlas_dir / "atlas.json").write_text(json.dumps(overview,indent=2,ensure_ascii=False)+"\n")
+    return overview
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("world",type=Path)
+    args = parser.parse_args()
+    atlas = export(args.world)
+    print(f"{len(atlas['places'])} places, {atlas['storage_items']:,} individually stocked items, {atlas['kinds']} kinds")
+
+
+if __name__=="__main__":
+    main()
