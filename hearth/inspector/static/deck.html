@@ -46,12 +46,14 @@
                 <button type="button" id="minecraft-play">Play</button>
                 <button type="button" id="minecraft-step">Step</button>
                 <label>Speed <select id="minecraft-rate"><option value="5">0.25×</option><option value="10">0.5×</option><option value="20" selected>1×</option><option value="40">2×</option><option value="80">4×</option></select></label>
+                <label><input type="checkbox" id="minecraft-training"> Training capture</label>
               </div>
             </div>
             <div class="minecraft-scene">
               <img id="minecraft-view" alt="Ember’s first-person view in Minecraft" hidden>
               <p id="minecraft-view-status">Waiting for Ember’s camera frame.</p>
             </div>
+            <p id="minecraft-preview-note" hidden>Showing the last preview frame. Ember’s camera is still sampling.</p>
             <details class="minecraft-atlas">
               <summary>Open the overhead map</summary>
               <canvas id="minecraft-map" width="850" height="488" role="img" aria-label="Hearth atlas and live Minecraft resident positions"></canvas>
@@ -59,6 +61,9 @@
             <p id="minecraft-stock"></p>
           </section>
           <div>
+            <section class="card"><h3>Ember’s senses</h3><div id="minecraft-sensed"></div>
+              <button type="button" id="minecraft-hearing" hidden>Hear Ember’s latest audio</button>
+            </section>
             <section class="card"><h3>Residents and plans</h3><div id="minecraft-cast"></div></section>
             <section class="card minecraft-history"><h3>What happened</h3><ol id="minecraft-events"></ol></section>
           </div>
@@ -80,6 +85,7 @@
           <section class="card" aria-labelledby="market-title"><h3 id="market-title">Town observations</h3><div id="market-data"></div></section>
           <section class="card" aria-labelledby="audio-title"><h3 id="audio-title">Listening practice</h3><div id="audio-data"></div></section>
           <section class="card" aria-labelledby="motor-title"><h3 id="motor-title">Movement and grip practice</h3><div id="motor-data"></div></section>
+          <section class="card" aria-labelledby="capture-title"><h3 id="capture-title">Minecraft capture</h3><div id="capture-data"></div></section>
         </div>
       </section>
     </section>

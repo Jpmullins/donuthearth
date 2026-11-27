@@ -26,4 +26,14 @@ Open the Hearth Observation Deck. When it finds the Minecraft server’s observe
 
 An Ember client uses the mod with `-Dhearth.agent=true`. The optional Gradle launch profile `gradle -p minecraft -PhearthClient runClient` uses a loopback-only development server at port 25567. Its client directory is `runs/minecraft-client`. Keep any unauthenticated development server on loopback. A regular Minecraft account can connect to an authenticated server using the same mod.
 
-The learner reads `config/hearth-agent/sense.json` for first-person pixels, sensed movement, contact, support, discomfort, and localized speech recordings. Relative efforts go to `config/hearth-agent/effort.json` with a monotonically increasing `sequence`. The map, stock, and resident plans are in the server’s separate observer directory. The new body and world need their own learning runs.
+The learner reads `config/hearth-agent/sense.json` for first-person pixels, sensed movement, contact, support, discomfort, and speech. Speech arrives as two-channel audio with direction and distance expressed in the signal. Recent clips are available by sequence in `hearth-agent/hearing`. The text sense contains UTF-8 bytes from the side of a sign within reach of the camera’s ray. Relative efforts go to `config/hearth-agent/effort.json` with a monotonically increasing `sequence`. The map, stock, and resident plans are in the server’s separate observer directory. The new body and world need their own learning runs.
+
+Set the Observation Deck to **4×** and enable **Training capture** to synchronize the local learner client with the 80 Hz server. The Deck holds its last preview frame while the learner’s 160×90 camera samples every five client ticks. Turn off Training capture to resume the live preview. The learner client can also read `config/hearth-agent/capture.json` with `senseStride` and `displayStride` in client ticks and `clockFollowsServer` for loopback operation. Keep the packet’s frame and tick fields as recording metadata. Use the pixels and bodily signals as learner inputs.
+
+Measure the server and learner camera independently on a connected client with the following command.
+
+```bash
+.venv/bin/python -m hearth.minecraft_capture \
+  --server runs/minecraft-world --client runs/minecraft-client \
+  --out runs/minecraft-world/capture-benchmark.json
+```

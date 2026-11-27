@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from base64 import b64decode
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException
@@ -13,6 +14,8 @@ from pathlib import Path
 import re
 import secrets
 from urllib.parse import parse_qs, urlsplit
+
+from ..minecraft_capture import INSPECTION, TRAINING, write_profile
 
 
 STATIC = Path(__file__).with_name("static")
@@ -62,6 +65,7 @@ def evidence(runs):
         ("motor", runs / "ember-town/body-practice/metrics.json"),
         ("motor_spatial", runs / "ember-town/body-spatial/metrics.json"),
         ("acceptability", runs / "ember-language/assessment/expanded-blimp.json"),
+        ("capture", runs / "minecraft-world/capture-benchmark.json"),
     ):
         try:
             outcomes[name] = json.loads(path.read_text())
@@ -72,7 +76,7 @@ def evidence(runs):
 
 def handler(services, access, runs):
     minecraft = runs / "minecraft-world/config/hearth"
-    camera = runs / "minecraft-client/config/hearth-agent/view.png"
+    embodied = runs / "minecraft-client/config/hearth-agent"
 
     class Deck(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -113,15 +117,31 @@ def handler(services, access, runs):
                     try:
                         world = json.loads((minecraft / "observer.json").read_text())
                         atlas = json.loads((minecraft / "atlas.json").read_text())
-                        self.json({"state":world,"atlas":atlas})
+                        try:
+                            latest = json.loads((embodied / "sense.json").read_text()) if world.get("ember") else {}
+                        except (OSError, json.JSONDecodeError):
+                            latest = {}
+                        sensed = {key:latest[key] for key in ("body","frame","world_tick","text","heard_sequence") if key in latest}
+                        try:
+                            capture = json.loads((embodied / "capture.json").read_text())
+                        except (OSError, json.JSONDecodeError):
+                            capture = INSPECTION
+                        self.json({"state":world,"atlas":atlas,"senses":sensed,"capture":capture})
                     except (OSError, json.JSONDecodeError):
                         self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "The Hearth Minecraft observer is offline")
             elif self.path == "/api/minecraft/view":
                 if self.authorized():
                     try:
-                        self.content(camera.read_bytes(), "image/png")
+                        self.content((embodied / "view.png").read_bytes(), "image/png")
                     except OSError:
                         self.send_error(HTTPStatus.NOT_FOUND, "Waiting for Minecraft's learner client")
+            elif self.path == "/api/minecraft/hearing":
+                if self.authorized():
+                    try:
+                        wave = json.loads((embodied / "sound.json").read_text())["wave"]
+                        self.content(b64decode(wave, validate=True),"audio/wav")
+                    except (OSError, ValueError, KeyError):
+                        self.send_error(HTTPStatus.NOT_FOUND, "Ember has not received a speech recording")
             else:
                 self.bench("GET")
 
@@ -145,15 +165,22 @@ def handler(services, access, runs):
                 payload = json.loads(self.rfile.read(length))
                 mode = payload["operation"]
                 rate = payload.get("rate", 20)
-                if mode not in ("pause", "play", "step", "rate") or not isinstance(rate, (float, int)) or not 1 <= rate <= 80:
+                training = payload.get("training")
+                if mode == "capture":
+                    if type(training) is not bool:
+                        raise ValueError()
+                elif mode not in ("pause", "play", "step", "rate") or type(rate) not in (float, int) or not 1 <= rate <= 80:
                     raise ValueError()
             except (ValueError, TypeError, KeyError):
                 self.send_error(HTTPStatus.BAD_REQUEST)
                 return
-            stage = minecraft / "inbox" / f"clock-{secrets.token_hex(8)}.tmp"
             try:
-                stage.write_text(json.dumps({"operation":mode,"rate":rate}))
-                stage.replace(stage.with_suffix(".json"))
+                if mode == "capture":
+                    write_profile(embodied / "capture.json", TRAINING if training else INSPECTION)
+                else:
+                    stage = minecraft / "inbox" / f"clock-{secrets.token_hex(8)}.tmp"
+                    stage.write_text(json.dumps({"operation":mode,"rate":rate}))
+                    stage.replace(stage.with_suffix(".json"))
             except OSError:
                 self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "The Hearth Minecraft observer is offline")
                 return

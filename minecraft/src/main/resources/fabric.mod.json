@@ -9,6 +9,9 @@
     "main": ["hearth.minecraft.HearthMod"],
     "client": ["hearth.minecraft.HearthClient"]
   },
+  "mixins": [
+    {"config":"hearth.client.mixins.json","environment":"client"}
+  ],
   "depends": {
     "fabricloader": ">=0.16.14",
     "fabric-api": "*",

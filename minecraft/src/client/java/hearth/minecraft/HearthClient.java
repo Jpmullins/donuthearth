@@ -13,6 +13,9 @@ import net.minecraft.client.network.ServerAddress;
 import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.option.Perspective;
 import net.minecraft.client.util.ScreenshotRecorder;
+import net.minecraft.block.entity.SignBlockEntity;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.MathHelper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,6 +24,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -31,6 +35,7 @@ public final class HearthClient implements ClientModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("Hearth body");
     private static final int WIDTH = 160;
     private static final int HEIGHT = 90;
+    private static HearthClient enabled;
 
     record Effort(float yaw, float pitch, boolean forward, boolean backward, boolean left, boolean right,
                   boolean jump, boolean crouch, boolean reach, boolean touch, int ticks) {}
@@ -42,6 +47,12 @@ public final class HearthClient implements ClientModInitializer {
     private long newestCommand = -1;
     private long latestSound = -1;
     private int disconnectedTicks;
+    private int senseStride = 5;
+    private int displayStride = 10;
+    private boolean fasterClock;
+    private int lastSense;
+    private int lastDisplay;
+    private long sampledFrames;
 
     @Override
     public void onInitializeClient() {
@@ -53,6 +64,7 @@ public final class HearthClient implements ClientModInitializer {
             LOGGER.error("Could not create the Hearth body exchange", failure);
             return;
         }
+        enabled = this;
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
 
@@ -75,10 +87,42 @@ public final class HearthClient implements ClientModInitializer {
             readEffort(client);
             float depletion = MathHelper.clamp((18.0f - client.player.getHungerManager().getFoodLevel()) / 16.0f, 0, 1);
             sensation += 0.08 * (depletion - sensation);
-            if (++age % 5 == 0) expose(client);
+            if (++age % 20 == 0) profile();
         } catch (IOException | RuntimeException failure) {
             if (age % 100 == 0) LOGGER.warn("Hearth body exchange paused: {}", failure.getMessage());
         }
+    }
+
+    public static boolean accelerateClock() {
+        return enabled != null && enabled.fasterClock;
+    }
+
+    public static void rendered(MinecraftClient client, float fraction) {
+        if (enabled == null || client.player == null || client.world == null) return;
+        enabled.observe(client,fraction);
+    }
+
+    private void observe(MinecraftClient client,float fraction) {
+        boolean senses = age - lastSense >= senseStride;
+        boolean display = displayStride > 0 && age - lastDisplay >= displayStride;
+        if (!(senses || display)) return;
+        if (senses) lastSense = age;
+        if (display) lastDisplay = age;
+        try {
+            expose(client,senses,display,fraction);
+        } catch (IOException | RuntimeException failure) {
+            if (age % 100 == 0) LOGGER.warn("Hearth camera exchange paused: {}", failure.getMessage());
+        }
+    }
+
+    private void profile() throws IOException {
+        Path configuration = home.resolve("capture.json");
+        if (!Files.isRegularFile(configuration)) return;
+        JsonObject settings = JsonParser.parseString(Files.readString(configuration)).getAsJsonObject();
+        if (settings.has("senseStride")) senseStride = MathHelper.clamp(settings.get("senseStride").getAsInt(),1,80);
+        if (settings.has("displayStride")) displayStride = MathHelper.clamp(settings.get("displayStride").getAsInt(),0,80);
+        fasterClock = settings.has("clockFollowsServer") && settings.get("clockFollowsServer").getAsBoolean()
+            && System.getProperty("hearth.agentServer", "").startsWith("127.0.0.1:");
     }
 
     private void readEffort(MinecraftClient client) throws IOException {
@@ -112,15 +156,18 @@ public final class HearthClient implements ClientModInitializer {
         }
     }
 
-    private void expose(MinecraftClient client) throws IOException {
+    private void expose(MinecraftClient client, boolean senses, boolean display,float fraction) throws IOException {
         JsonObject message = new JsonObject();
-        message.addProperty("frame", age);
+        if (senses) sampledFrames++;
+        message.addProperty("frame",sampledFrames);
+        message.addProperty("client_tick",age);
+        message.addProperty("world_tick", client.world.getTime());
         message.addProperty("effort", newestCommand);
         var player = client.player;
         var speed = player.getVelocity();
         double relativeYaw = Math.toRadians(player.getYaw());
         message.add("body", HearthMod.JSON.toJsonTree(new double[] {
-            speed.x * Math.cos(relativeYaw) + speed.z * Math.sin(relativeYaw),
+            -speed.x * Math.cos(relativeYaw) - speed.z * Math.sin(relativeYaw),
             speed.y,
             -speed.x * Math.sin(relativeYaw) + speed.z * Math.cos(relativeYaw),
             player.isOnGround() ? 1 : 0,
@@ -128,21 +175,24 @@ public final class HearthClient implements ClientModInitializer {
             player.hasVehicle() ? 1 : 0,
             sensation,
         }));
-        BufferedImage light = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
+        BufferedImage light = senses ? new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB) : null;
         try (var image = ScreenshotRecorder.takeScreenshot(client.getFramebuffer())) {
-            for (int row = 0; row < HEIGHT; row++) {
-                for (int x = 0; x < WIDTH; x++) {
-                    int color = image.getColor(x * image.getWidth() / WIDTH, row * image.getHeight() / HEIGHT);
-                    int rgb = ((color & 255) << 16) | (color & 0xff00) | ((color >> 16) & 255);
-                    light.setRGB(x, row, rgb);
+            if (senses) {
+                for (int row = 0; row < HEIGHT; row++) {
+                    for (int x = 0; x < WIDTH; x++) {
+                        int color = image.getColor(x * image.getWidth() / WIDTH, row * image.getHeight() / HEIGHT);
+                        int rgb = ((color & 255) << 16) | (color & 0xff00) | ((color >> 16) & 255);
+                        light.setRGB(x, row, rgb);
+                    }
                 }
             }
-            if (age % 10 == 0) {
+            if (display) {
                 Path stage = home.resolve("view.tmp");
                 image.writeTo(stage);
                 Files.move(stage,home.resolve("view.png"),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
             }
         }
+        if (!senses) return;
         try (ByteArrayOutputStream encoded = new ByteArrayOutputStream()) {
             ImageIO.write(light, "png", encoded);
             message.addProperty("light", Base64.getEncoder().encodeToString(encoded.toByteArray()));
@@ -155,6 +205,19 @@ public final class HearthClient implements ClientModInitializer {
                 latestSound = sequence;
                 message.addProperty("sound", audio.get("wave").getAsString());
             }
+            message.addProperty("heard_sequence",latestSound);
+        }
+        HitResult gaze = player.raycast(4.0, fraction, false);
+        if (gaze instanceof BlockHitResult hit && gaze.getType() == HitResult.Type.BLOCK
+                && client.world.getBlockEntity(hit.getBlockPos()) instanceof SignBlockEntity board) {
+            var ink = board.isPlayerFacingFront(player) ? board.getFrontText() : board.getBackText();
+            StringBuilder writing = new StringBuilder();
+            for (int line=0; line<4; line++) {
+                if (line > 0) writing.append('\n');
+                writing.append(ink.getMessage(line, false).getString());
+            }
+            byte[] bytes = writing.toString().stripTrailing().getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > 0) message.addProperty("text",Base64.getEncoder().encodeToString(bytes));
         }
         Path stage = home.resolve("sense.tmp");
         Files.writeString(stage, HearthMod.JSON.toJson(message));

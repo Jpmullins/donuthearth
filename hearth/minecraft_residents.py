@@ -6,13 +6,19 @@ import argparse
 from base64 import b64encode
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 import json
+import math
 from pathlib import Path
 from time import sleep
 from uuid import uuid4
+import wave
 
+import numpy as np
 from .english.caregiver import OpenAICaregiver
+from .english.hearing_stream import read_wave
 from .english.speak import hear_caregiver
+from .english.voice import RATE
 from .town_content import notices
 from .town_people import PEOPLE
 
@@ -34,6 +40,27 @@ def submit(home, message, prefix="turn"):
     write_atomic(inbox / f"{prefix}-{uuid4().hex}.json", message)
 
 
+def spatial_audio(mono_wav, source, ear):
+    """Simulate two ears using distance, head direction, and propagation delay."""
+    sample = read_wave(mono_wav)
+    x, y, z = (float(origin) - float(listener) for origin, listener in zip(source, ear[:3], strict=True))
+    yaw = math.radians(ear[3])
+    horizontal = math.hypot(x, z)
+    pan = (-x * math.cos(yaw) - z * math.sin(yaw)) / max(horizontal, 0.001)
+    pan = float(np.clip(pan, -1, 1))
+    volume = 1 / (1 + 0.32 * math.sqrt(x*x + y*y + z*z))
+    lag = round(abs(pan) * 0.00065 * RATE)
+    waveform = np.zeros((len(sample) + lag, 2), dtype=np.float32)
+    left, right = (lag, 0) if pan > 0 else (0, lag)
+    waveform[left:left+len(sample), 0] = sample * volume * math.sqrt(0.5 - 0.42 * pan)
+    waveform[right:right+len(sample), 1] = sample * volume * math.sqrt(0.5 + 0.42 * pan)
+    target = BytesIO()
+    with wave.open(target,"wb") as clip:
+        clip.setparams((2,2,RATE,0,"NONE","not compressed"))
+        clip.writeframes((np.clip(waveform,-1,1)*32767).astype("<i2").tobytes())
+    return target.getvalue()
+
+
 def decision(giver, actor, current, town, heard, prior, weather):
     known = sorted({place["name"] for place in town["places"]})
     objects = current.get("nearby_objects", [])[:18]
@@ -42,6 +69,8 @@ def decision(giver, actor, current, town, heard, prior, weather):
         "goal": {"type": "string", "maxLength": 100},
         "visit": {"type": "string", "enum": ["", *known]},
         "say": {"type": "string", "maxLength": 105},
+        "address": {"type": "string", "enum": ["", *sorted(set(nearby) | {"Ember"})] if actor.caregiver
+                    else ["", *nearby]},
         "lookAt": {"type": "string", "enum": ["", *objects]},
         "note": {"type": "string", "maxLength": 57},
         "carry": {"type": "string", "enum": ["", "pick up", "set down"] if actor.caregiver and "Ember" in nearby else [""]},
@@ -54,7 +83,7 @@ def decision(giver, actor, current, town, heard, prior, weather):
         "Keep commitments when you can. Change plans when another person asks for something or an event merits it. "
         "Remember what you personally saw and distinguish it from what someone told you. "
         "An empty visit means stay or keep walking toward your present destination. "
-        "Speak to someone present and use an empty string for actions you do not choose. "
+        "When speaking to a person, name them in address. Use an empty string for actions you do not choose. "
         "A note goes on a public board if you are near one."
         " You feel the effects of walking, weather, and eating. If you want to eat or share food, "
         "first get a portion from reachable stock, then eat it or set it down. "
@@ -95,11 +124,16 @@ def main():
     recent = {}
     pending = {}
     urgent = set()
-    visited_events = set()
+    visited_events = deque(maxlen=256)
     completed = 0
     audio = 0
     if args.microphone:
         args.microphone.mkdir(parents=True, exist_ok=True)
+        (args.microphone / "hearing").mkdir(exist_ok=True)
+        try:
+            audio = read(args.microphone / "sound.json")["sequence"]
+        except (OSError, ValueError, KeyError):
+            pass
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-resident") as pool:
         while args.turns is None or completed < args.turns:
             try:
@@ -111,15 +145,24 @@ def main():
                 identity = (event["tick"], event["who"], event["kind"], event["content"])
                 if identity in visited_events or event["kind"] != "speech":
                     continue
-                visited_events.add(identity)
+                visited_events.append(identity)
                 for listener in event["audience"]:
                     if listener in roles:
                         heard[listener].append((event["who"], event["content"]))
                         urgent.add(listener)
-                if args.microphone and event["who"] in roles and "Ember" in event["audience"]:
+                if args.microphone and event["who"] in roles and event.get("ear") is not None:
                     encoded = hear_caregiver(args.teacher_voice, event["content"].encode())
                     audio += 1
-                    write_atomic(args.microphone / "sound.json", {"sequence": audio, "wave": b64encode(encoded).decode()})
+                    heard_wave = spatial_audio(encoded,event["origin"],event["ear"])
+                    write_atomic(args.microphone / "sound.json", {"sequence": audio, "tick":event["tick"],
+                                                                  "wave": b64encode(heard_wave).decode()})
+                    folder = args.microphone / "hearing"
+                    clip = folder / f"{audio:09d}.wav"
+                    temporary = clip.with_suffix(".tmp")
+                    temporary.write_bytes(heard_wave)
+                    temporary.replace(clip)
+                    if audio > 40:
+                        (folder / f"{audio-40:09d}.wav").unlink(missing_ok=True)
             tick = state["tick"]
             dated = {**notices_for(state), "phase": state["phase"], "season": state["season"]}
             for resident in state["residents"]:
@@ -127,7 +170,7 @@ def main():
                 if name not in roles:
                     continue
                 if name in pending:
-                    if not pending[name].done():
+                    if state["paused"] or not pending[name].done():
                         continue
                     try:
                         turn = pending[name].result()

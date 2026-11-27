@@ -13,6 +13,8 @@ let game;
 let loadingGame = false;
 let voxelDeck = false;
 let frameUrl;
+let hearing;
+let hearingUrl;
 
 function text(tag, content, name) {
   const output = document.createElement(tag);
@@ -147,14 +149,31 @@ async function loadMinecraft() {
     if(!response.ok) throw Error("The Minecraft observer is unavailable.");
     game = await response.json();
     if (view !== "minecraft") return;
-    const {atlas,state} = game;
+    const {atlas,state,senses,capture} = game;
     const ember = state.ember;
     readout({tick:state.tick, playing:!state.paused, place:`${state.season} · ${state.phase}`,
       activity:ember ? "In Hearth" : "Awaiting client",hearing:ember ? "Nearby speech" : "Awaiting input"});
     $("minecraft-play").textContent = state.paused ? "Play" : "Pause";
+    const rate = $("minecraft-rate");
+    if (state.tick_rate != null && !rate.disabled) rate.value = String(state.tick_rate);
+    const training = $("minecraft-training");
+    if (!training.disabled) training.checked = Boolean(capture?.clockFollowsServer);
+    const preview = capture?.displayStride !== 0;
+    $("minecraft-preview-note").hidden = !ember || preview;
     $("minecraft-date").textContent = `Year ${state.year} · Month ${state.month} · Day ${state.day} · ${state.phase}`;
     const stock = Object.values(state.inventory).reduce((left,right)=>left+right,0);
     $("minecraft-stock").textContent = `${atlas.places.length} places · ${stock.toLocaleString()} items in working containers`;
+    const sensed=$("minecraft-sensed");
+    sensed.replaceChildren();
+    if (senses?.body) {
+      measure(sensed,"Discomfort",`${Math.round(100*senses.body[6])}%`);
+      measure(sensed,"Support",senses.body[5]?"Held up":"On her own");
+      if(senses.text) {
+        const ink=new TextDecoder().decode(Uint8Array.from(atob(senses.text),byte=>byte.charCodeAt(0)));
+        measure(sensed,"Print in view",ink);
+      }
+    } else sensed.append(text("p","Waiting for the learner client."));
+    $("minecraft-hearing").hidden = !(senses?.heard_sequence>=0);
     printMap(atlas,state);
     const roster=$("minecraft-cast");roster.replaceChildren();
     for(const actor of state.residents) {
@@ -167,7 +186,7 @@ async function loadMinecraft() {
     }
     $("minecraft-events").replaceChildren(...state.events.slice(-8).reverse().map(event=>
       text("li",`${event.who} · ${event.content}`)));
-    if (ember) {
+    if (ember && (preview || !frameUrl)) {
       const response = await fetch("/api/minecraft/view",{headers});
       if (response.ok) {
         const image = await response.blob();
@@ -177,7 +196,11 @@ async function loadMinecraft() {
         $("minecraft-view").hidden = false;
         $("minecraft-view-status").hidden = true;
       }
-    } else {
+    } else if (!ember) {
+      if (frameUrl) {
+        URL.revokeObjectURL(frameUrl);
+        frameUrl = null;
+      }
       $("minecraft-view").hidden = true;
       $("minecraft-view-status").hidden = false;
     }
@@ -186,20 +209,42 @@ async function loadMinecraft() {
   } finally { loadingGame=false; }
 }
 
-async function sendClock(operation,rate=20) {
+async function sendMinecraftControl(payload) {
   try {
     const result=await fetch("/api/minecraft/control",{method:"POST",headers:{...headers,"Content-Type":"application/json"},
-      body:JSON.stringify({operation,rate})});
-    if(!result.ok) throw Error("Minecraft could not change its clock.");
+      body:JSON.stringify(payload)});
+    if(!result.ok) throw Error("Minecraft could not apply that control.");
     if (view==="minecraft") showError();
   } catch(error) {
     if(view==="minecraft") showError(error.message);
   }
 }
 
-$("minecraft-play").onclick=()=>sendClock(game?.state.paused?"play":"pause");
-$("minecraft-step").onclick=()=>sendClock("step");
-$("minecraft-rate").onchange=event=>sendClock("rate",Number(event.target.value));
+$("minecraft-play").onclick=()=>sendMinecraftControl({operation:game?.state.paused?"play":"pause"});
+$("minecraft-step").onclick=()=>sendMinecraftControl({operation:"step"});
+$("minecraft-rate").onchange=async event=>{
+  const control=event.target;
+  control.disabled=true;
+  await sendMinecraftControl({operation:"rate",rate:Number(control.value)});
+  control.disabled=false;
+};
+$("minecraft-training").onchange=async event=>{
+  const control=event.target;
+  control.disabled=true;
+  await sendMinecraftControl({operation:"capture",training:control.checked});
+  control.disabled=false;
+};
+$("minecraft-hearing").onclick=async ()=>{
+  try {
+    const rec=await fetch("/api/minecraft/hearing",{headers});
+    if(!rec.ok) throw Error("Ember’s latest audio is unavailable.");
+    if(hearing) hearing.pause();
+    if(hearingUrl) URL.revokeObjectURL(hearingUrl);
+    hearingUrl=URL.createObjectURL(await rec.blob());
+    hearing=new Audio(hearingUrl);
+    await hearing.play();
+  } catch(error) {showError(error.message);}
+};
 setInterval(loadMinecraft,650);
 
 window.addEventListener("message",event=>{
@@ -259,7 +304,8 @@ function renderMeasurements(data) {
   const recent=data.english.at(-1), stats=$("language-stats");
   const market=$("market-data"), audio=$("audio-data");
   const motor=$("motor-data"), grammar=$("acceptability");
-  stats.replaceChildren();market.replaceChildren();audio.replaceChildren();motor.replaceChildren();grammar.replaceChildren();
+  const capture=$("capture-data");
+  stats.replaceChildren();market.replaceChildren();audio.replaceChildren();motor.replaceChildren();grammar.replaceChildren();capture.replaceChildren();
   if (recent) {
     const values=[["Updates",recent.updates.toLocaleString()],["Reading · bits per byte",recent.bits_per_byte.reading.toFixed(3)],
       ["Conversation · bits per byte",recent.bits_per_byte.conversation.toFixed(3)]];
@@ -298,6 +344,13 @@ function renderMeasurements(data) {
     measure(motor,"Ate when comfortable at held-out distances",`${calm.ate} / ${calm.trials}`);
     motor.append(text("p",`Body practice uses Hearth physics. These results are from a checkpoint at ${body.updates.toLocaleString()} training updates.`));
   } else motor.append(text("p","Body-practice measurements will appear after the first evaluation."));
+  if(data.capture?.length) {
+    const labels={inspect:"Inspection",accelerated:"Accelerated with observer camera",training:"Learner camera only",
+      matched_clock:"Learner camera and client clock follow server"};
+    for(const profile of data.capture) {
+      measure(capture,labels[profile.profile],`${profile.game_ticks_per_second} ticks/s · ${profile.camera_frames_per_second} sampled frames/s`);
+    }
+  } else capture.append(text("p","No camera throughput measurements are available."));
   plot(data.english);
 }
 
