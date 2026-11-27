@@ -21,7 +21,7 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from .english.model import BEGIN, END, PAD
-from .minecraft_mind import CONTEXT, HORIZONS, MODALITIES, PRINT_BYTES, Ember, policy_statistics
+from .minecraft_mind import CONTEXT, HORIZONS, MODALITIES, PRINT_BYTES, Ember, attention_heads, policy_statistics
 from .minecraft_voice import VocalPractice
 
 
@@ -113,6 +113,20 @@ class Moment:
     steady: bool = False
 
 
+def experiences(directory: Path, through: int | None = None):
+    records = sorted(path for path in directory.glob("experience-*.npz")
+                     if through is None or int(path.stem.rsplit("-", 1)[-1]) <= through)
+    for record in records[-HISTORY // CHUNK:]:
+        with np.load(record, allow_pickle=False) as data:
+            columns = {key: data[key] for key in data.files}
+        steady = columns.get("steady", np.zeros(len(columns["tick"]), dtype=bool))
+        for index, tick in enumerate(columns["tick"]):
+            data_at = {key: columns[key][index] for key in MODALITIES}
+            yield Moment(data_at, columns["previous"][index], columns["drive"][index],
+                         float(columns["logp"][index]), int(columns["segment"][index]), int(tick),
+                         bool(columns["printed"][index]), float(columns["reward"][index]), bool(steady[index]))
+
+
 def tensors(batch: list[list[Moment]], device: torch.device) -> dict[str, Tensor]:
     def put(items, dtype=None) -> Tensor:
         return torch.as_tensor(np.asarray(items), dtype=dtype, device=device)
@@ -126,29 +140,34 @@ def tensors(batch: list[list[Moment]], device: torch.device) -> dict[str, Tensor
 
 
 class Learner:
-    def __init__(self, directory: Path, device: torch.device, seed: int):
+    def __init__(self, directory: Path, device: torch.device, seed: int, config: dict | None = None):
         torch.manual_seed(seed)
         self.device = device
         self.rng = np.random.default_rng(seed)
-        self.mind = Ember().to(device)
-        self.target = deepcopy(self.mind.senses).eval().requires_grad_(False)
-        self.optimizer = torch.optim.AdamW(self.mind.parameters(), lr=0.0003, fused=device.type == "cuda")
         self.directory = directory
         self.directory.mkdir(parents=True, exist_ok=True)
         self.checkpoint = directory / "ember.pt"
+        saved = torch.load(self.checkpoint, map_location=device, weights_only=True) if self.checkpoint.exists() else None
+        default = {"width": 128, "depth": 3, "context": CONTEXT}
+        architecture = saved.get("architecture", default) if saved else {**default, **(config or {})}
+        if saved and config and any(architecture[key] != value for key, value in config.items()):
+            raise ValueError("A different architecture needs a separate run directory")
+        self.mind = Ember(**architecture).to(device)
+        self.target = deepcopy(self.mind.senses).eval().requires_grad_(False)
+        self.optimizer = torch.optim.AdamW(self.mind.parameters(), lr=0.0003, fused=device.type == "cuda")
         self.history = deque(maxlen=HISTORY)
         self.unwritten = []
-        self.trace = deque(maxlen=CONTEXT)
-        self.recent = deque(maxlen=CONTEXT)
+        self.trace = deque(maxlen=self.mind.context)
+        self.recent = deque(maxlen=self.mind.context)
         self.views = deque(maxlen=384)
         self.segment = 0
         self.frames = self.updates = self.pages = self.heard = self.moving = 0
         self.heard_self = 0
+        self.replayed = 0
         voice_path = directory / "voice"
         self.voice = VocalPractice(voice_path, device, self.mind.width)
         self.metrics = {}
-        if self.checkpoint.exists():
-            saved = torch.load(self.checkpoint, map_location=device, weights_only=True)
+        if saved:
             if saved["format"] != "ember-minecraft-v1":
                 raise ValueError("Expected a Minecraft Ember checkpoint")
             self.mind.load_state_dict(saved["weights"])
@@ -159,20 +178,11 @@ class Learner:
             self.pages = saved["pages"]
             self.heard = saved["heard"]
             self.heard_self = saved.get("heard_self", 0)
+            self.replayed = saved.get("replayed", 0)
             self.moving = saved.get("moving", 0)
             self.segment = saved["segment"] + 1
             self.metrics = saved["metrics"]
-            records = sorted(path for path in directory.glob("experience-*.npz")
-                             if int(path.stem.rsplit("-", 1)[-1]) <= self.frames)
-            for record in records[-HISTORY // CHUNK:]:
-                with np.load(record, allow_pickle=False) as data:
-                    columns = {key: data[key] for key in data.files}
-                steady = columns.get("steady", np.zeros(len(columns["tick"]), dtype=bool))
-                for index, tick in enumerate(columns["tick"]):
-                    data_at = {key: columns[key][index] for key in MODALITIES}
-                    self.history.append(Moment(data_at, columns["previous"][index], columns["drive"][index],
-                                               float(columns["logp"][index]), int(columns["segment"][index]), int(tick),
-                                               bool(columns["printed"][index]), float(columns["reward"][index]), bool(steady[index])))
+            self.history.extend(experiences(directory, self.frames))
 
     def separate(self) -> None:
         self.trace.clear()
@@ -220,18 +230,19 @@ class Learner:
 
     def train(self) -> None:
         entries = list(self.history)
-        starts = [index for index in range(len(entries) - CONTEXT + 1)
-                  if entries[index].segment == entries[index + CONTEXT - 1].segment]
+        span = self.mind.context
+        starts = [index for index in range(len(entries) - span + 1)
+                  if entries[index].segment == entries[index + span - 1].segment]
         if not starts:
             return
         indexes = self.rng.choice(starts, size=min(12, len(starts)), replace=False).tolist()
         current = [index for index in starts[-384:] if entries[index].steady]
         if current:
             indexes.extend(self.rng.choice(current, size=min(6, len(current)), replace=False).tolist())
-        reading = [index for index in starts if any(moment.printed for moment in entries[index:index + CONTEXT])]
+        reading = [index for index in starts if any(moment.printed for moment in entries[index:index + span])]
         if reading:
             indexes.extend(self.rng.choice(reading, size=min(4, len(reading)), replace=False).tolist())
-        batch = tensors([entries[index:index + CONTEXT] for index in indexes], self.device)
+        batch = tensors([entries[index:index + span] for index in indexes], self.device)
         data = tuple(batch[key] for key in MODALITIES)
         seen = self.mind.senses(*data)
         events = self.mind.events(seen, batch["previous"], batch["printed"])
@@ -274,7 +285,7 @@ class Learner:
         always = torch.ones_like(air)
         active = torch.stack([always, always, air, ink], dim=-1)
         for head, offsets in enumerate(HORIZONS):
-            length = CONTEXT - offsets[-1]
+            length = forecasts.size(1) - offsets[-1]
             source = F.normalize(forecasts[:, :length, head], dim=-1)
             target = F.normalize(torch.stack([encoded[:, shift:shift+length] for shift in offsets]).mean(0), dim=-1)
             actual = 1 - (source * target).sum(-1)
@@ -287,7 +298,7 @@ class Learner:
         return torch.stack(losses).mean(), torch.stack(margins).mean()
 
     def control_loss(self, memory: Tensor, batch: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
-        latest = CONTEXT - 8
+        latest = memory.size(1) - 8
         values = self.mind.value(memory).squeeze(-1)
         active = batch["steady"].unfold(1, 8, 1)[:, :latest].all(-1)
         if not active.any():
@@ -319,7 +330,9 @@ class Learner:
         state = {"frames": self.frames, "updates": self.updates, "pages": self.pages, "heard": self.heard,
                  "moving": self.moving, "heard_self": self.heard_self,
                  "parameters": sum(parameter.numel() for parameter in self.mind.parameters()),
-                 "segment": self.segment, "metrics": self.metrics}
+                 "segment": self.segment, "metrics": self.metrics, "replayed": self.replayed,
+                 "architecture": {"width": self.mind.width, "depth": self.mind.depth, "context": self.mind.context},
+                 "attention_heads": attention_heads(self.mind.width)}
         state["voice"] = {"updates": self.voice.steps, "attempts": self.voice.attempts,
                           "opportunities": self.voice.opportunities}
         self.voice.persist()
@@ -397,16 +410,45 @@ def main() -> None:
     parser.add_argument("--frames", type=int)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--seed", type=int, default=181)
+    parser.add_argument("--width", type=int, help="Feature width for a newly initialized model")
+    parser.add_argument("--depth", type=int, help="Number of temporal attention layers in a new model")
+    parser.add_argument("--context", type=int, help="Number of consecutive sensorimotor encounters in attention")
+    parser.add_argument("--replay-from", type=Path, help="Warm up on raw encounters saved by another Hearth run")
+    parser.add_argument("--replay-updates", type=int, default=0)
     args = parser.parse_args()
     if args.frames is not None and args.frames < 1:
         parser.error("--frames must be positive")
+    if args.width is not None and (args.width < 64 or args.width % 4):
+        parser.error("--width must be at least 64 and divisible by four")
+    if args.depth is not None and args.depth < 1:
+        parser.error("--depth must be positive")
+    if args.context is not None and args.context <= max(HORIZONS[-1]):
+        parser.error("--context must exceed the longest prediction horizon")
+    if args.replay_updates < 0 or bool(args.replay_from) != bool(args.replay_updates):
+        parser.error("Specify --replay-from and a positive --replay-updates together")
     torch.set_num_threads(2)
+    if torch.device(args.device).type == "cuda":
+        torch.set_float32_matmul_precision("high")
     with (args.client / "motor.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.error("Another Ember learner is already controlling this body")
-        learner = Learner(args.out, torch.device(args.device), args.seed)
+        config = {key: getattr(args, key) for key in ("width", "depth", "context") if getattr(args, key) is not None}
+        learner = Learner(args.out, torch.device(args.device), args.seed, config)
+        if args.replay_from:
+            if learner.checkpoint.exists():
+                parser.error("Replay warmup requires a new run directory")
+            learner.history.extend(experiences(args.replay_from))
+            if not learner.history:
+                parser.error("No recorded encounters were found for replay")
+            learner.replayed = len(learner.history)
+            learner.segment = learner.history[-1].segment + 1
+            for _ in range(args.replay_updates):
+                learner.train()
+            if not learner.updates:
+                parser.error("Recorded scenes are too short for the configured context")
+            learner.save()
         live(args.client, learner, args.frames)
 
 

@@ -24,8 +24,13 @@ def motor_bits(drive: Tensor) -> Tensor:
 
 
 def attention(width: int, depth: int) -> nn.TransformerEncoder:
-    layers = nn.TransformerEncoderLayer(width, 4, width * 3, dropout=0, batch_first=True, norm_first=True)
+    layers = nn.TransformerEncoderLayer(width, attention_heads(width), width * 3, dropout=0,
+                                        batch_first=True, norm_first=True)
     return nn.TransformerEncoder(layers, depth, norm=nn.LayerNorm(width), enable_nested_tensor=False)
+
+
+def attention_heads(width: int) -> int:
+    return max(4, width // 64) if width % 64 == 0 else 4
 
 
 class Senses(nn.Module):
@@ -61,15 +66,17 @@ class Senses(nn.Module):
 class Ember(nn.Module):
     """Learn event structure and control from the same stream of encounters."""
 
-    def __init__(self, width: int = 128, depth: int = 3) -> None:
+    def __init__(self, width: int = 128, depth: int = 3, context: int = CONTEXT) -> None:
         super().__init__()
         self.width = width
+        self.depth = depth
+        self.context = context
         self.senses = Senses(width)
         self.sense_kind = nn.Parameter(torch.randn(len(MODALITIES) + 2, width) * 0.04)
         self.no_ink = nn.Parameter(torch.zeros(width))
         self.efference = nn.Linear(sum(MOTOR_SIZES), width)
         self.fuse = attention(width, 1)
-        self.time = nn.Parameter(torch.randn(CONTEXT, width) * 0.04)
+        self.time = nn.Parameter(torch.randn(context, width) * 0.04)
         self.timeline = attention(width, depth)
         self.motor = nn.Linear(width, sum(MOTOR_SIZES))
         self.value = nn.Linear(width, 1)

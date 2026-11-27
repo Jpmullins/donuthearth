@@ -19,6 +19,7 @@
 .mind-header {display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px; margin-bottom:19px}
 .mind-header h2 {font-size:clamp(2rem,4vw,3.35rem); font-weight:600; letter-spacing:-.06em; line-height:1.02; margin-bottom:9px}
 .mind-header p {max-width:56ch; color:var(--quiet)}
+#mind-model-size {margin-top:9px; color:var(--mint); font:.77rem/1.45 var(--mono)}
 .mind-header a {font:.8rem var(--mono); color:var(--mint); text-underline-offset:4px}
 .mind-readouts {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border:1px solid var(--border); border-radius:8px; background:#151f19; margin-bottom:13px}
 .mind-readouts>div {padding:10px clamp(8px,1.55vw,19px); min-width:0}

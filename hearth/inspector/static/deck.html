@@ -87,7 +87,8 @@
       <section id="minecraft-mind" aria-labelledby="minecraft-mind-title" hidden>
         <header class="mind-header">
           <div><h2 id="minecraft-mind-title">Inside Ember</h2>
-            <p>Follow an observation through the Minecraft learner. Select a stage to see its layers and what they do.</p></div>
+            <p>Follow an observation through the Minecraft learner. Select a stage to see its layers and what they do.</p>
+            <p id="mind-model-size"></p></div>
           <a id="mind-earlier" target="_blank" rel="noopener" hidden>Earlier simulator</a>
         </header>
         <div class="mind-readouts" aria-label="Observer readings">
@@ -111,7 +112,7 @@
                 <h4>Shared model</h4>
                 <button class="mind-node" type="button" data-mind-stage="fusion" aria-pressed="true" aria-controls="mind-detail"><strong>Fuse senses</strong><small>1 attention layer</small></button>
                 <div class="mind-down" aria-hidden="true">↓</div>
-                <button class="mind-node" type="button" data-mind-stage="timeline" aria-pressed="false" aria-controls="mind-detail"><strong>Read the past</strong><small>3 attention layers</small></button>
+                <button class="mind-node" type="button" data-mind-stage="timeline" aria-pressed="false" aria-controls="mind-detail"><strong>Read the past</strong><small id="mind-timeline-depth">3 attention layers</small></button>
               </div>
               <div class="mind-lane">
                 <h4>Outputs</h4>

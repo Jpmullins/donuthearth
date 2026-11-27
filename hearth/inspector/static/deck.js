@@ -18,6 +18,8 @@ let hearingUrl;
 let liveAudio;
 let mindStage = "fusion";
 let mindCheckpoint = "";
+const defaultMindArchitecture = {width:128, depth:3, context:24, heads:4};
+let mindArchitecture = defaultMindArchitecture;
 
 function text(tag, content, name) {
   const output = document.createElement(tag);
@@ -374,62 +376,63 @@ function showLearner(panel, learner) {
     measure(panel,"Own sounds heard",learner.heard_self.toLocaleString());
   }
   if (learner.parameters) measure(panel,"Trainable parameters",learner.parameters.toLocaleString());
+  if (learner.replayed > 0) measure(panel,"Warm-up transitions from earlier experience",learner.replayed.toLocaleString());
 }
 
-const mindLayers = {
+const mindLayers = ({width, depth, context, heads}) => ({
   vision: {
-    title:"Vision", shape:"3 × 45 × 80 → 128",
+    title:"Vision", shape:`3 × 45 × 80 → ${width}`,
     description:"Ember receives a first-person color frame. Its pixels give her access to the visible scene, including whatever her movement or an obstruction brings into view.",
-    pipeline:[["Resize and scale","3 × 45 × 80"],["Three convolutions","24, 48, 64 channels"],["Pool to a grid","64 × 2 × 3"],["Flatten and project","384 → 128"]],
+    pipeline:[["Resize and scale","3 × 45 × 80"],["Three convolutions","24, 48, 64 channels"],["Pool to a grid","64 × 2 × 3"],["Flatten and project", `384 → ${width}`]],
     details:[["Camera","The client sends a 160 × 90 RGB frame. The learner resizes it to 80 × 45 and scales RGB values to 0–1."],
              ["Spatial features","Kernels of 5, 3 and 3 pixels run at strides of 3, 2 and 2. A 2 × 3 pooled grid retains coarse spatial layout before projection and layer normalization."]],
   },
   hearing: {
-    title:"Hearing", shape:"2 × 24 × 32 → 128",
+    title:"Hearing", shape:`2 × 24 × 32 → ${width}`,
     description:"The learner mixes nearby sound that reaches her ears. Each channel keeps its own energy so differences between left and right survive the encoding.",
-    pipeline:[["Stereo PCM","16 kHz per ear"],["Time and frequency","2 × 24 × 32"],["Two convolutions","24, 48 channels"],["Pool and project","288 → 128"]],
+    pipeline:[["Stereo PCM","16 kHz per ear"],["Time and frequency","2 × 24 × 32"],["Two convolutions","24, 48 channels"],["Pool and project", `288 → ${width}`]],
     details:[["Local audio","An observation takes the stereo samples since its previous observation. Short overlapping windows become 24 time slices and 32 frequency groups per ear."],
              ["Acoustic features","Two stride-2 convolutions use 5 × 5 and 3 × 3 kernels. Pooling gives 48 × 2 × 3. A linear layer and layer normalization produce the hearing token."]],
   },
   body: {
-    title:"Body sensation", shape:"7 → 48 → 128",
+    title:"Body sensation", shape:`7 → 48 → ${width}`,
     description:"Ember senses how her body is moving and supported, whether she makes contact, and how hungry she feels. The input uses these signals rather than world coordinates.",
-    pipeline:[["Sensation vector","7 values"],["Linear and GELU","48 features"],["Linear and normalize","128 features"]],
+    pipeline:[["Sensation vector","7 values"],["Linear and GELU","48 features"],["Linear and normalize", `${width} features`]],
     details:[["Movement and contact","Three local velocity components describe sideways, vertical, and forward motion. Floor contact, side collision, and being carried are binary inputs."],
              ["Hunger","The client converts its food level to a bounded hunger signal and smooths it across ticks. The exact resource levels shown elsewhere in the Deck are observer readings."]],
   },
   ink: {
-    title:"Print on signs", shape:"98 positions → 128",
+    title:"Print on signs", shape:`98 positions → ${width}`,
     description:"Looking at a nearby sign can bring visible lettering into the input. The learner acquires a byte representation from scratch.",
-    pipeline:[["Visible lettering","Up to 96 UTF-8 bytes"],["Byte embedding","259 IDs × 128"],["Two convolutions","128 channels · kernel 5"],["Pool and project","512 → 128"]],
+    pipeline:[["Visible lettering","Up to 96 UTF-8 bytes"],["Byte embedding", `259 IDs × ${width}`],["Two convolutions", `${width} channels · kernel 5`],["Pool and project", `${4 * width} → ${width}`]],
     details:[["Sequence boundaries","Begin, end, and padding have their own IDs. The convolution outputs at padding positions are cleared. Four pooled positions preserve coarse sequence order."],
              ["Sensor access","The sign enters this input only through the client’s gaze check. The expected continuation of text is learned separately by the print prediction head."]],
   },
   effort: {
-    title:"Previous effort", shape:"8 choices → 20 bits → 128",
+    title:"Previous effort", shape:`8 choices → 20 bits → ${width}`,
     description:"A copy of the last acknowledged command enters the next encounter alongside the resulting senses. This lets the model learn which changes followed its own effort.",
-    pipeline:[["Prior decision","8 groups"],["One-hot encode","4 × 3 + 4 × 2"],["Linear projection","128 features"]],
+    pipeline:[["Prior decision","8 groups"],["One-hot encode","4 × 3 + 4 × 2"],["Linear projection", `${width} features`]],
     details:[["What is copied","Each group has one active slot. This records the command the learner issued, which can differ from what the body could carry out."],
              ["Where it goes","The projection becomes the sixth fusion token, after the summary and four sensed tokens. The original leg choices also bias the next movement decision."]],
   },
   fusion: {
-    title:"Fuse senses", shape:"6 × 128 → 128",
+    title:"Fuse senses", shape:`6 × ${width} → ${width}`,
     description:"One attention block combines the four sensed channels and a copy of the last movement command into a single encounter vector.",
-    pipeline:[["Assemble tokens","Summary + 4 senses + effort"],["Add token kind","6 × 128"],["Self-attention","4 heads · width 128"],["Read the summary","1 × 128"]],
+    pipeline:[["Assemble tokens","Summary + 4 senses + effort"],["Add token kind", `6 × ${width}`],["Self-attention", `${heads} heads · width ${width}`],["Read the summary", `1 × ${width}`]],
     details:[["Attention within an encounter","Every token can read the others. The summary starts at zero before its learned kind embedding is added. After the block, only the updated summary is carried into the timeline."],
-             ["Block structure","Pre-layer normalization, multi-head attention, a residual path, and a GELU feed-forward network with 384 hidden features. A final normalization follows the block."]],
+             ["Block structure", `Pre-layer normalization, multi-head attention, a residual path, and a GELU feed-forward network with ${3 * width} hidden features. A final normalization follows the block.`]],
   },
   timeline: {
-    title:"Read the past", shape:"Up to 24 × 128 → 128",
-    description:"Three causal attention blocks integrate the latest encounters in order. This gives the controller context for how the scene, body, and effort changed together.",
-    pipeline:[["Recent summaries","Up to 24 × 128"],["Add time positions","Learned position vectors"],["Causal attention × 3","4 heads per block"],["Latest encounter state","128 features"]],
+    title:"Read the past", shape:`Up to ${context} × ${width} → ${width}`,
+    description:`The time stack integrates encounters in order through ${depth} causal attention ${depth === 1 ? "block" : "blocks"}. This gives the controller context for how the scene, body, and effort changed together.`,
+    pipeline:[["Recent summaries", `Up to ${context} × ${width}`],["Add time positions", `${context} learned position vectors`],[`Causal attention × ${depth}`, `${heads} heads per block`],["Latest encounter state", `${width} features`]],
     details:[["Causal mask","An encounter can attend to itself and earlier entries in the window. Pick an encounter in the diagram to see the positions it may read."],
              ["What is carried forward","The model uses the latest state to act. During training the same stack computes a state at each position, so prediction and control losses can look back through a window."]],
   },
   move: {
-    title:"Movement", shape:"128 → 20 scores across 8 groups",
+    title:"Movement", shape:`${width} → 20 scores across 8 groups`,
     description:"A linear policy gives a separate distribution for each control group. The learner samples one choice per group, then sends relative efforts to the Minecraft body.",
-    pipeline:[["Latest state","128 features"],["Linear policy","20 scores"],["Group softmax","3, 3, 3, 3, 2, 2, 2, 2"],["Sample efforts","5 game ticks per command"]],
+    pipeline:[["Latest state", `${width} features`],["Linear policy","20 scores"],["Group softmax","3, 3, 3, 3, 2, 2, 2, 2"],["Sample efforts","5 game ticks per command"]],
     details:[["Neutral and continuation","Neutral has a fixed score bias in each group. The previous forward/back and sideways choices get an extra continuation bias. The learned scores can outweigh either bias."],
              ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. Minecraft resolves locomotion and contact, so attempted movement can be blocked. A separate linear value head predicts expected return for training."]],
   },
@@ -437,31 +440,31 @@ const mindLayers = {
     title:"Voice", shape:"36-feature steps → 257 pressure bands",
     description:"An exploratory gate uses the latest shared encounter. A separate acoustic model learns from sounds heard in Hearth and generates pressure commands when the gate opens.",
     pipeline:[["Heard sound","257 spectral bands"],["Convolutions compress time","36 features per step · 4× shorter"],["Causal prediction × 3","32 steps · 4 heads · width 96"],["Pressure commands","257 bands × 96 slices"]],
-    details:[["Two learned routes","The linear gate samples whether to make a sound. Its training signal includes whether another sound follows and changes in discomfort. The acoustic model learns reconstruction and next-step prediction from waveforms."],
+    details:[["Two learned routes", `The linear gate reads ${width} encounter features and samples whether to make a sound. Its training signal includes whether another sound follows and changes in discomfort. The separate acoustic model learns reconstruction and next-step prediction from waveforms.`],
              ["Feedback through Hearth","Generated steps are expanded and passed through three convolutions to get pressure commands. Hearth renders them into sound, which can reach Ember’s ears and nearby residents."]],
   },
   forecast: {
-    title:"World prediction", shape:"148 → 256 → 2 × 4 × 128",
+    title:"World prediction", shape:`${width + 20} → ${2 * width} → 2 × 4 × ${width}`,
     description:"The forecast learns how sensory representations may change after an issued effort. It works at two time horizons and uses a slowly updated sensory encoder as its target.",
-    pipeline:[["State and issued effort","128 + 20"],["Linear and GELU","256 features"],["Predict sensory features","2 horizons × 4 channels × 128"]],
+    pipeline:[["State and issued effort", `${width} + 20`],["Linear and GELU", `${2 * width} features`],["Predict sensory features", `2 horizons × 4 channels × ${width}`]],
     details:[["Near and farther targets","The near head compares with the mean encoding 1–3 encounters later. The farther head compares with the mean at offsets 5–8."],
              ["Learning signal","Cosine error brings the forecast toward the actual later encoding. A margin separates it from shuffled alternatives. A variation penalty discourages constant visual and body forecasts."]],
   },
   expression: {
-    title:"Print prediction", shape:"128-wide context → 257 symbol scores",
+    title:"Print prediction", shape:`${width}-wide context → 257 symbol scores`,
     description:"The print head practices completing text from an encounter state and the preceding bytes. A model can get better at this task before it can use language in conversation.",
-    pipeline:[["Encounter context","Latest state"],["Earlier print","Byte and position embeddings"],["Causal block × 2","4 heads per block"],["Predict next symbol","256 bytes + end"]],
+    pipeline:[["Encounter context", `${width} features`],["Earlier print","Byte and position embeddings"],["Causal block × 2", `${heads} heads per block`],["Predict next symbol","256 bytes + end"]],
     details:[["Training input","The current print channel is concealed in the fused encounter. The decoder receives the prefix of the actual text, with a causal mask that prevents reading later positions."],
              ["What reaches Minecraft","The live learner trains the print head when it encounters text. Its Minecraft action loop sends bodily efforts and vocal pressure commands."]],
   },
   training: {
     title:"Learning from experience", shape:"Replay of up to 8,192 transitions",
     description:"The learner saves acknowledged efforts and the sensations that follow. Updates use windows of experience that stay within the same uninterrupted segment.",
-    pipeline:[["Observe and act","Senses and issued effort"],["Record the result","Next acknowledged sample"],["Replay encounter windows","Up to 24 encounters"],["Update model weights","AdamW"]],
+    pipeline:[["Observe and act","Senses and issued effort"],["Record the result","Next acknowledged sample"],["Replay encounter windows", `Up to ${context} encounters`],["Update model weights","AdamW"]],
     details:[["One shared update","After each 64 recorded transitions, eligible replay windows train sensory forecasting, movement policy and value, and next-byte prediction where new print was visible."],
              ["What affects movement learning","Relief from hunger contributes to reward. Actual movement gives more weight to visual novelty, and switching efforts incurs a small cost. Vocal practice has its own optimizer and experience."]],
   },
-};
+});
 
 const mindInputs = ["vision", "hearing", "body", "ink", "effort"];
 const mindOutputs = ["move", "voice", "forecast", "expression"];
@@ -477,27 +480,35 @@ function mindPipeline(stages) {
   return list;
 }
 
-function mindAttention() {
+function mindAttention(context) {
   const panel = text("div",null,"mind-attention");
   const label = text("label","Query position");
   const chosen = text("output");
   label.htmlFor = "mind-query";
   label.append(chosen);
   const query = document.createElement("input");
-  Object.assign(query,{id:"mind-query",type:"range",min:1,max:24,value:16});
+  Object.assign(query,{id:"mind-query",type:"range",min:1,max:context,value:Math.ceil(2*context/3)});
   const mask = document.createElement("canvas");
   mask.width = mask.height = 288;
   mask.setAttribute("role","img");
   const paint = () => {
     const index = Number(query.value);
-    chosen.textContent = `${index} of 24`;
-    mask.setAttribute("aria-label",`Causal attention mask for a full 24-encounter window. Row ${index} may attend to encounters 1 through ${index}.`);
+    chosen.textContent = `${index} of ${context}`;
+    mask.setAttribute("aria-label",`Causal attention mask for a full ${context}-encounter window. Row ${index} may attend to encounters 1 through ${index}.`);
     const ctx = mask.getContext("2d");
-    ctx.clearRect(0,0,288,288);
-    for (let row=0; row<24; row++) {
-      for (let column=0; column<24; column++) {
-        ctx.fillStyle = column > row ? "#1a261f" : row === index-1 ? "#a5dbc0" : "#3c5a48";
-        ctx.fillRect(column*12,row*12,11,11);
+    const unit = mask.width/context;
+    const gap = unit >= 3 ? 1 : 0;
+    ctx.fillStyle = "#1a261f";
+    ctx.fillRect(0,0,mask.width,mask.height);
+    for (let row=0; row<context; row++) {
+      ctx.fillStyle = row === index-1 ? "#a5dbc0" : "#3c5a48";
+      ctx.fillRect(0,row*unit,(row+1)*unit-gap,unit-gap);
+    }
+    if (gap) {
+      ctx.fillStyle = "#111a16";
+      for (let boundary=unit; boundary<mask.width; boundary+=unit) {
+        ctx.fillRect(boundary-gap,0,gap,mask.height);
+        ctx.fillRect(0,boundary-gap,mask.width,gap);
       }
     }
   };
@@ -529,8 +540,8 @@ function mindMedia(id, width, height, name) {
   return canvas;
 }
 
-function openMindStage(stage) {
-  const selected = mindLayers[stage];
+function paintMindStage(stage) {
+  const selected = mindLayers(mindArchitecture)[stage];
   if (!selected) return;
   mindStage = stage;
   const isInput = mindInputs.includes(stage), isOutput = mindOutputs.includes(stage);
@@ -547,7 +558,7 @@ function openMindStage(stage) {
   $("mind-description").textContent = selected.description;
   const diagram = $("mind-diagram");
   diagram.replaceChildren(mindPipeline(selected.pipeline));
-  if (stage === "timeline") diagram.append(mindAttention());
+  if (stage === "timeline") diagram.append(mindAttention(mindArchitecture.context));
   if (stage === "move") diagram.append(mindControls());
   if (stage === "vision") {
     const label = text("figcaption","Waiting for the observer camera preview.","mind-diagram-label");
@@ -591,6 +602,13 @@ function openMindStage(stage) {
     row.append(text("dt",title),text("dd",description));
     details.append(row);
   }
+  const {width,depth,context,heads} = mindArchitecture;
+  $("mind-model-size").textContent = `Width ${width} · ${depth} temporal layers · ${heads} attention heads · ${context}-encounter window`;
+  $("mind-timeline-depth").textContent = `${depth} attention ${depth === 1 ? "layer" : "layers"}`;
+}
+
+function openMindStage(stage) {
+  paintMindStage(stage);
   if (game) paintMindObservation(game);
 }
 
@@ -674,6 +692,16 @@ async function paintMindHearing(sequence) {
 }
 
 function paintMindObservation({state,senses,capture,learner,vocal}) {
+  const config = learner?.architecture;
+  const fields = {...config, heads:learner?.attention_heads};
+  const architecture = {...defaultMindArchitecture};
+  for (const field of Object.keys(architecture)) {
+    if (Number.isSafeInteger(fields[field]) && fields[field] > 0) architecture[field] = fields[field];
+  }
+  if (Object.keys(architecture).some(field => architecture[field] !== mindArchitecture[field])) {
+    mindArchitecture = architecture;
+    paintMindStage(mindStage);
+  }
   $("mind-tick").textContent = state.tick?.toLocaleString() ?? "—";
   $("mind-frame").textContent = senses?.frame?.toLocaleString() ?? "—";
   $("mind-updates").textContent = learner?.updates?.toLocaleString() ?? "—";
