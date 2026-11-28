@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
@@ -94,6 +95,7 @@ public final class HearthMod implements ModInitializer {
     private long lastEncouragedResponse = -1;
     private long maraWelcomesUntil = -1;
     private SharedAttention sharedAttention;
+    private ComparisonChoice comparisonChoice;
     private final Map<String, Meal> errands = new HashMap<>();
     private final Map<String, Place> journeys = new HashMap<>();
 
@@ -104,10 +106,20 @@ public final class HearthMod implements ModInitializer {
                  String voice) {}
     record Order(String resident, String goal, String visit, String say, String carry, String lookAt, String note,
                  String food, String address, boolean seek, boolean encourage, boolean welcome, String audio,
-                 String prop, String reference_hand) {}
+                 String prop, String reference_hand, String compare_with, int speech_ticks) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
-                    boolean welcome, String audio, String prop, String handReference) {}
+                    boolean welcome, String audio, String prop, String handReference, DisplayPair comparison, int speechTicks) {}
     record SharedAttention(DisplayEntity.ItemDisplayEntity item, double distance, boolean alreadyFacing, long until) {}
+    record DisplayPair(DisplayEntity.ItemDisplayEntity first, DisplayEntity.ItemDisplayEntity second) {
+        boolean intact() {
+            return !first.isRemoved() && !second.isRemoved() && !first.getItemStack().isEmpty() && !second.getItemStack().isEmpty();
+        }
+
+        String names() {
+            return first.getItemStack().getName().getString() + " and " + second.getItemStack().getName().getString();
+        }
+    }
+    record ComparisonChoice(HearthResident speaker, DisplayPair displays, long ready, long until) {}
     record Clock(String operation, float rate) {}
     record Pantry(String place, BlockPos cupboard) {}
     static final class VocalAssembly {
@@ -191,6 +203,13 @@ public final class HearthMod implements ModInitializer {
             }
             return ActionResult.SUCCESS;
         });
+        UseBlockCallback.EVENT.register((player, world, hand, hit) -> {
+            if (hand == Hand.MAIN_HAND && player instanceof ServerPlayerEntity ember
+                    && learner.equalsIgnoreCase(ember.getName().getString()) && !world.getTickManager().isFrozen()) {
+                observeComparisonReach(ember, hit.getBlockPos());
+            }
+            return ActionResult.PASS;
+        });
         ServerMessageEvents.CHAT_MESSAGE.register((message,sender,params) -> {
             if (atlas == null) return;
             ServerWorld world = sender.getServerWorld();
@@ -227,7 +246,7 @@ public final class HearthMod implements ModInitializer {
                         .then(CommandManager.argument("place", StringArgumentType.greedyString()).executes(context ->
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
                                 "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
-                                false, false, null, null, null)) ? 1 : 0))))));
+                                false, false, null, null, null, null, 0)) ? 1 : 0))))));
     }
 
     private boolean hearthBody(LivingEntity entity) {
@@ -464,6 +483,12 @@ public final class HearthMod implements ModInitializer {
                 if (speaker != null && turn.leaveAfter() == 0 && turn.prop() != null) {
                     event(world, speaker, "show missed", "Could not bring " + turn.prop() + " into view.");
                 }
+                if (speaker != null && turn.comparison() != null) {
+                    event(world, speaker, "comparison missed", "Both objects did not come into Ember’s view.");
+                }
+                dialogues.remove(name);
+            } else if (turn.comparison() != null && !turn.comparison().intact()) {
+                event(world, speaker, "comparison missed", "One of the objects was moved.");
                 dialogues.remove(name);
             } else if (turn.handReference() != null && !turn.handReference().equals(visibleEmberHand(world, speaker, ember))) {
                 event(world, speaker, "hand reference missed", turn.handReference());
@@ -471,6 +496,10 @@ public final class HearthMod implements ModInitializer {
             } else if (turn.leaveAfter() == 0 && turn.prop() != null && !heldName(speaker).equals(turn.prop())) {
                 if (!errands.containsKey(name)) approachProp(world, speaker, turn.prop());
             } else if (turn.leaveAfter() == 0 && canHear(speaker, ember)) {
+                DisplayPair pair = turn.comparison();
+                if (pair != null && (ember.squaredDistanceTo(pair.first()) > 49 || ember.squaredDistanceTo(pair.second()) > 49
+                        || !inView(world, ember, pair.first().getPos())
+                        || !inView(world, ember, pair.second().getPos()))) continue;
                 if (turn.prop() != null) {
                     if (name.equals("Mara")) maraSearchingUntil = 0;
                     if (!presentInView(world, speaker, ember, turn.prop())) continue;
@@ -484,15 +513,59 @@ public final class HearthMod implements ModInitializer {
                 if (turn.handReference() != null) {
                     speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
                     event(world, speaker, "hand reference", turn.handReference());
+                } else if (pair != null) {
+                    long ready = now + Math.max(20, turn.speechTicks() + 12);
+                    comparisonChoice = new ComparisonChoice(speaker, pair, ready, ready + 160);
+                    event(world, speaker, "compared", pair.names());
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 event(world, speaker, "speech", turn.line(), turn.audio());
                 dialogues.put(name, new Dialogue(turn.line(), turn.next(), turn.deadline(),
-                    now + 20 + 2 * turn.line().length(), null, false, false, null, null, null));
+                    now + 20 + 2 * turn.line().length(), null, false, false, null, null, null, null, 0));
                 if (name.equals("Mara") && turn.next() != null) maraSearchingUntil = 0;
             } else if (turn.leaveAfter() != 0 && now >= turn.leaveAfter()) {
                 if (turn.next() != null && !errands.containsKey(name)) walk(world,speaker,turn.next());
                 dialogues.remove(name);
             }
+        }
+    }
+
+    private DisplayPair findComparison(ServerWorld world, HearthResident resident, String first, String second) {
+        var items = exhibits(world, resident);
+        DisplayPair nearest = null;
+        double best = Double.POSITIVE_INFINITY;
+        for (var left : items) {
+            if (!left.getItemStack().getName().getString().equals(first)) continue;
+            for (var right : items) {
+                if (left.getBlockPos().equals(right.getBlockPos()) || !right.getItemStack().getName().getString().equals(second)) continue;
+                double distance = resident.squaredDistanceTo(left) + resident.squaredDistanceTo(right);
+                if (distance < best) {
+                    best = distance;
+                    nearest = new DisplayPair(left, right);
+                }
+            }
+        }
+        return nearest;
+    }
+
+    private void observeComparisonReach(ServerPlayerEntity ember, BlockPos support) {
+        ComparisonChoice choice = comparisonChoice;
+        if (choice == null || ember.getVehicle() != null) return;
+        ServerWorld world = ember.getServerWorld();
+        long now = world.getTime();
+        DisplayPair pair = choice.displays();
+        if (now >= choice.until() || !pair.intact() || !choice.speaker().isAlive()) {
+            comparisonChoice = null;
+            return;
+        }
+        if (now < choice.ready() || choice.speaker().getWorld() != world || !canHear(choice.speaker(), ember)) return;
+        for (var item : java.util.List.of(pair.first(), pair.second())) {
+            if (!support.equals(item.getBlockPos()) || ember.squaredDistanceTo(item) > 20.25
+                    || !inView(world, ember, item.getPos()) || !choice.speaker().canSee(item)) continue;
+            String who = choice.speaker().getName().getString();
+            keep(new Event(now, "Ember", "comparison reach", "Reached toward the " + item.getItemStack().getName().getString()
+                + " while comparing " + pair.names() + ".", position(ember.getEyePos()), new String[]{who}, null, null));
+            comparisonChoice = null;
+            return;
         }
     }
 
@@ -558,7 +631,8 @@ public final class HearthMod implements ModInitializer {
         while (recent.hasNext()) {
             Event response = recent.next();
             if (response.tick() <= lastEncouragedResponse || world.getTime() - response.tick() > 120) break;
-            if (response.who().equals("Ember") && java.util.List.of("attention", "gesture", "vocal").contains(response.kind())
+            if (response.who().equals("Ember")
+                    && java.util.List.of("attention", "gesture", "vocal", "comparison reach").contains(response.kind())
                     && java.util.Arrays.asList(response.audience()).contains("Mara")) {
                 lastEncouragedResponse = response.tick();
                 speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
@@ -860,6 +934,18 @@ public final class HearthMod implements ModInitializer {
         if (!onErrand) useFood(world, resident, ember, order.food());
         String prop = shortText(order.prop(), 65);
         String handReference = shortText(order.reference_hand(), 65);
+        String otherDisplay = shortText(order.compare_with(), 65);
+        DisplayPair comparison = null;
+        if (!otherDisplay.isEmpty()) {
+            if (addressed && !onErrand && prop.isEmpty() && handReference.isEmpty()) {
+                comparison = findComparison(world, resident, shortText(order.lookAt(), 65), otherDisplay);
+            }
+            if (comparison == null) {
+                event(world, resident, "comparison missed", "Two display objects were unavailable.");
+                return true;
+            }
+            place = null;
+        }
         if (!handReference.isEmpty() && (!addressed || !prop.isEmpty()
                 || !handReference.equals(visibleEmberHand(world, resident, ember)))) {
             event(world, resident, "hand reference missed", handReference);
@@ -867,7 +953,11 @@ public final class HearthMod implements ModInitializer {
         }
         Dialogue previousTurn = dialogues.get(order.resident());
         if (previousTurn != null && previousTurn.leaveAfter() == 0 && previousTurn.prop() != null
-                && !onErrand && handReference.isEmpty() && (prop.isEmpty() || previousTurn.prop().equals(prop))) return true;
+                && !onErrand && comparison == null && handReference.isEmpty()
+                && (prop.isEmpty() || previousTurn.prop().equals(prop))) return true;
+        if (previousTurn != null && previousTurn.comparison() != null && !onErrand && place == null
+                && prop.isEmpty() && handReference.isEmpty()
+                && (comparison == null || comparison.equals(previousTurn.comparison()))) return true;
         if (previousTurn != null && previousTurn.leaveAfter() == 0 && previousTurn.prop() != null) {
             event(world, resident, "show missed", "Set aside the presentation of " + previousTurn.prop() + ".");
             dialogues.remove(order.resident());
@@ -885,9 +975,14 @@ public final class HearthMod implements ModInitializer {
         if (addressed) {
             dialogues.put(order.resident(), new Dialogue(spoken, place, world.getTime() + (prop.isEmpty() ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
-                handReference.isEmpty() ? null : handReference));
+                handReference.isEmpty() ? null : handReference, comparison, Math.max(0, Math.min(120, order.speech_ticks()))));
+            if (comparison != null) {
+                resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES,
+                    comparison.first().getPos().lerp(comparison.second().getPos(), 0.5));
+                resident.swingHand(Hand.MAIN_HAND);
+            }
             if (!seeking && !onErrand && canHear(resident, ember)) {
-                if (!prop.isEmpty() || !journeys.containsKey(order.resident())) resident.getNavigation().stop();
+                if (comparison != null || !prop.isEmpty() || !journeys.containsKey(order.resident())) resident.getNavigation().stop();
             } else if (!seeking && !onErrand && !journeys.containsKey(order.resident())) {
                 var recalled = events.descendingIterator();
                 while (recalled.hasNext()) {
@@ -1310,6 +1405,9 @@ public final class HearthMod implements ModInitializer {
             Dialogue ongoing = dialogues.get(name);
             if (ongoing != null && ongoing.leaveAfter() == 0 && ongoing.prop() != null) {
                 person.addProperty("presenting_object", ongoing.prop());
+            }
+            if (ongoing != null && ongoing.comparison() != null) {
+                person.addProperty("presenting_comparison", ongoing.comparison().names());
             }
             var recentEvents = events.descendingIterator();
             while (recentEvents.hasNext()) {

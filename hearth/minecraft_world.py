@@ -189,6 +189,19 @@ def orchard_and_water():
     return commands
 
 
+def comparison_displays():
+    """Set out visibly different goods beside two well-used paths."""
+    stands = (("Orchard", 80, 22, ("red apple", "golden apple", "rye loaf")),
+              ("Market", 37, 12, ("carrot", "rye loaf", "red apple")))
+    for site, start, z, kinds in stands:
+        for x, kind in enumerate(kinds, start):
+            y = FLOOR + 1
+            support, display = exhibit(KINDS[kind], x, z, "oak", site)
+            yield f"execute if block {x} {y} {z} minecraft:air run {support}"
+            yield (f"execute if block {x} {y} {z} minecraft:oak_slab positioned {x+.5} {y+.75} {z+.5} "
+                   f"unless entity @e[type=minecraft:item_display,tag=hearth_display,distance=..0.35] run {display}")
+
+
 def community_pantries():
     """Put a shared food cupboard on the accessible side of each busy place."""
     staples = ("bread", "apple", "carrot", "baked_potato", "bread", "apple") * 4
@@ -308,6 +321,7 @@ def export(root):
     (functions / "paths.mcfunction").write_text("\n".join(paths(width,height))+"\n")
     (functions / "surroundings.mcfunction").write_text("\n".join(surroundings(width, height))+"\n")
     (functions / "community_pantries.mcfunction").write_text("\n".join(community_pantries())+"\n")
+    (functions / "comparison_displays.mcfunction").write_text("\n".join(comparison_displays())+"\n")
     (functions / "play_court.mcfunction").write_text("\n".join(play_court())+"\n")
     (functions / "repair_floors.mcfunction").write_text("\n".join(repair_floors(width, height, legacy + next_districts))+"\n")
     init = (
@@ -319,7 +333,7 @@ def export(root):
     )
     build = ["kill @e[tag=hearth_display]", "function hearth:surroundings", *blocks,
              *(f"function hearth:{key(place['name'])}" for place in overview["places"]),
-             *orchard_and_water(), "function hearth:community_pantries",
+             *orchard_and_water(), "function hearth:community_pantries", "function hearth:comparison_displays",
              "kill @e[tag=hearth_resident]"]
     for name,(x,z) in RESIDENTS.items():
         build.append(f"summon hearth:resident {x}.5 {FLOOR+1} {z}.5 "

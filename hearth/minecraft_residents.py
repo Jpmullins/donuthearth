@@ -69,15 +69,17 @@ def submit(home, message, prefix="turn"):
 def prepare_turn(teacher, folder, turn):
     line = turn["say"].strip()
     if not line:
-        return {**turn, "reference_hand": ""}
+        return {**turn, "reference_hand": "", "compare_with": ""}
     try:
         spoken = teacher(turn["resident"], line)
-    except (OSError, RuntimeError, ValueError, WebSocketException) as failure:
+        with wave.open(BytesIO(spoken), "rb") as recording:
+            speech_ticks = math.ceil(20 * recording.getnframes() / recording.getframerate())
+    except (OSError, RuntimeError, ValueError, WebSocketException, wave.Error) as failure:
         print(f"Resident voice {turn['resident']}: {type(failure).__name__}", flush=True)
-        return {**turn, "say": "", "reference_hand": ""}
+        return {**turn, "say": "", "reference_hand": "", "compare_with": ""}
     ticket = uuid4().hex
     (folder / f"{ticket}.wav").write_bytes(spoken)
-    return {**turn, "say": line, "audio": ticket}
+    return {**turn, "say": line, "audio": ticket, "speech_ticks": speech_ticks}
 
 
 def spatial_audio(mono_wav, source, ear):
@@ -212,6 +214,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     meal = current.get("meal_errand")
+    comparison_names = objects.copy() if "Ember" in nearby and not meal and len(objects) >= 2 else []
     failed_meal = current.get("recent_meal_failure", False)
     held = current.get("carrying_food")
     prop_in_hand = current.get("object_in_hand", "")
@@ -247,6 +250,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "welcome": {"type": "boolean", "enum": [False, True] if actor.caregiver and ember_visible else [False]},
         "prop": {"type": "string", "enum": ["", *sorted(props)] if not meal else [""]},
         "reference_hand": {"type": "string", "enum": ["", ember_hand] if ember_hand else [""]},
+        "compare_with": {"type": "string", "enum": ["", *comparison_names]},
     }
     instruction = (
         f"You are {actor.name}, a resident of Hearth. {actor.personality} Your long-term aim is {actor.aim} "
@@ -273,6 +277,15 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         instruction += (
             " Your last meal search came back empty. Try a different route or ask someone who is here. "
             "If Ember is holding food and you need some, you may ask her to share and give her time to try."
+        )
+    if comparison_names:
+        instruction += (
+            " There are several real objects on nearby stands. Help Ember notice what's different when "
+            "two things are in front of her. You can ask her to touch one of the stands, then give her time. "
+            "To compare, name the two display objects in lookAt and compare_with, address Ember, and leave "
+            "prop, reference_hand, and visit empty. Either object can be mentioned first. Your words will wait "
+            "for both things to be visible to Ember. Treat a reach as what she tried, and help her look again "
+            "if it went somewhere else. You can count the objects together. A comparison already in progress can finish."
         )
     if actor.caregiver:
         instruction += (
@@ -362,6 +375,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
                 "presenting_object": current.get("presenting_object"),
+                "presenting_comparison": current.get("presenting_comparison"),
                 "recent_presentation": current.get("recent_presentation"),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
                 "food_you_are_carrying": held, "meal_errand":meal,
@@ -427,7 +441,7 @@ def main():
             if listener in roles:
                 heard[listener].append((event["who"], content))
                 urgent.add(listener)
-                if event["who"] == "Ember" and event["kind"] in ("vocal", "gesture", "attention"):
+                if event["who"] == "Ember" and event["kind"] in ("vocal", "gesture", "attention", "comparison reach"):
                     responses[listener] = max(responses.get(listener, -1), event["tick"])
 
     with (ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-resident") as pool,
@@ -443,7 +457,7 @@ def main():
                 continue
             for event in state.get("events", []):
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
-                if identity in visited_events or event["kind"] not in ("speech", "vocal", "gesture", "attention"):
+                if identity in visited_events or event["kind"] not in ("speech", "vocal", "gesture", "attention", "comparison reach"):
                     continue
                 if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):
                     try:
@@ -508,7 +522,7 @@ def main():
                         turn = pending[name].result()
                         submit(home, turn)
                         prior[name].append({key: turn[key] for key in ("goal", "visit", "say", "food", "prop",
-                                                                      "lookAt", "reference_hand")})
+                                                                      "lookAt", "reference_hand", "compare_with")})
                         completed += 1
                         print(json.dumps({"tick":tick, **turn}, ensure_ascii=False), flush=True)
                     except (OSError, RuntimeError, KeyError, ValueError) as error:

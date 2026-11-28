@@ -423,8 +423,13 @@ function showReview(panel, review) {
     measure(panel,"Mara spoke about what Ember held",review.mara.referred_to_ember_hand.toLocaleString());
     measure(panel,"References missed when Ember’s hand changed or went out of view",review.mara.missed_hand_references.toLocaleString());
   }
+  if (review.mara.compared_in_view != null) {
+    measure(panel,"Comparisons with both objects in view",review.mara.compared_in_view.toLocaleString());
+    measure(panel,"Ember reached toward one of the objects",review.ember_attempts["comparison reach"].toLocaleString());
+  }
   measure(panel,"Reassuring touches",review.mara.reassurance.toLocaleString());
-  const cues = {point:"Mara pointed to", showed:"Mara showed", "hand reference":"Ember held", "put down":"Mara set down"};
+  const cues = {point:"Mara pointed to", showed:"Mara showed", "hand reference":"Ember held", "put down":"Mara set down",
+                compared:"Mara compared"};
   if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));
   for (const exchange of [...(review.mara.exchanges ?? [])].reverse()) {
     measure(panel,`Tick ${exchange.tick.toLocaleString()} · ${cues[exchange.cue]} ${exchange.object}`,`“${exchange.said}”`);

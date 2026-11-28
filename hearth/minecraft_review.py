@@ -66,11 +66,12 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                and event.get("ear") is not None}
     pointed = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "point"}
     presented = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "showed"}
+    compared = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "compared"}
     referred_to_hand = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
     teaching_history = events if recent is None else recent
     cues = {event["tick"]: event for event in teaching_history if event.get("who") == "Mara"
-            and event.get("kind") in ("point", "showed", "hand reference", "put down")}
+            and event.get("kind") in ("point", "showed", "hand reference", "put down", "compared")}
     exchanges = [{"tick": event["tick"], "said": event.get("content", ""), "cue": cues[event["tick"]]["kind"],
                   "object": cues[event["tick"]]["content"]} for event in teaching_history if event.get("who") == "Mara"
                  and event.get("kind") == "speech" and event.get("ear") is not None and event["tick"] in cues]
@@ -100,7 +101,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                 flags.append("No new acknowledged learning transitions were saved.")
             if not audible:
                 flags.append("Mara’s speech did not reach Ember in this window.")
-            elif not (pointed | presented | referred_to_hand) & audible:
+            elif not (pointed | presented | referred_to_hand | compared) & audible:
                 flags.append("No audible Mara turn showed, pointed to, or responded to an object in Ember’s hand.")
             for name, actor in residents.items():
                 if actor["can_walk"] is False:
@@ -114,9 +115,11 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
             "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible),
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
                      "referred_to_ember_hand": len(referred_to_hand & audible),
+                     "compared_in_view": len(compared & audible),
+                     "missed_comparisons": kinds["Mara", "comparison missed"],
                      "missed_hand_references": kinds["Mara", "hand reference missed"],
                      "reassurance": warmth, "exchanges": exchanges[-4:]},
-            "ember_attempts": {kind: kinds["Ember", kind] for kind in ("attention", "gesture", "vocal")}}
+            "ember_attempts": {kind: kinds["Ember", kind] for kind in ("attention", "gesture", "vocal", "comparison reach")}}
 
 
 def main() -> None:
