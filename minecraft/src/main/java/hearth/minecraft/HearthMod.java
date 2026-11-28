@@ -412,7 +412,8 @@ public final class HearthMod implements ModInitializer {
         for (var journey : journeys.entrySet().stream().toList()) {
             String name = journey.getKey();
             HearthResident actor = cast.get(name);
-            if (actor == null || errands.containsKey(name) || dialogues.containsKey(name)
+            Dialogue turn = dialogues.get(name);
+            if (actor == null || errands.containsKey(name) || (turn != null && (turn.prop() != null || turn.next() != null))
                     || !actor.getNavigation().isIdle()) continue;
             Place destination = journey.getValue();
             if (inside(actor, destination)) {
@@ -445,7 +446,8 @@ public final class HearthMod implements ModInitializer {
                     if (name.equals("Mara")) maraSearchingUntil = 0;
                     if (!presentInView(world, speaker, ember, turn.prop())) continue;
                 }
-                if (!errands.containsKey(name) && !(name.equals("Mara") && now < maraSearchingUntil)) {
+                if (!errands.containsKey(name) && !(name.equals("Mara") && now < maraSearchingUntil)
+                        && (turn.prop() != null || !journeys.containsKey(name))) {
                     speaker.getNavigation().stop();
                 }
                 if (turn.encourage()) encourage(world, speaker, ember);
@@ -854,8 +856,9 @@ public final class HearthMod implements ModInitializer {
             dialogues.put(order.resident(), new Dialogue(spoken, place, world.getTime() + (prop.isEmpty() ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
                 handReference.isEmpty() ? null : handReference));
-            if (!seeking && !onErrand && canHear(resident, ember)) resident.getNavigation().stop();
-            else if (!seeking && !onErrand) {
+            if (!seeking && !onErrand && canHear(resident, ember)) {
+                if (!prop.isEmpty() || !journeys.containsKey(order.resident())) resident.getNavigation().stop();
+            } else if (!seeking && !onErrand && !journeys.containsKey(order.resident())) {
                 var recalled = events.descendingIterator();
                 while (recalled.hasNext()) {
                     Event memory = recalled.next();
@@ -1269,12 +1272,17 @@ public final class HearthMod implements ModInitializer {
             var recentEvents = events.descendingIterator();
             while (recentEvents.hasNext()) {
                 Event occurrence = recentEvents.next();
-                if (tick - occurrence.tick() > 450) break;
-                if (name.equals(occurrence.who()) && (occurrence.kind().equals("showed")
+                long age = tick - occurrence.tick();
+                if (age > 900) break;
+                if (!name.equals(occurrence.who())) continue;
+                if (!person.has("recent_route_failure") && occurrence.kind().equals("walk")
+                        && occurrence.content().startsWith("Route unavailable to ")) {
+                    person.addProperty("recent_route_failure", occurrence.content());
+                }
+                if (age <= 450 && !person.has("recent_presentation") && (occurrence.kind().equals("showed")
                         || occurrence.kind().equals("show missed"))) {
                     person.addProperty("recent_presentation", occurrence.kind().equals("showed")
                         ? "Brought " + occurrence.content() + " into Ember's view." : occurrence.content());
-                    break;
                 }
             }
             cast.add(person);

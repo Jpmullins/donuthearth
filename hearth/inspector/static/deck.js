@@ -409,6 +409,7 @@ function showReview(panel, review) {
   }
   measure(panel,"Reassuring touches",review.mara.reassurance.toLocaleString());
   const cues = {point:"Mara pointed to", showed:"Mara showed", "hand reference":"Ember held", "put down":"Mara set down"};
+  if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));
   for (const exchange of [...(review.mara.exchanges ?? [])].reverse()) {
     measure(panel,`Tick ${exchange.tick.toLocaleString()} · ${cues[exchange.cue]} ${exchange.object}`,`“${exchange.said}”`);
   }

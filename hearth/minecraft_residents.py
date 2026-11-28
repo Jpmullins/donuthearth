@@ -181,7 +181,9 @@ class HearthAir:
 
 
 def decision(giver, actor, current, town, heard, prior, weather, recent_response=False):
-    known = sorted({place["name"] for place in town["places"]})
+    recent_route_failure = current.get("recent_route_failure", "")
+    blocked_visit = recent_route_failure.removeprefix("Route unavailable to ")
+    known = sorted({place["name"] for place in town["places"]} - {blocked_visit})
     objects = current.get("nearby_objects", [])[:18]
     nearby = current.get("nearby_people", [])
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
@@ -231,6 +233,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "Remember what you personally saw and distinguish it from what someone told you. "
         "An empty visit means stay or keep walking toward your present destination. If you're already at the place "
         "you meant to visit, do something there instead of requesting the same visit again. "
+        "If your last route failed, do something where you are or choose another destination. "
         "When speaking to a person, name them in address. Keep each spoken turn short and finish its sentence. "
         "Use an empty string for actions you do not choose. "
         "A note goes on a public board if you are near one."
@@ -288,7 +291,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "A portion you put down gives her a chance to try on her own."
         )
         if not meal:
-            if "Ember" in nearby and (ember_hand or props):
+            if current.get("ember_in_arms") and current.get("moving"):
+                instruction += (
+                    " You are carrying Ember and already moving. Give the walk time to finish. "
+                    "At your destination, put her down near something safe she can try. "
+                    "Keep speaking in response to what happens along the way."
+                )
+            elif "Ember" in nearby and (ember_hand or props):
                 instruction += (
                     " Ember is close enough to hear you now and you have something real to share. "
                     "Use reference_hand if you follow what she is holding. Otherwise show a real object with prop, "
@@ -318,6 +327,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         elif not meal:
             instruction += " Your hunger is now severe. Choose 'get a meal' while you can still walk."
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
+                "recent_route_failure": recent_route_failure,
                 "nearby_people": nearby, "nearby_objects": objects, "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
