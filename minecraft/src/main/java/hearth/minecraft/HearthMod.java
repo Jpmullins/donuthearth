@@ -33,6 +33,7 @@ import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.attribute.EntityAttributeModifier;
 import net.minecraft.entity.damage.DamageTypes;
 import net.minecraft.entity.decoration.DisplayEntity;
+import net.minecraft.entity.vehicle.BoatEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.CommandManager;
@@ -476,6 +477,7 @@ public final class HearthMod implements ModInitializer {
     }
 
     private void walk(ServerWorld world, HearthResident resident, Place place, boolean withEmber) {
+        stepOutOfBoat(world, resident);
         String name = resident.getName().getString();
         Journey existing = journeys.get(name);
         if (existing != null && place == existing.destination && withEmber == existing.withEmber
@@ -1095,6 +1097,7 @@ public final class HearthMod implements ModInitializer {
     private void beginMeal(ServerWorld world, HearthResident actor, String recipient, Vec3d lastSawRecipient) {
         String name = actor.getName().getString();
         if (errands.containsKey(name)) return;
+        boolean dismounted = stepOutOfBoat(world, actor);
         journeys.remove(name);
         actor.getNavigation().stop();
         var options = new java.util.ArrayList<Pantry>();
@@ -1111,7 +1114,9 @@ public final class HearthMod implements ModInitializer {
         }
         options.sort(Comparator.comparingDouble(pantry -> actor.squaredDistanceTo(Vec3d.ofCenter(pantry.cupboard()))));
         if (name.equals("Mara")) maraSearchingUntil = 0;
-        errands.put(name, new Meal(new ArrayDeque<>(options), world.getTime() + 4200, recipient, lastSawRecipient));
+        var meal = new Meal(new ArrayDeque<>(options), world.getTime() + 4200, recipient, lastSawRecipient);
+        if (dismounted) meal.review = world.getTime() + 20;
+        errands.put(name, meal);
         event(world, actor, "care", stock ? "Went to fetch stock for the Market counter."
             : recipient == null ? "Went to get a meal." : "Went to get food for " + recipient + ".");
     }
@@ -1262,6 +1267,17 @@ public final class HearthMod implements ModInitializer {
         if (notice != null) event(world, actor, "care", notice);
     }
 
+    private boolean stepOutOfBoat(ServerWorld world, HearthResident resident) {
+        var body = bodies.get(resident.getName().getString());
+        if (!(resident.getVehicle() instanceof BoatEntity boat) || (body != null && body.nourishment <= 0)) return false;
+        String name = boat.getName().getString();
+        resident.stopRiding();
+        event(world, resident, "walk", "Stepped out of " + name + " to continue on foot.");
+        var meal = errands.get(resident.getName().getString());
+        if (meal != null) meal.review = world.getTime() + 20;
+        return true;
+    }
+
     private void tickBodies(MinecraftServer server) throws IOException {
         ServerWorld world = server.getOverworld();
         long tick = world.getTime();
@@ -1282,6 +1298,9 @@ public final class HearthMod implements ModInitializer {
                 felt.nourishment = Math.max(0.0, felt.nourishment - elapsed * (0.0015 + 0.009 * speed + 0.002 * felt.chill));
             }
             mobility(resident, felt.nourishment > 0);
+            String name = entry.getKey();
+            if (errands.containsKey(name) || journeys.containsKey(name) || !resident.getNavigation().isIdle()
+                    || (name.equals("Mara") && tick < maraSearchingUntil)) stepOutOfBoat(world, resident);
         }
         ServerPlayerEntity ember = server.getPlayerManager().getPlayer(learner);
         if (ember != null) mobility(ember, ember.getHungerManager().getFoodLevel() > 0);
@@ -2118,6 +2137,7 @@ public final class HearthMod implements ModInitializer {
             person.add("felt", JSON.toJsonTree(Map.of("hunger",Math.max(0, (18 - body.nourishment) / 18),
                 "chill",body.chill,"exertion",body.exertion,"soreness",body.soreness)));
             person.addProperty("can_walk", body.nourishment > 0);
+            if (actor.getVehicle() instanceof BoatEntity boat) person.addProperty("seated_in_boat", boat.getName().getString());
             int portion = foodSlot(actor);
             if (portion >= 0) person.addProperty("carrying_food",foodStack(actor, portion).getName().getString());
             Meal meal = errands.get(name);

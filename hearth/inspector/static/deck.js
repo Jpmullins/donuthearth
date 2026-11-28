@@ -229,6 +229,7 @@ async function loadMinecraft() {
       if (actor.meal_errand) row.append(text("small",actor.meal_errand));
       if (actor.offering_object) row.append(text("small",`Holding out ${actor.offering_object} for Ember`));
       else if (actor.object_in_hand) row.append(text("small",`Holding ${actor.object_in_hand}`));
+      if (actor.seated_in_boat) row.append(text("small",`Seated in ${actor.seated_in_boat}`));
       if (actor.shared_outing) row.append(text("small",`${actor.waiting_for_ember ? "Waiting for Ember" : "Out with Ember"} · ${actor.shared_outing}`));
       roster.append(row);
     }
