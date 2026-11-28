@@ -172,7 +172,7 @@ class MinecraftSensesTest(TestCase):
         with TemporaryDirectory() as folder:
             directory = Path(folder)
             clip = directory / "000000001.wav"
-            clip.write_bytes(pcm((np.sin(np.arange(4500) / 13) * 0.2).astype(np.float32)))
+            clip.write_bytes(pcm((np.sin(np.arange(24_000) / 13) * 0.2).astype(np.float32)))
             grounding = VocalGrounding(directory, torch.nn.Identity(), Mouth(), 4, torch.device("cpu"))
             onset = np.full((3, 3, 45, 80), 12, dtype=np.uint8)
             later = np.full_like(onset, 44)
@@ -181,8 +181,13 @@ class MinecraftSensesTest(TestCase):
             grounding.observe(15, later, [], [clip])
             self.assertEqual(grounding.count, 1)
             np.testing.assert_array_equal(grounding.history[-1].view, onset)
+            full = grounding.history[-1].full_sound
+            self.assertGreater(full.shape[-1], grounding.history[-1].sound.shape[-1])
+            np.testing.assert_array_equal(full, heard_bands(clip).numpy().astype(np.float16))
             grounding.observe(20, later, [], [clip])
             self.assertEqual(grounding.count, 1)
+            restored = VocalGrounding(directory, torch.nn.Identity(), Mouth(), 4, torch.device("cpu"))
+            np.testing.assert_array_equal(restored.history[-1].full_sound, full)
 
     def test_opposite_positions_change_stereo_without_exposing_position(self):
         voice = pcm(np.r_[np.zeros(100), 0.55, np.zeros(100)].astype(np.float32))

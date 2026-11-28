@@ -13,11 +13,12 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .minecraft_mind import native_resolution
-from .minecraft_voice import MOTOR_STEPS, STRIDE, Mouth, heard_bands
+from .minecraft_voice import MOTOR_STEPS, PHRASE_STEPS, STRIDE, Mouth, heard_bands
 
 
 LOOKS = 3
 RESERVED = 8
+ALIGNMENT_RESERVED = 32
 HISTORY = 256
 
 
@@ -25,6 +26,7 @@ HISTORY = 256
 class Encounter:
     view: np.ndarray
     sound: np.ndarray
+    full_sound: np.ndarray | None = None
 
 
 class SceneVoice(nn.Module):
@@ -41,6 +43,33 @@ class SceneVoice(nn.Module):
         return self.associate(seen).unflatten(-1, (MOTOR_STEPS // STRIDE, self.mouth_width))
 
 
+class SceneSound(nn.Module):
+    """Score whether patches of a scene and short stretches of a sound belong together."""
+
+    def __init__(self, mouth_width: int, width: int = 96):
+        super().__init__()
+        self.vision = nn.Sequential(nn.Linear(64, width), nn.GELU(), nn.Linear(width, width))
+        self.audio = nn.Sequential(nn.Conv1d(mouth_width, width, 5, padding=2), nn.GELU(),
+                                   nn.Conv1d(width, width, 3, padding=1))
+
+    def forward(self, regions: Tensor, sounds: Tensor, audible: Tensor) -> Tensor:
+        visual = F.normalize(self.vision(regions), dim=-1)
+        acoustic = F.normalize(self.audio(sounds.transpose(1, 2)).transpose(1, 2), dim=-1)
+        matches = torch.einsum("ipd,jtd->ijpt", visual, acoustic)
+        # Each stretch can align with its own region. Soft pooling lets more than one region contribute.
+        local = (matches * 12).softmax(dim=2).mul(matches).sum(2)
+        return (local * audible).sum(-1) / audible.sum(-1).clamp_min(1)
+
+
+def match_scores(scores: Tensor) -> dict:
+    count = scores.size(0)
+    diagonal = torch.eye(count, dtype=torch.bool, device=scores.device)
+    expected = torch.arange(count, device=scores.device)
+    return {"held": count, "scene_to_sound": int(scores.argmax(1).eq(expected).sum()),
+            "sound_to_scene": int(scores.argmax(0).eq(expected).sum()),
+            "margin": float(scores.diag().mean() - scores[~diagonal].mean())}
+
+
 class VocalGrounding:
     """Learn from Ember's causally paired retinal and acoustic recordings."""
 
@@ -53,6 +82,10 @@ class VocalGrounding:
         self.device = device
         self.model = SceneVoice(width, mouth.start.size(-1)).to(device)
         self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=3e-4, fused=device.type == "cuda")
+        self.alignment = SceneSound(mouth.start.size(-1)).to(device)
+        self.alignment_optimizer = torch.optim.AdamW(self.alignment.parameters(), lr=3e-4, fused=device.type == "cuda")
+        self.alignment_steps = 0
+        self.matches = {}
         self.rng = np.random.default_rng(14)
         self.history: deque[Encounter] = deque(maxlen=HISTORY)
         self.opened: dict[Path, tuple[int, np.ndarray]] = {}
@@ -63,13 +96,19 @@ class VocalGrounding:
         self.count = len(saved)
         for path in saved[-HISTORY:]:
             with np.load(path, allow_pickle=False) as record:
-                self.history.append(Encounter(native_resolution(record["view"]), record["sound"]))
+                self.history.append(Encounter(native_resolution(record["view"]), record["sound"],
+                                              record.get("full_sound")))
         if self.checkpoint.is_file():
             checkpoint = torch.load(self.checkpoint, map_location=device, weights_only=True)
             self.model.load_state_dict(checkpoint["model"])
             self.optimizer.load_state_dict(checkpoint["optimizer"])
             self.steps = checkpoint["steps"]
             self.metrics = checkpoint["metrics"]
+            if "alignment" in checkpoint:
+                self.alignment.load_state_dict(checkpoint["alignment"])
+                self.alignment_optimizer.load_state_dict(checkpoint["alignment_optimizer"])
+                self.alignment_steps = checkpoint["alignment_steps"]
+                self.matches = checkpoint["matches"]
 
     def observe(self, tick: int, view: np.ndarray, arrivals: list[Path], completed: list[Path]) -> None:
         for clip in arrivals:
@@ -79,19 +118,21 @@ class VocalGrounding:
             if episode is None:
                 continue
             try:
-                heard = heard_bands(clip)[:, -MOTOR_STEPS:]
+                full_sound = heard_bands(clip)[:, :PHRASE_STEPS]
             except (OSError, ValueError, wave.Error):
                 continue
             onset, original_view = episode
+            heard = full_sound[:, -MOTOR_STEPS:]
             target = F.pad(heard, (0, MOTOR_STEPS - heard.size(-1))).numpy().astype(np.float16)
+            full = full_sound.numpy().astype(np.float16)
             name = self.directory / f"{onset:012d}-{clip.stem}.npz"
             if name.exists():
                 continue
             stage = name.with_suffix(".tmp")
             with stage.open("wb") as stream:
-                np.savez_compressed(stream, view=original_view, sound=target)
+                np.savez_compressed(stream, view=original_view, sound=target, full_sound=full)
             stage.replace(name)
-            self.history.append(Encounter(original_view, target))
+            self.history.append(Encounter(original_view, target, full))
             self.count += 1
 
     @torch.no_grad()
@@ -105,6 +146,38 @@ class VocalGrounding:
         sound = torch.as_tensor(np.stack([example.sound for example in examples]),
                                 device=self.device, dtype=torch.float32)
         return seen, self.mouth.encode(sound)
+
+    @torch.no_grad()
+    def scene_sound_inputs(self, examples: list[Encounter]) -> tuple[Tensor, Tensor, Tensor]:
+        view = np.stack([example.view for example in examples])
+        photos = torch.as_tensor(view, device=self.device).flatten(0, 1).float() / 255
+        regions = F.adaptive_avg_pool2d(self.eye[:6](photos), (5, 8)).flatten(2).transpose(1, 2)
+        regions = regions.reshape(len(examples), -1, regions.size(-1))
+        tracks = [item.full_sound if item.full_sound is not None else item.sound for item in examples]
+        length = max(track.shape[-1] for track in tracks)
+        length += (-length) % STRIDE
+        stacked = np.stack([np.pad(track, ((0, 0), (0, length - track.shape[-1]))) for track in tracks])
+        spectrum = torch.as_tensor(stacked, device=self.device, dtype=torch.float32)
+        sound = self.mouth.encode(spectrum)
+        audible = spectrum.unflatten(-1, (-1, STRIDE)).amax(dim=(1, 3)) > 0
+        return regions, sound * audible[..., None], audible
+
+    def fit_alignment(self, reserve: list[Encounter]) -> None:
+        if len(reserve) < ALIGNMENT_RESERVED + 16:
+            return
+        training, held = reserve[:-ALIGNMENT_RESERVED], reserve[-ALIGNMENT_RESERVED:]
+        for _ in range(4):
+            batch = self.rng.choice(len(training), size=16, replace=False)
+            scores = self.alignment(*self.scene_sound_inputs([training[index] for index in batch]))
+            labels = torch.arange(len(batch), device=self.device)
+            loss = 0.5 * (F.cross_entropy(scores * 12, labels) + F.cross_entropy(scores.T * 12, labels))
+            self.alignment_optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(self.alignment.parameters(), 1)
+            self.alignment_optimizer.step()
+            self.alignment_steps += 1
+        with torch.no_grad():
+            self.matches = match_scores(self.alignment(*self.scene_sound_inputs(held)))
 
     def fit(self) -> None:
         if len(self.history) < 2 * RESERVED:
@@ -121,6 +194,7 @@ class VocalGrounding:
             self.optimizer.step()
             self.steps += 1
         self.metrics = self.evaluate(training[-32:], held)
+        self.fit_alignment(reserve)
 
     @torch.no_grad()
     def evaluate(self, training: list[Encounter], held: list[Encounter]) -> dict:
@@ -147,5 +221,7 @@ class VocalGrounding:
     def persist(self) -> None:
         stage = self.checkpoint.with_suffix(".tmp")
         torch.save({"model": self.model.state_dict(), "optimizer": self.optimizer.state_dict(),
-                    "steps": self.steps, "metrics": self.metrics}, stage)
+                    "steps": self.steps, "metrics": self.metrics,
+                    "alignment": self.alignment.state_dict(), "alignment_optimizer": self.alignment_optimizer.state_dict(),
+                    "alignment_steps": self.alignment_steps, "matches": self.matches}, stage)
         stage.replace(self.checkpoint)

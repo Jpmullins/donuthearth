@@ -424,7 +424,9 @@ class Learner:
                           "opportunities": self.voice.opportunities, "recalls": self.voice.recalls,
                           "perceived": self.audible.mixed,
                           "grounding": {"pairs": self.grounding.count, "updates": self.grounding.steps,
-                                        **self.grounding.metrics}}
+                                        **self.grounding.metrics,
+                                        "alignment": {"updates": self.grounding.alignment_steps,
+                                                      **self.grounding.matches}}}
         self.voice.persist()
         self.grounding.persist()
         stage = self.checkpoint.with_suffix(".tmp")

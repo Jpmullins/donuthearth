@@ -395,7 +395,13 @@ function showLearner(panel, learner) {
       measure(panel,"Vocal recalls",learner.voice.recalls.toLocaleString());
       if (learner.voice.grounding.held) {
         const {hits,held} = learner.voice.grounding;
-        measure(panel,"Held-out scene matches",`${hits} / ${held}`);
+        measure(panel,"Held-out vocal predictions",`${hits} / ${held}`);
+      }
+      const alignment = learner.voice.grounding.alignment;
+      if (alignment?.held) {
+        measure(panel,"Sight matched to its sound",`${alignment.scene_to_sound} / ${alignment.held}`);
+        measure(panel,"Sound matched to its scene",`${alignment.sound_to_scene} / ${alignment.held}`);
+        measure(panel,"Matched versus swapped score",alignment.margin.toFixed(4));
       }
     }
   }
