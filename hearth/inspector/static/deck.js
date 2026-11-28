@@ -691,7 +691,7 @@ function showReview(panel, review) {
     }
     measure(panel,"Ember reached for and took an offered object",review.shared_objects.objects_ember_took.toLocaleString());
     if (review.shared_objects.neighbors_named_offers != null) {
-      measure(panel,"Ember heard another resident name the object being offered",
+      measure(panel,"Ember heard a second resident name a shared object",
         review.shared_objects.neighbors_named_offers.toLocaleString());
     }
     if (review.shared_objects.ember_cupboard_takes != null) {
@@ -702,7 +702,7 @@ function showReview(panel, review) {
     }
   }
   const cues = {point:"pointed to", showed:"showed", "showed display":"showed", "offered object":"held out", "put down":"set down",
-    "neighbor hand reference":"pointed to a neighbor’s",
+    "neighbor hand reference":"named the shared",
     "read label":"read the label", "named handoff":"named the handoff of",
     compared:"compared", "counter view":"showed", "servings view":"showed the portions at", "counted portions":"counted portions at"};
   if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));

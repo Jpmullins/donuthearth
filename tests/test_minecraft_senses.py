@@ -135,6 +135,8 @@ class MinecraftSensesTest(TestCase):
         turn = decision(model, iona, current, {"places": []}, (), (), {})
         self.assertEqual((turn["lookAt"], turn["reference_hand"], turn["say"]), ("Offered by Mara", "Apple", "Apple."))
         self.assertFalse(turn["comparison_invitation"] or turn["offer_prop"])
+        received = {**current, "ember_visible_object": "Apple"}
+        self.assertEqual(decision(model, iona, received, {"places": []}, (), (), {})["lookAt"], "Offered by Mara")
         decision(model, iona, {**current, "recent_neighbor_reference": "Apple"}, {"places": []}, (), (), {})
         self.assertFalse(model.actions)
 

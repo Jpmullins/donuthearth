@@ -568,7 +568,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                       and activity.get("kind") in ("hand reference", "named handoff"))
     named_displays = current.get("showable_displays", objects) if "Ember" in nearby and not meal else []
     neighbor_offers = {who: item for who, item in current.get("visible_neighbor_offers", {}).items()
-                       if item != current.get("recent_neighbor_reference")}
+                       if item != current.get("recent_neighbor_reference") and (not ember_hand or item == ember_hand)}
     if ember_hand:
         audience.add("Ember")
     reachable_props = set(current.get("reachable_objects", [])[:18])
@@ -1204,22 +1204,22 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     # Reserve short, hands-on turns when there is actually something to share.
     # Mara still chooses which thing to use, how to present it, and what to say.
     focused_play = (current.get("ember_in_view") if actor.caregiver else
-                    ember_visible and (at_gathering or at_east_table or "Mara" in nearby))
+                    ember_visible and (at_gathering or at_east_table or "Mara" in nearby or neighbor_offers))
     if (focused_play and "Ember" in nearby and not meal and not requests
             and not current.get("ember_in_arms") and hunger < 0.72 and not waiting_for_choice and not shared_meal_due
             and not (offering and not recent_response)):
         choices = {}
         counts_to_say = {}
-        if ember_hand and not named_her_hand:
+        if neighbor_offers and not offering:
+            choices = {f"name the {item} from {holder}'s offer": {"lookAt": OFFERED_BY + holder, "reference_hand": item}
+                       for holder, item in neighbor_offers.items()}
+            choices["give Ember a quiet turn with the offer"] = {}
+        elif ember_hand and not named_her_hand:
             action = (f"respond to Ember picking up {ember_hand}" if pickup
                       else f"name what Ember is holding ({ember_hand})")
             choices[action] = {"reference_hand": ember_hand}
         elif named_her_hand and activity["seconds_ago"] < 12:
             choices["stay near Ember while she handles the object"] = {}
-        elif neighbor_offers and not offering and not ember_hand:
-            choices = {f"name the {item} {holder} is holding out": {"lookAt": OFFERED_BY + holder, "reference_hand": item}
-                       for holder, item in neighbor_offers.items()}
-            choices["give Ember a quiet turn with the offer"] = {}
         elif not ember_hand and (not activity or activity["seconds_ago"] >= 5 or recent_response):
             available = (reachable_props | pocketed) - PROP_PLACEMENTS
             if offering:
@@ -1302,8 +1302,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             )
             if neighbor_offers:
                 prompt += (
-                    " Someone beside you is holding a real thing out to Ember. You can point to what they are "
-                    "holding and name it in your voice while they keep their offer open. If she wants a moment "
+                    " Someone beside you is sharing a real thing with Ember. You can name the same thing in "
+                    "your voice while you can see it in either person's hand. If she wants a moment "
                     "to reach or turn away, give her that space."
                 )
             if activity and activity.get("times_on_this_object", 0) >= 2:
@@ -1655,8 +1655,8 @@ def main():
                     continue
                 interval = (75 if together else 150) if caregiver else (100 if together else 350)
                 since_turn = tick - recent.get(name, -1000)
-                can_join_offer = (not caregiver and not hand and not resident.get("meal_errand") and
-                                  any(item != resident.get("recent_neighbor_reference")
+                can_join_offer = (not caregiver and not resident.get("meal_errand") and
+                                  any(item != resident.get("recent_neighbor_reference") and (not hand or item == hand)
                                       for item in resident.get("visible_neighbor_offers", {}).values()))
                 if (since_turn >= interval or (name in urgent and (not caregiver or since_turn >= 45))
                         or (can_join_offer and since_turn >= 35)):
