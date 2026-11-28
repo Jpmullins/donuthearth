@@ -874,9 +874,12 @@ public final class HearthMod implements ModInitializer {
             if (resident.squaredDistanceTo(mark[0] + 0.5, mark[1], mark[2] + 0.5) <= 16 &&
                     world.getBlockEntity(new BlockPos(mark[0], mark[1], mark[2])) instanceof SignBlockEntity board) {
                 var writing = board.getFrontText();
+                int length = posted.codePointCount(0, posted.length());
                 for (int row = 1; row < 4; row++) {
-                    int from = Math.min(posted.length(), (row - 1) * 19);
-                    int to = Math.min(posted.length(), row * 19);
+                    int start = Math.min(length, (row - 1) * 19);
+                    int end = Math.min(length, row * 19);
+                    int from = posted.offsetByCodePoints(0, start);
+                    int to = posted.offsetByCodePoints(from, end - start);
                     writing = writing.withMessage(row, Text.literal(posted.substring(from, to)));
                 }
                 board.setText(writing, true);
@@ -980,8 +983,9 @@ public final class HearthMod implements ModInitializer {
 
     static String shortText(String input, int max) {
         if (input == null) return "";
-        String cleaned = input.replaceAll("[\\p{Cntrl}]", " ").strip();
-        return cleaned.substring(0, Math.min(max, cleaned.length()));
+        String cleaned = input.replaceAll("[\\p{Cntrl}\\p{Cs}]", " ").strip();
+        int end = cleaned.offsetByCodePoints(0, Math.min(max, cleaned.codePointCount(0, cleaned.length())));
+        return cleaned.substring(0, end);
     }
 
     private void event(ServerWorld world, HearthResident source, String kind, String content) {
