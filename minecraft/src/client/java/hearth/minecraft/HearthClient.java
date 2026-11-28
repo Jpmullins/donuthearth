@@ -26,6 +26,7 @@ import net.minecraft.screen.LecternScreenHandler;
 import net.minecraft.text.StringVisitable;
 import net.minecraft.text.Style;
 import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -242,9 +243,17 @@ public final class HearthClient implements ClientModInitializer {
         tapReach = effort.reach();
         if (effort.sustainedReach() == 2) cancelSustainedReach();
         if (client.currentScreen == null && effort.sustainedReach() == 1 && reachHolding == 0) {
-            // One initial reach can become a held native action. A tap on a block or person does not keep clicking.
-            reachHolding = SUSTAIN_TICKS;
-            reachStarting = START_USE_TICKS;
+            if (client.player.getMainHandStack().isEmpty()) {
+                reachStarting = START_USE_TICKS;
+                reachHolding = SUSTAIN_TICKS;
+            } else {
+                // Use what is in the hand without first reaching out to the thing under the gaze.
+                if (!client.player.isUsingItem()) {
+                    var result = client.interactionManager.interactItem(client.player, Hand.MAIN_HAND);
+                    if (result.shouldSwingHand()) client.player.swingHand(Hand.MAIN_HAND);
+                }
+                if (client.player.isUsingItem()) reachHolding = SUSTAIN_TICKS;
+            }
         }
         options.attackKey.setPressed(effort.touch());
         holding = Math.max(1, Math.min(8, effort.ticks()));

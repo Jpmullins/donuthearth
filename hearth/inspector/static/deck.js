@@ -618,7 +618,7 @@ const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bod
     description:"The learner samples one effort per control group. When its motion forecast passes a recent check, the policy can also use the predicted bodily changes for each choice.",
     pipeline:[["Latest state", `${width} features`],["Learned policy",`${motorScores} scores`],["Group softmax",`${motorGroups} distributions`],["Sample efforts","5-tick decisions, with sustained reach"]],
     details:[["Neutral and continuation","Neutral has a fixed score bias in each group. The previous forward/back and sideways choices get an extra continuation bias. The learned scores can outweigh either bias."],
-             ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. A sustained reach can start and maintain one native held action for up to 44 ticks, or be cancelled. Minecraft resolves the actual effects."],
+             ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. A sustained reach can use the object in her hand even as she looks elsewhere. She can maintain that action for up to 44 ticks or cancel it. Minecraft resolves the effects."],
              ["Forecast feedback","The forecast tries each choice in one control group while holding the others at their previous settings. The current encounter supplies learned weights for those predicted changes."]],
   },
   voice: {
