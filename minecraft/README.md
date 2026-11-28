@@ -38,6 +38,8 @@ Use **Listen live** to hear incoming stereo clips in Ember’s vicinity. **Repla
 
 Ember's food level, saturation, and exhaustion follow Minecraft's normal rules. Her felt hunger lags behind changes in the food meter. At zero food she can still look, reach, and vocalize, and another character can carry her. Walking and jumping return when she gets food. Adult Hearth bodies use a separate reserve with the same mobility constraint.
 
+Hearth residents can take damage down to one health point. A resident carrying a passenger protects them from suffocation against blocks. The learner client pauses its sensory stream while recovering from a death on an older save.
+
 Ember starts with one-tick leg efforts and a small reserve. A few sustained attempts exhaust it, and rest restores it. Coordinated steps gradually increase capacity and allow longer efforts. She feels fatigue and reassuring touch as body sensations. Mara can respond to a nearby turn, reach, or vocal attempt with touch. Ember observes the resulting sensation through the same body stream. The observation deck distinguishes the world clock from learning encounters.
 
 Run `.venv/bin/python -m hearth.minecraft_review --resident-log runs/minecraft-world/residents-home.log` alongside the live processes. Its minute reviews show whether the clock, sensors, learner, and resident decisions are progressing. They also record speech that reached Ember, Mara’s object-showing turns and reassuring touches, and repeated navigation failures. The reports are observer-side records and are not available to the learner.

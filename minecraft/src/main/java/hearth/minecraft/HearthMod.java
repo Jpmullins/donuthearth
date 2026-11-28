@@ -8,6 +8,7 @@ import com.google.gson.JsonParser;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
@@ -27,6 +28,7 @@ import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.attribute.EntityAttributeModifier;
+import net.minecraft.entity.damage.DamageTypes;
 import net.minecraft.entity.decoration.DisplayEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.server.MinecraftServer;
@@ -142,6 +144,13 @@ public final class HearthMod implements ModInitializer {
         PayloadTypeRegistry.playC2S().register(VocalPulse.ID, VocalPulse.CODEC);
         PayloadTypeRegistry.playS2C().register(ComfortPulse.ID, ComfortPulse.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(VocalPulse.ID, (pulse, context) -> vocalize(context.player(), pulse));
+        ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) ->
+            !(hearthBody(entity) && entity.getVehicle() instanceof HearthResident && source.isOf(DamageTypes.IN_WALL)));
+        ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) -> {
+            if (!hearthBody(entity)) return true;
+            entity.setHealth(1);
+            return false;
+        });
         ServerTickEvents.END_SERVER_TICK.register(this::update);
         PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, data) -> {
             if (atlas == null || !world.getRegistryKey().equals(World.OVERWORLD)
@@ -205,6 +214,12 @@ public final class HearthMod implements ModInitializer {
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
                                 "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
                                 false, false, null, null, null)) ? 1 : 0))))));
+    }
+
+    private boolean hearthBody(LivingEntity entity) {
+        return atlas != null && entity.getWorld().getRegistryKey().equals(World.OVERWORLD)
+            && (entity instanceof HearthResident || entity instanceof ServerPlayerEntity player
+                && learner.equalsIgnoreCase(player.getName().getString()));
     }
 
     private void readAtlas() {

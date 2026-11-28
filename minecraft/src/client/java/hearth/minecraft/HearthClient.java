@@ -58,6 +58,7 @@ public final class HearthClient implements ClientModInitializer {
     private long latestSound = -1;
     private long newestVoice = -1;
     private int disconnectedTicks;
+    private int respawnWait;
     private int senseStride = 5;
     private int displayStride = 10;
     private boolean fasterClock;
@@ -104,6 +105,12 @@ public final class HearthClient implements ClientModInitializer {
             return;
         }
         disconnectedTicks = 0;
+        if (!client.player.isAlive()) {
+            release(client);
+            if (++respawnWait % 20 == 1) client.player.requestRespawn();
+            return;
+        }
+        respawnWait = 0;
         if (client.currentScreen instanceof AbstractSignEditScreen) client.setScreen(null);
         client.options.hudHidden = true;
         client.options.setPerspective(Perspective.FIRST_PERSON);
@@ -142,7 +149,7 @@ public final class HearthClient implements ClientModInitializer {
     }
 
     public static void rendered(MinecraftClient client, float fraction) {
-        if (enabled == null || client.player == null || client.world == null) return;
+        if (enabled == null || client.player == null || !client.player.isAlive() || client.world == null) return;
         enabled.observe(client,fraction);
     }
 

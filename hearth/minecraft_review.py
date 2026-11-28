@@ -88,6 +88,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     elif not world.get("paused", False):
         if not world.get("ember"):
             flags.append("Ember’s Minecraft body is disconnected.")
+        elif world.get("ember_resources", {}).get("health") == 0:
+            flags.append("Ember’s Minecraft body is waiting to recover.")
         if prior_tick == tick and previous["world"]:
             flags.append("The running clock did not advance in this review window.")
         if tick - prior_tick >= 350:
