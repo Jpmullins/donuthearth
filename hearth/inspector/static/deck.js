@@ -420,6 +420,9 @@ function showLearner(panel, learner) {
     if (learner.voice.perceived != null) {
       measure(panel,"Sound events detected in Ember’s hearing",learner.voice.perceived.toLocaleString());
     }
+    if (learner.voice.directional != null) {
+      measure(panel,"Sounds recovered during Ember’s vocal efforts",learner.voice.directional.toLocaleString());
+    }
     measure(panel,"Own sounds heard",learner.heard_self.toLocaleString());
     if (learner.voice.imitations != null) {
       measure(panel,"Imitation attempts",learner.voice.imitations.toLocaleString());

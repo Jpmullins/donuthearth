@@ -25,7 +25,7 @@ from .minecraft_grounding import VocalGrounding, scene_at
 from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
                              PRINT_BYTES, SUPPORTED, VISION_SIZE, AcousticOutcome, ActionConsequences, Ember, attention_heads,
                              native_resolution, policy_statistics)
-from .minecraft_voice import AudibleEvents, VocalPractice
+from .minecraft_voice import AudibleEvents, VocalPractice, side_pressure
 
 
 HISTORY = 8192
@@ -234,6 +234,7 @@ class Learner:
         self.replayed = 0
         voice_path = directory / "voice-mixed"
         self.audible = AudibleEvents(voice_path / "perceived")
+        self.side_hearing = AudibleEvents(voice_path / "directional", suffix="-side", pause=34, minimum_rms=0.0025)
         self.voice = VocalPractice(voice_path, device, self.mind.width)
         self.metrics = {}
         if saved:
@@ -567,6 +568,7 @@ class Learner:
                           "last_sequenced_effort": self.voice.last_sequenced_effort,
                           "ear_feedback": self.voice.ear_feedback,
                           "perceived": self.audible.mixed,
+                          "directional": self.side_hearing.mixed,
                           "grounding": {"pairs": self.grounding.count, "updates": self.grounding.steps,
                                         **self.grounding.metrics,
                                         "timed_views": self.grounding.timed_views,
@@ -605,6 +607,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
     previous_ink = b""
     last_advance = monotonic()
     vision = deque(maxlen=24)
+    heard_turn = None
     try:
         while limit is None or learner.frames - old_frames < limit:
             packet = json.loads(sense_path.read_text())
@@ -642,18 +645,25 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             publish(effort_path, effort(pending.drive, sequence))
             audible = learner.audible
             audible.hear(ears.span, tick, tick <= learner.voice.own_sound_until, ears.span_clock)
+            side = learner.side_hearing
+            side.hear(side_pressure(ears.span, audible.effort_blocks), tick, False, ears.span_clock)
             learner.voice.hear_attempt(audible.after_vocal_effort)
+            arrivals = audible.arrivals + side.arrivals
+            completed = audible.completed + side.completed
+            new_turns = [ear.other for ear in (audible, side) if ear.other is not None and ear.other in ear.completed]
+            if new_turns:
+                heard_turn = max(new_turns, key=lambda clip: clip.name)
             recall = None
             can_recall = tick - learner.voice.last_heard > 100 and learner.grounding.speech_available(tick)
-            if audible.arrivals or audible.completed or can_recall:
+            if arrivals or completed or can_recall:
                 _, view = scene_at(vision, tick)
-                learner.grounding.observe(tick, view, audible.arrivals, audible.completed,
-                                           clocks=audible.arrival_ticks, vision=vision)
-                if can_recall and not audible.completed:
+                learner.grounding.observe(tick, view, arrivals, completed,
+                                           clocks=audible.arrival_ticks | side.arrival_ticks, vision=vision)
+                if can_recall and not completed:
                     recall = lambda: learner.grounding.speak(view, tick)
-            utterance = learner.voice.decide(tick, context, audible.other, float(sense["body"][HUNGER]),
+            utterance = learner.voice.decide(tick, context, heard_turn, float(sense["body"][HUNGER]),
                                              float(sense["body"][COMFORT]), recall,
-                                             listening=audible.path is not None and not audible.after_effort,
+                                             listening=side.path is not None or (audible.path is not None and not audible.after_effort),
                                              explore=learner.grounding.phrasing.explore)
             if utterance is not None:
                 publish(client / "voice.json", utterance)

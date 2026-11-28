@@ -20,7 +20,7 @@ from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequ
 from hearth.minecraft_residents import decision, last_meal, local_hearing, shared_activity, spatial_audio
 from hearth.minecraft_review import review
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
-                                    save, voice_effort)
+                                    save, side_pressure, voice_effort)
 from hearth.town_people import PEOPLE
 
 
@@ -282,6 +282,31 @@ class MinecraftSensesTest(TestCase):
             self.assertFalse(heard.completed)
             self.assertIsNone(heard.other)
             self.assertEqual(len(heard.after_vocal_effort), 1)
+
+    def test_stereo_pressure_can_keep_a_reply_that_overlaps_embers_own_vocal_effort(self):
+        with TemporaryDirectory() as folder:
+            raw = AudibleEvents(Path(folder) / "raw")
+            directional = AudibleEvents(Path(folder) / "directional", suffix="-side")
+            own = np.full((3200, 2), 0.18, dtype=np.float32)
+            raw.hear(own, 1, True)
+            directional.hear(side_pressure(own, raw.effort_blocks), 1, False)
+            self.assertFalse(directional.arrivals)
+            outside = (np.sin(np.arange(3200) / 10) * 0.12).astype(np.float32)
+            mixed = own + np.stack([outside, np.zeros_like(outside)], axis=1)
+            raw.hear(mixed, 5, False)
+            directional.hear(side_pressure(mixed, raw.effort_blocks), 5, False)
+            scene, = directional.arrivals
+            quiet = np.zeros_like(own)
+            raw.hear(quiet, 10, False)
+            directional.hear(side_pressure(quiet, raw.effort_blocks), 10, False)
+            self.assertIsNone(raw.other)
+            self.assertEqual(len(raw.after_vocal_effort), 1)
+            self.assertEqual(directional.other, scene)
+            self.assertEqual(directional.completed, [scene])
+            with wave.open(str(scene), "rb") as audio:
+                heard = np.frombuffer(audio.readframes(3200), dtype="<i2").reshape(-1, 2) / 32768
+            np.testing.assert_allclose(heard[:, 0], outside * 0.5, atol=1 / 32768)
+            np.testing.assert_array_equal(heard[:, 0], heard[:, 1])
 
     def test_vocal_feedback_checks_an_audible_return_against_the_heard_example(self):
         with TemporaryDirectory() as folder:

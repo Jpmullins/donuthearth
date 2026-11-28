@@ -30,11 +30,21 @@ EAR_PAUSE = 16
 EAR_LIMIT = 400
 
 
+def side_pressure(span: np.ndarray, effort_blocks: np.ndarray) -> np.ndarray:
+    """Reduce pressure shared by both ears during a vocal effort."""
+    difference = (span[:, 0] - span[:, 1]) * 0.5
+    difference.reshape(-1, EAR_BLOCK)[~effort_blocks] = 0
+    return np.repeat(difference[:, None], 2, axis=1)
+
+
 class AudibleEvents:
     """Retain stretches of the actual stereo input using only its energy and Ember's own effort."""
 
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, suffix: str = "", pause: int = EAR_PAUSE, minimum_rms: float = 0.004):
         self.directory = directory
+        self.suffix = suffix
+        self.pause = pause
+        self.minimum_power = minimum_rms ** 2
         directory.mkdir(parents=True, exist_ok=True)
         self.blocks: list[np.ndarray] = []
         self.path: Path | None = None
@@ -44,6 +54,7 @@ class AudibleEvents:
         self.arrival_ticks: dict[Path, int] = {}
         self.completed: list[Path] = []
         self.after_vocal_effort: list[Path] = []
+        self.effort_blocks = np.empty(0, dtype=np.bool_)
         self.other: Path | None = None
         self.mixed = len(list(directory.glob("*.wav")))
 
@@ -52,13 +63,17 @@ class AudibleEvents:
         self.arrival_ticks.clear()
         self.completed.clear()
         self.after_vocal_effort.clear()
-        for index, block in enumerate(span.reshape(-1, EAR_BLOCK, 2)):
-            active = np.square(block).mean() >= 0.004 ** 2
+        blocks = span.reshape(-1, EAR_BLOCK, 2)
+        self.effort_blocks = np.zeros(len(blocks), dtype=np.bool_)
+        if self.path is None and not span.any():
+            return
+        for index, block in enumerate(blocks):
+            active = np.square(block).mean() >= self.minimum_power
             if not self.blocks:
                 if not active:
                     continue
                 self.serial += 1
-                self.path = self.directory / f"{tick:012d}-{self.serial:06d}.wav"
+                self.path = self.directory / f"{tick:012d}-{self.serial:06d}{self.suffix}.wav"
                 self.after_effort = recent_effort
                 if not recent_effort:
                     self.arrivals.append(self.path)
@@ -66,10 +81,11 @@ class AudibleEvents:
                         block_clock = clock[index * EAR_BLOCK:(index + 1) * EAR_BLOCK]
                         if block_clock[0] >= 0 and np.all(np.diff(block_clock) == 1):
                             self.arrival_ticks[self.path] = int(block_clock[0]) // (RATE // 20)
+            self.effort_blocks[index] = self.after_effort
             self.blocks.append(block)
             self.quiet = 0 if active else self.quiet + 1
             self.active += int(active)
-            if self.quiet >= EAR_PAUSE or len(self.blocks) >= EAR_LIMIT:
+            if self.quiet >= self.pause or len(self.blocks) >= EAR_LIMIT:
                 self._finish()
 
     def _finish(self) -> None:
