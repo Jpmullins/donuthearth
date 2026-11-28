@@ -5,6 +5,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -70,6 +71,7 @@ public final class HearthMod implements ModInitializer {
     private static final String[] PHASES = {"Morning", "Midday", "Afternoon", "Evening"};
     private static final String[] SEASONS = {"Spring", "Summer", "Autumn", "Winter"};
     private static final Identifier EMPTY_RESERVE = Identifier.of("hearth", "empty_reserve");
+    private static final String FIXED_DISPLAY = "hearth_comparison";
 
     private final Map<String, Place> places = new LinkedHashMap<>();
     private final Map<String, Goal> goals = new HashMap<>();
@@ -119,7 +121,23 @@ public final class HearthMod implements ModInitializer {
             return first.getItemStack().getName().getString() + " and " + second.getItemStack().getName().getString();
         }
     }
-    record ComparisonChoice(HearthResident speaker, DisplayPair displays, long ready, long until) {}
+    static final class ComparisonChoice {
+        final HearthResident speaker;
+        final DisplayPair displays;
+        final long ready;
+        final long until;
+        DisplayEntity.ItemDisplayEntity baseline;
+        DisplayEntity.ItemDisplayEntity watched;
+        long watchingSince;
+        boolean gazeReported;
+
+        ComparisonChoice(HearthResident speaker, DisplayPair displays, long ready) {
+            this.speaker = speaker;
+            this.displays = displays;
+            this.ready = ready;
+            until = ready + 160;
+        }
+    }
     record Clock(String operation, float rate) {}
     record Pantry(String place, BlockPos cupboard) {}
     static final class VocalAssembly {
@@ -184,7 +202,8 @@ public final class HearthMod implements ModInitializer {
             int verge = atlas.has("verge") ? atlas.get("verge").getAsInt() : 16;
             boolean foundation = pos.getY() <= atlas.get("level").getAsInt() && pos.getX() >= -verge && pos.getZ() >= -verge
                 && pos.getX() < atlas.get("width").getAsInt() + verge && pos.getZ() < atlas.get("depth").getAsInt() + verge;
-            return !foundation;
+            return !foundation && world.getEntitiesByClass(DisplayEntity.ItemDisplayEntity.class, new Box(pos),
+                item -> item.getCommandTags().contains(FIXED_DISPLAY) && item.getBlockPos().equals(pos)).isEmpty();
         });
         UseEntityCallback.EVENT.register((player, world, hand, target, hit) -> {
             if (atlas == null || !(world instanceof ServerWorld) || !learner.equalsIgnoreCase(player.getName().getString())
@@ -328,6 +347,7 @@ public final class HearthMod implements ModInitializer {
                     }
                 }
                 continueDialogues(world, ember);
+                observeComparisonGaze(world, ember);
                 continueJourneys(world);
                 observeSharedAttention(world, ember);
             }
@@ -515,7 +535,7 @@ public final class HearthMod implements ModInitializer {
                     event(world, speaker, "hand reference", turn.handReference());
                 } else if (pair != null) {
                     long ready = now + Math.max(20, turn.speechTicks() + 12);
-                    comparisonChoice = new ComparisonChoice(speaker, pair, ready, ready + 160);
+                    comparisonChoice = new ComparisonChoice(speaker, pair, ready);
                     event(world, speaker, "compared", pair.names());
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 event(world, speaker, "speech", turn.line(), turn.audio());
@@ -536,7 +556,7 @@ public final class HearthMod implements ModInitializer {
         for (var left : items) {
             if (!left.getItemStack().getName().getString().equals(first)) continue;
             for (var right : items) {
-                if (left.getBlockPos().equals(right.getBlockPos()) || !right.getItemStack().getName().getString().equals(second)) continue;
+                if (!canCompare(left, right) || !right.getItemStack().getName().getString().equals(second)) continue;
                 double distance = resident.squaredDistanceTo(left) + resident.squaredDistanceTo(right);
                 if (distance < best) {
                     best = distance;
@@ -547,31 +567,70 @@ public final class HearthMod implements ModInitializer {
         return nearest;
     }
 
+    private static boolean canCompare(DisplayEntity.ItemDisplayEntity first, DisplayEntity.ItemDisplayEntity second) {
+        return !first.getBlockPos().equals(second.getBlockPos()) && first.squaredDistanceTo(second) <= 9;
+    }
+
     private void observeComparisonReach(ServerPlayerEntity ember, BlockPos support) {
         ComparisonChoice choice = comparisonChoice;
         if (choice == null || ember.getVehicle() != null) return;
         ServerWorld world = ember.getServerWorld();
         long now = world.getTime();
-        DisplayPair pair = choice.displays();
-        if (now >= choice.until() || !pair.intact() || !choice.speaker().isAlive()) {
-            comparisonChoice = null;
-            return;
-        }
-        if (now < choice.ready() || choice.speaker().getWorld() != world || !canHear(choice.speaker(), ember)) return;
+        DisplayPair pair = choice.displays;
+        if (now < choice.ready || now >= choice.until || !pair.intact() || !choice.speaker.isAlive()
+                || choice.speaker.getWorld() != world || !canHear(choice.speaker, ember)) return;
         for (var item : java.util.List.of(pair.first(), pair.second())) {
             if (!support.equals(item.getBlockPos()) || ember.squaredDistanceTo(item) > 20.25
-                    || !inView(world, ember, item.getPos()) || !choice.speaker().canSee(item)) continue;
-            String who = choice.speaker().getName().getString();
-            keep(new Event(now, "Ember", "comparison reach", "Reached toward the " + item.getItemStack().getName().getString()
-                + " while comparing " + pair.names() + ".", position(ember.getEyePos()), new String[]{who}, null, null));
+                    || !inView(world, ember, item.getPos()) || !choice.speaker.canSee(item)) continue;
+            comparisonResponse(world, ember, choice, item, "comparison reach", "Reached");
             comparisonChoice = null;
             return;
         }
     }
 
+    private void observeComparisonGaze(ServerWorld world, ServerPlayerEntity ember) {
+        ComparisonChoice choice = comparisonChoice;
+        if (choice == null) return;
+        long now = world.getTime();
+        if (ember == null || !ember.isAlive() || now >= choice.until || !choice.displays.intact() || !choice.speaker.isAlive()) {
+            comparisonChoice = null;
+            return;
+        }
+        if (choice.gazeReported || !canHear(choice.speaker, ember)) return;
+        Vec3d eye = ember.getEyePos();
+        Vec3d facing = ember.getRotationVec(1);
+        var left = choice.displays.first();
+        var right = choice.displays.second();
+        double first = facing.dotProduct(left.getPos().subtract(eye).normalize());
+        double second = facing.dotProduct(right.getPos().subtract(eye).normalize());
+        DisplayEntity.ItemDisplayEntity aimed = null;
+        if (Math.max(first, second) >= 0.97 && Math.abs(first - second) >= 0.012) {
+            var candidate = first > second ? left : right;
+            if (inView(world, ember, candidate.getPos()) && choice.speaker.canSee(candidate)) aimed = candidate;
+        }
+        if (now < choice.ready) {
+            choice.baseline = aimed;
+        } else if (choice.watched != aimed) {
+            choice.watched = aimed;
+            choice.watchingSince = now;
+        } else if (aimed != null && aimed != choice.baseline && now - choice.watchingSince >= 8) {
+            comparisonResponse(world, ember, choice, aimed, "comparison gaze", "Looked");
+            choice.gazeReported = true;
+        }
+    }
+
+    private void comparisonResponse(ServerWorld world, ServerPlayerEntity ember, ComparisonChoice choice,
+                                    DisplayEntity.ItemDisplayEntity target, String kind, String action) {
+        keep(new Event(world.getTime(), "Ember", kind, action + " toward the " + target.getItemStack().getName().getString()
+            + " while comparing " + choice.displays.names() + ".", position(ember.getEyePos()),
+            new String[]{choice.speaker.getName().getString()}, null, null));
+        if (world.getTime() <= maraWelcomesUntil) encourage(world, choice.speaker, ember);
+    }
+
     private void approachProp(ServerWorld world, HearthResident actor, String name) {
         if (holdProp(world, actor, name) || !actor.getNavigation().isIdle()) return;
         for (var display : exhibits(world, actor)) {
+            if (display.getCommandTags().contains(FIXED_DISPLAY)) continue;
             if (!name.equals(display.getItemStack().getName().getString())) continue;
             var route = actor.getNavigation();
             BlockPos stand = BlockPos.ofFloored(display.getPos());
@@ -632,7 +691,7 @@ public final class HearthMod implements ModInitializer {
             Event response = recent.next();
             if (response.tick() <= lastEncouragedResponse || world.getTime() - response.tick() > 120) break;
             if (response.who().equals("Ember")
-                    && java.util.List.of("attention", "gesture", "vocal", "comparison reach").contains(response.kind())
+                    && java.util.List.of("attention", "gesture", "vocal", "comparison reach", "comparison gaze").contains(response.kind())
                     && java.util.Arrays.asList(response.audience()).contains("Mara")) {
                 lastEncouragedResponse = response.tick();
                 speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
@@ -1024,7 +1083,8 @@ public final class HearthMod implements ModInitializer {
         }
         for (var display : exhibits(world, resident)) {
             ItemStack stack = display.getItemStack();
-            if (resident.squaredDistanceTo(display) > 10.24 || !stack.getName().getString().equals(name)) continue;
+            if (display.getCommandTags().contains(FIXED_DISPLAY)
+                    || resident.squaredDistanceTo(display) > 10.24 || !stack.getName().getString().equals(name)) continue;
             if (!clearHand(resident)) return false;
             display.setItemStack(ItemStack.EMPTY);
             resident.equipStack(EquipmentSlot.MAINHAND, stack);
@@ -1389,9 +1449,26 @@ public final class HearthMod implements ModInitializer {
             }
             person.add("nearby_objects", JSON.toJsonTree(visibleCounts.keySet()));
             person.add("visible_object_counts", JSON.toJsonTree(visibleCounts));
-            var reachableDisplays = visibleObjects.stream()
+            var carryableDisplays = visibleObjects.stream().filter(display -> !display.getCommandTags().contains(FIXED_DISPLAY))
+                .toList();
+            person.add("carryable_displays", JSON.toJsonTree(carryableDisplays.stream()
+                .map(display -> display.getItemStack().getName().getString()).distinct().sorted().toList()));
+            var reachableDisplays = carryableDisplays.stream()
                 .filter(display -> actor.squaredDistanceTo(display) <= 10.24)
                 .map(display -> display.getItemStack().getName().getString());
+            if (company.contains(new JsonPrimitive("Ember"))) {
+                var options = new java.util.LinkedHashSet<java.util.List<String>>();
+                for (int i = 0; i < visibleObjects.size(); i++) {
+                    var first = visibleObjects.get(i);
+                    for (var second : visibleObjects.subList(i + 1, visibleObjects.size())) {
+                        if (canCompare(first, second)) {
+                            options.add(java.util.List.of(first.getItemStack().getName().getString(),
+                                second.getItemStack().getName().getString()));
+                        }
+                    }
+                }
+                person.add("comparison_pairs", JSON.toJsonTree(options.stream().limit(12).toList()));
+            }
             var reachableFloor = floorProps(world, actor).stream().map(item -> item.getStack().getName().getString());
             person.add("reachable_objects", JSON.toJsonTree(java.util.stream.Stream.concat(reachableDisplays, reachableFloor)
                 .distinct().sorted().toList()));
@@ -1409,6 +1486,9 @@ public final class HearthMod implements ModInitializer {
             if (ongoing != null && ongoing.comparison() != null) {
                 person.addProperty("presenting_comparison", ongoing.comparison().names());
             }
+            if (comparisonChoice != null && comparisonChoice.speaker == actor && tick < comparisonChoice.until) {
+                person.addProperty("waiting_for_comparison_response", true);
+            }
             var recentEvents = events.descendingIterator();
             while (recentEvents.hasNext()) {
                 Event occurrence = recentEvents.next();
@@ -1422,6 +1502,9 @@ public final class HearthMod implements ModInitializer {
                 if (age <= 400 && occurrence.kind().equals("care")
                         && occurrence.content().equals("Could not find food in the reachable pantries.")) {
                     person.addProperty("recent_meal_failure", true);
+                }
+                if (age <= 400 && occurrence.kind().equals("compared") && !person.has("recent_comparison")) {
+                    person.addProperty("recent_comparison", occurrence.content());
                 }
                 if (age <= 450 && !person.has("recent_presentation") && (occurrence.kind().equals("showed")
                         || occurrence.kind().equals("show missed"))) {

@@ -77,11 +77,17 @@ def asset(kind):
     return "minecraft:" + VANILLA.get(kind.name, VANILLA[kind.family])
 
 
-def exhibit(kind, x, z, style, site):
+def display_stack(kind):
+    return f'{{id:"{asset(kind)}",count:1,components:{{"minecraft:custom_name":{snbt_text(kind.name)}}}}}'
+
+
+def exhibit(kind, x, z, style, site, *, fixed=False):
+    tags = ["hearth_display", f"hearth_at_{key(site)}"]
+    if fixed:
+        tags.append("hearth_comparison")
     return [setblock(x, FLOOR + 1, z, f"minecraft:{style}_slab"),
             f'summon minecraft:item_display {x+.5} {FLOOR+1.75} {z+.5} '
-            f'{{Tags:["hearth_display","hearth_at_{key(site)}"],'
-            f'item:{{id:"{asset(kind)}",count:1,components:{{"minecraft:custom_name":{snbt_text(kind.name)}}}}}}}']
+            f'{{Tags:{json.dumps(tags, separators=(",", ":"))},item:{display_stack(kind)}}}']
 
 
 def stock(families, amount, phase):
@@ -190,16 +196,24 @@ def orchard_and_water():
 
 
 def comparison_displays():
-    """Set out visibly different goods beside two well-used paths."""
+    """Maintain stable displays beside the places where Ember spends time."""
     stands = (("Orchard", 80, 22, ("red apple", "golden apple", "rye loaf")),
-              ("Market", 37, 12, ("carrot", "rye loaf", "red apple")))
-    for site, start, z, kinds in stands:
-        for x, kind in enumerate(kinds, start):
+              ("Market", 37, 12, ("carrot", "rye loaf", "red apple")),
+              (HOME, 33, 9, ("red apple", "rye loaf", "toy boat")))
+    for site, start, z, names in stands:
+        for x, name in enumerate(names, start):
+            kind = KINDS[name]
             y = FLOOR + 1
-            support, display = exhibit(KINDS[kind], x, z, "oak", site)
-            yield f"execute if block {x} {y} {z} minecraft:air run {support}"
-            yield (f"execute if block {x} {y} {z} minecraft:oak_slab positioned {x+.5} {y+.75} {z+.5} "
-                   f"unless entity @e[type=minecraft:item_display,tag=hearth_display,distance=..0.35] run {display}")
+            support, display = exhibit(kind, x, z, "oak", site, fixed=True)
+            yield (f"execute positioned {x+.5} {y} {z+.5} if block {x} {y} {z} minecraft:air "
+                   f"unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] run {support}")
+            attached = f"execute if block {x} {y} {z} minecraft:oak_slab positioned {x+.5} {y+.75} {z+.5}"
+            item = "@e[type=minecraft:item_display,tag=hearth_display,distance=..0.35,limit=1,sort=nearest]"
+            yield f"{attached} unless entity {item} run {display}"
+            yield f"{attached} run tag {item} add hearth_comparison"
+            yield f"{attached} as {item} unless data entity @s item.id run data merge entity @s {{item:{display_stack(kind)}}}"
+            yield (f'{attached} as {item} if data entity @s {{item:{{id:"minecraft:air"}}}} '
+                   f"run data merge entity @s {{item:{display_stack(kind)}}}")
 
 
 def community_pantries():

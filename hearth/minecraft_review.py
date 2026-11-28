@@ -135,8 +135,10 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "referred_to_ember_hand": len(referred_to_hand & audible),
                      "missed_hand_references": kinds["Mara", "hand reference missed"],
                      "reassurance": warmth, "exchanges": exchanges[-4:]},
-            "comparisons": {"heard": len(heard_comparisons), "reaches": kinds["Ember", "comparison reach"]},
-            "ember_attempts": {kind: kinds["Ember", kind] for kind in ("attention", "gesture", "vocal", "comparison reach")}}
+            "comparisons": {"heard": len(heard_comparisons), "looks": kinds["Ember", "comparison gaze"],
+                            "reaches": kinds["Ember", "comparison reach"]},
+            "ember_attempts": {kind: kinds["Ember", kind] for kind in
+                               ("attention", "gesture", "vocal", "comparison reach", "comparison gaze")}}
 
 
 def main() -> None:

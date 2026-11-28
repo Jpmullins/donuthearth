@@ -30,7 +30,7 @@ New lives begin beside Mara inside their home, just north of the Square. Their h
 
 Mara can take a reachable object off its display or from the floor, carry it in her hand, and set it down where Ember can reach. A spoken presentation waits until the object in her hand is in front of Ember with a clear line of sight. The observer counts these presentations separately from pointing. Residents can also count the visible exhibits near them, including several items with the same name. Ember gets the ensuing first-person scene and localized speech through her senses.
 
-Residents can compare two objects on nearby stands. The spoken turn waits for both objects to come into view. After the utterance, a reach toward either stand is visible to the resident and appears in the Run review. The objects stay in place, so a resident can ask about a different one in the same arrangement. The Market and Orchard have roadside displays for these exchanges.
+Residents can compare two objects on nearby stands. The spoken turn waits for both objects to come into view. After the utterance, the Run review records a new sustained look toward either object and any reach toward its stand. A resident can respond to what Ember tried. The fixed samples stay in place, so a resident can ask about a different one in the same arrangement. There are stands by Mara’s home, the Market, and the Orchard.
 
 ## Observe and connect a learner
 

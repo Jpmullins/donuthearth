@@ -33,7 +33,7 @@ class MinecraftSensesTest(TestCase):
             {"tick": 80, "who": "Mara", "kind": "speech", "content": "I am here.", "ear": [0, 0, 0, 0]},
         ]
         result = review(previous, current, events, [], recent=events)
-        self.assertEqual(result["comparisons"], {"heard": 1, "reaches": 0})
+        self.assertEqual(result["comparisons"], {"heard": 1, "looks": 0, "reaches": 0})
         self.assertEqual(result["mara"]["exchanges"], [{"tick": 80, "speaker": "Iona", "cue": "compared",
                                                          "object": "carrot and rye loaf", "said": "Which is the carrot?"}])
 

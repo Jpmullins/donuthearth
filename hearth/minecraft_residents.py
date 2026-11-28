@@ -215,7 +215,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     meal = current.get("meal_errand")
-    comparison_names = objects.copy() if "Ember" in nearby and not meal and len(objects) >= 2 else []
+    pairs = current.get("comparison_pairs", [])
+    waiting_for_choice = current.get("presenting_comparison") or current.get("waiting_for_comparison_response")
+    comparison_names = sorted({name for pair in pairs for name in pair}) if not meal and not waiting_for_choice else []
     failed_meal = current.get("recent_meal_failure", False)
     held = current.get("carrying_food")
     prop_in_hand = current.get("object_in_hand", "")
@@ -226,7 +228,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     pocketed = set(current.get("pocketed_objects", []))
     if prop_in_hand:
         reachable_props.update((prop_in_hand, "put down"))
-    props = reachable_props | pocketed | (set(objects) if actor.caregiver and ember_visible else set())
+    carryable = set(current.get("carryable_displays", objects))
+    props = reachable_props | pocketed | (carryable if actor.caregiver and ember_visible else set())
     if held and held not in objects:
         objects.append(held)
     food = [""] if failed_meal else ["", "get a meal"]
@@ -282,12 +285,15 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if comparison_names:
         instruction += (
             " There are several real objects on nearby stands. Help Ember notice what's different when "
-            "two things are in front of her. You can ask her to touch one of the stands, then give her time. "
-            "To compare, name the two display objects in lookAt and compare_with, address Ember, and leave "
-            "prop, reference_hand, and visit empty. Either object can be mentioned first. Your words will wait "
-            "for both things to be visible to Ember. Treat a reach as what she tried, and help her look again "
-            "if it went somewhere else. You can count the objects together. A comparison already in progress can finish."
+            "two things are in front of her. Ask her to look at one stand or to touch it, then wait for a response. "
+            "Choose a pair from comparison_pairs. Set lookAt and compare_with to the two items, address Ember, "
+            "and leave prop, reference_hand, and visit empty. Either object can be mentioned first. "
+            "The question waits for both to come into view. Notice which object she looked at or reached toward, "
+            "and help her look again if she chose another. If no comparison has happened recently, try a short one "
+            "while you are together. You can also count items on the stands together."
         )
+    if waiting_for_choice:
+        instruction += " You have offered a comparison. Give Ember time to look and reach before another question."
     if actor.caregiver:
         instruction += (
             " You and Ember live together at Mara's Home. She can make only very short efforts and needs you nearby. "
@@ -339,6 +345,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     "At your destination, put her down near something safe she can try. "
                     "Keep speaking in response to what happens along the way."
                 )
+            elif waiting_for_choice:
+                instruction += " Stay close and let Ember finish looking or reaching. A short pause is an action you can take."
+            elif comparison_names and not current.get("recent_comparison"):
+                instruction += (
+                    " You are with Ember beside an available pair of displays. If you both have time, invite her "
+                    "to look at one of the objects now. Use lookAt and compare_with so she can see what you mean."
+                )
             elif "Ember" in nearby and (ember_hand or props):
                 instruction += (
                     " Ember is close enough to hear you now and you have something real to share. "
@@ -346,6 +359,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     "or put down what you already showed so she can try it. Give a pending presentation time to finish. "
                     "Treat little sounds during the activity as participation. Respond naturally to an actual request."
                 )
+            elif comparison_names:
+                instruction += " Stay beside the displays for a moment and respond to what Ember actually tries."
             elif "Ember" in nearby:
                 instruction += (
                     " Ember is close enough to hear you, and there is nothing on hand to show here. "
@@ -377,6 +392,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
                 "presenting_object": current.get("presenting_object"),
                 "presenting_comparison": current.get("presenting_comparison"),
+                "waiting_for_comparison_response": current.get("waiting_for_comparison_response", False),
+                "comparison_pairs": pairs, "recent_comparison": current.get("recent_comparison"),
                 "recent_presentation": current.get("recent_presentation"),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
                 "food_you_are_carrying": held, "meal_errand":meal,
@@ -443,7 +460,7 @@ def main():
             if listener in roles:
                 heard[listener].append((event["who"], content))
                 urgent.add(listener)
-                if event["who"] == "Ember" and event["kind"] in ("vocal", "gesture", "attention", "comparison reach"):
+                if event["who"] == "Ember" and event["kind"] in ("vocal", "gesture", "attention", "comparison reach", "comparison gaze"):
                     responses[listener] = max(responses.get(listener, -1), event["tick"])
 
     with (ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-resident") as pool,
@@ -461,7 +478,8 @@ def main():
                 if diagnostics and not outside_diagnostics(event, diagnostics):
                     continue
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
-                if identity in visited_events or event["kind"] not in ("speech", "vocal", "gesture", "attention", "comparison reach"):
+                if identity in visited_events or event["kind"] not in (
+                        "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze"):
                     continue
                 if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):
                     try:
