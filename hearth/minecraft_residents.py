@@ -360,6 +360,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     meal = current.get("meal_errand")
+    labels = current.get("nearby_labels", {}) if "Ember" in nearby and not meal else {}
     shared_outing = current.get("shared_outing")
     outings = [""]
     if actor.caregiver and not meal:
@@ -433,7 +434,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "address": {"type": "string", "enum": ["", *sorted(audience)]},
         "seek": {"type": "boolean", "enum": [False, True] if can_seek and not ember_reachable
                  and not current.get("approaching_ember") else [False]},
-        "lookAt": {"type": "string", "enum": ["", *dict.fromkeys([*objects, *books, *table_targets])]},
+        "lookAt": {"type": "string", "enum": ["", *dict.fromkeys([*objects, *books, *table_targets, *labels])]},
         "note": {"type": "string", "maxLength": 57},
         "carry": {"type": "string", "enum": ["", "pick up", "set down"] if actor.caregiver and ember_reachable else [""]},
         "food": {"type": "string", "enum": food},
@@ -450,7 +451,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "ask_for": {"type": "string", "enum": ["", *sorted({name for pair in familiar_pairs for name in pair})]},
         "guide_comparison": {"type": "boolean", "enum": [False, True] if actor.caregiver and can_share_view else [False]},
         "comparison_invitation": ({"type": "string", "maxLength": 45} if (
-            can_share_view or (actor.caregiver and "Ember" in nearby and not meal
+            can_share_view or labels or (actor.caregiver and "Ember" in nearby and not meal
                                and (named_displays or props - {"put down", "put on market counter"})))
                                   else {"type": "string", "enum": [""]}),
     }
@@ -556,6 +557,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " You can see the current pages of the books in nearby_print. To read together, point with lookAt "
             "set to the book's title. Use say to read a short line you see, invite someone to open the book, "
             "or talk about something you can check nearby. Mention when you are reading a story or a made-up example."
+        )
+    if labels:
+        instruction += (
+            " You can read from a real label beside a tray. Choose its entry in lookAt, address Ember, and say "
+            "only the words on that label. Leave the competing presentation and travel actions empty. "
+            "Wait for her to look at the writing. Talk about the object in a separate turn."
         )
     if counter is not None or tally_in_reach:
         instruction += (
@@ -809,7 +816,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "destination_on_foot": current.get("destination_on_foot"),
                 "recent_route_failure": recent_route_failure,
                 "recent_meal_search_came_back_empty": failed_meal,
-                "nearby_people": nearby, "nearby_objects": objects, "nearby_print": books, "heard_here": list(heard),
+                "nearby_people": nearby, "nearby_objects": objects, "nearby_print": books, "nearby_labels": labels,
+                "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand, "cupboard_objects": sorted(cupboard_objects),
                 "last_shared_activity": activity, "holding_out_to_ember": offering,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
@@ -876,6 +884,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 if can_offer:
                     choices[f"offer {prop} for Ember to take"] = {"prop": prop, "offer_prop": True}
             if not offering:
+                for key, label in labels.items():
+                    choices[f"read the {label} tray label aloud"] = {"lookAt": key}
                 for display in named_displays:
                     if blocked and blocked.startswith("The display"):
                         continue
@@ -910,18 +920,25 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     " If she is still playing with you, you can ask her to touch one of two things you have "
                     "already named together. Say 'Could you touch the apple?' with the actual name. Let her choose."
                 )
+            if labels:
+                prompt += (
+                    " You can read a tray label aloud with Ember. Point to the actual writing and give her "
+                    "time to look. Say just what it says, then give her a turn."
+                )
             step = {"type": "object", "additionalProperties": False, "required": ["action", "say", "invite"],
                     "properties": {"action": {"type": "string", "enum": list(choices)},
                                    "say": {"type": "string", "minLength": 1, "maxLength": 45},
                                    "invite": {"type": "string", "maxLength": 28}}}
             turn = giver.respond(prompt, json.dumps(evidence, ensure_ascii=False), step)
             actions = choices[turn["action"]]
-            target = next(actions[key] for key in ("ask_for", "reference_hand", "prop", "show_display") if key in actions)
+            target = next(actions[key] for key in ("ask_for", "reference_hand", "prop", "show_display", "lookAt") if key in actions)
             line = turn["say"]
             if "ask_for" in actions:
                 noun = re.escape(target.casefold())
                 if not re.fullmatch(rf"(?:can|could|would) you touch the {noun}[?.]?", line.strip().casefold()):
                     line = f"Could you touch the {target.casefold()}?"
+            elif target in labels:
+                line = f"{labels[target]}."
             elif not words_in(target, line):
                 line = f"{target[0].upper()}{target[1:]}."
             return {
@@ -935,6 +952,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 **actions,
             }
     reply = giver.respond(instruction, json.dumps(evidence, ensure_ascii=False), schema)
+    if reply.get("lookAt") in labels and reply.get("address") == "Ember":
+        reply["say"] = f"{labels[reply['lookAt']]}."
     if reply.get("ask_for"):
         pair = (reply.get("lookAt"), reply.get("compare_with"))
         if reply["ask_for"] not in pair or (pair not in familiar_pairs and pair[::-1] not in familiar_pairs):
@@ -1156,7 +1175,7 @@ def main():
                 together = "Ember" in resident.get("nearby_people", [])
                 caregiver = roles[name].caregiver
                 if any(resident.get(stage) for stage in ("presenting_counter", "speaking", "eating", "presenting_object",
-                                                          "presenting_display", "presenting_comparison",
+                                                          "presenting_display", "presenting_comparison", "reading_label",
                                                           "waiting_for_comparison_response")):
                     continue
                 if caregiver and resident.get("offering_object") and name not in urgent:

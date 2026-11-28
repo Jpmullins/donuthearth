@@ -66,6 +66,8 @@ An Ember client uses the mod with `-Dhearth.agent=true`. The optional Gradle lau
 
 The learner reads `config/hearth-agent/sense.json` for first-person pixels, sensed movement, contact, support, discomfort, and speech. Speech arrives as two-channel audio with direction and distance expressed in the signal. Recent clips are available by sequence in `hearth-agent/hearing`. The text sense contains UTF-8 bytes from the side of a sign within reach of the camera’s ray. Relative efforts go to `config/hearth-agent/effort.json` with a monotonically increasing `sequence`. The map, stock, and resident plans are in the server’s separate observer directory.
 
+The public trays have printed labels. A resident can point to one and read it aloud after Ember looks at it. The learner archives print alongside a heard recording when its own camera sampled the same visible text throughout the sound. The Deck counts these recordings separately from the resident’s reading turns, so a lesson can be checked against what reached Ember’s senses.
+
 Learning uses the camera's full 160 × 90 RGB frame. Older 80 × 45 recordings remain readable by repeating their existing pixels, so only new observations have the added detail.
 
 The body can cycle to the previous or next quick slot and put down one copy from its current grip. The camera shows its own hand and any held object without the inventory HUD. The learned scores for selecting a slot, releasing, and starting or stopping sustained use compete in one hand choice. During active use, the body can continue or make a stop effort. Older trajectories with simultaneous hand efforts still teach sensory prediction, and their hand choices are excluded from the policy update.

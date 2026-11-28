@@ -16,7 +16,7 @@ from hearth.minecraft_ember import (HEARING_DELAY, Ears, Moment, action_examples
                                    expand_action_tensor, experiences)
 from hearth.minecraft_grounding import (
     Encounter, SceneSound, VocalGrounding, alignment_loss, ambiguous_pairs, match_scores,
-    rehearsal_excerpts, scene_while_listening,
+    print_while_listening, rehearsal_excerpts, scene_while_listening,
 )
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
 from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SIDE_CONTACT, SUPPORTED, AcousticOutcome,
@@ -125,6 +125,14 @@ class MinecraftSensesTest(TestCase):
         ticks, _ = scene_while_listening(vision, 12, 18)
         np.testing.assert_array_equal(ticks, [15])
         self.assertIsNone(scene_while_listening(vision, 11, 14))
+
+    def test_listening_print_requires_the_same_visible_bytes_through_the_sound(self):
+        lettering = "Pêche".encode()
+        ink = [(10, lettering), (15, lettering), (20, lettering), (25, b"")]
+        self.assertEqual(print_while_listening(ink, 8, 23), lettering)
+        self.assertIsNone(print_while_listening(ink, 8, 26))
+        self.assertIsNone(print_while_listening(ink, 1, 23))
+        self.assertIsNone(print_while_listening([(10, lettering), (25, lettering)], 8, 27))
 
     def test_alignment_ignores_padding_when_encounters_have_different_view_counts(self):
         model = SceneSound(mouth_width=4, width=12)
@@ -407,6 +415,18 @@ class MinecraftSensesTest(TestCase):
         result = decision(model, mara, current, {"places": []}, (), (), {})
         self.assertEqual(model.choices, ["point to apple on its stand"])
         self.assertEqual(result["show_display"], "apple")
+
+    def test_mara_reads_the_text_from_the_actual_label_she_chose(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                return {"action": "read the Apple tray label aloud", "say": "Fruit.", "invite": "Look here."}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
+                   "nearby_labels": {"Tray label: Apple": "Apple"}}
+        result = decision(ResidentModel(), mara, current, {"places": []}, (), (), {})
+        self.assertEqual((result["lookAt"], result["say"], result["address"]), ("Tray label: Apple", "Apple.", "Ember"))
+        self.assertFalse(result["prop"])
 
     def test_mara_can_ask_for_one_of_two_familiar_items_without_a_side_cue(self):
         class ResidentModel:
@@ -987,6 +1007,21 @@ class MinecraftSensesTest(TestCase):
             self.assertEqual(grounding.count, 1)
             restored = VocalGrounding(directory, torch.nn.Identity(), Mouth(), 4, torch.device("cpu"))
             np.testing.assert_array_equal(restored.history[-1].full_sound, full)
+            self.assertIsNone(restored.history[-1].listening_print)
+            paired = directory / "000000002.wav"
+            paired.write_bytes(clip.read_bytes())
+            grounding.observe(50, onset, [paired], [], clocks={paired: 25})
+            lettering = "Pêche".encode()
+            grounding.observe(65, later, [], [paired], endings={paired: 35},
+                              ink=[(26, lettering), (31, lettering), (35, b"")])
+            self.assertIsNone(grounding.history[-1].listening_print)
+            grounding.observe(51, onset, [paired], [], clocks={paired: 25})
+            grounding.observe(66, later, [], [paired], endings={paired: 35},
+                              ink=[(26, lettering), (31, lettering), (36, b"")])
+            grounding.persist()
+            restored = VocalGrounding(directory, torch.nn.Identity(), Mouth(), 4, torch.device("cpu"))
+            self.assertEqual(restored.history[-1].listening_print, lettering)
+            self.assertEqual(restored.printed_listening, 1)
 
     def test_delayed_sound_uses_only_views_already_seen_at_its_physical_onset(self):
         with TemporaryDirectory() as folder:

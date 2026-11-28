@@ -101,10 +101,11 @@ def setblock(x, y, z, block):
     return f"setblock {x} {y} {z} {block}"
 
 
-def sign(x, z, title, subtitle="", *, rotation=0):
+def sign(x, z, title, subtitle="", *, rotation=0, two_sided=False):
     messages = ",".join(snbt_text(line) for line in (title, subtitle, "", ""))
+    back = f",back_text:{{messages:[{messages}]}}" if two_sided else ""
     return setblock(x, FLOOR + 1, z,
-                    f"minecraft:oak_sign[rotation={rotation}]{{is_waxed:1b,front_text:{{messages:[{messages}]}}}}")
+                    f"minecraft:oak_sign[rotation={rotation}]{{is_waxed:1b,front_text:{{messages:[{messages}]}}{back}}}")
 
 
 def box(bounds):
@@ -376,6 +377,9 @@ def serving_trays():
     for name, ((start, z), foods) in SERVING_TABLES.items():
         yield f"execute if block {start-1} {y} {z} minecraft:air run {sign(start-1, z, name, 'Help yourself')}"
         for x, food in enumerate(foods, start=start):
+            label = sign(x, z-1, food.replace("_", " ").title(), two_sided=True)
+            yield (f"execute if block {x} {y} {z-1} minecraft:air positioned {x+.5} {y} {z-.5} "
+                   f"unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] run {label}")
             center = f"positioned {x+.5} {y} {z+.5}"
             yield (f"execute {center} if block {x} {y} {z} minecraft:air "
                    "unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] "

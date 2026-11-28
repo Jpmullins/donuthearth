@@ -625,6 +625,7 @@ class Learner:
                                         **self.grounding.metrics,
                                         "timed_views": self.grounding.timed_views,
                                         "listening_views": self.grounding.listening_views,
+                                        "printed_listening": self.grounding.printed_listening,
                                         "recovered_listening": self.grounding.recovered_listening,
                                         "alignment": {"updates": self.grounding.alignment_steps,
                                                       **self.grounding.matches},
@@ -661,6 +662,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
     previous_ink = b""
     last_advance = monotonic()
     vision = deque()
+    visible_print = deque()
     vocal_efforts = deque(maxlen=4)
     heard_turn = None
     try:
@@ -683,9 +685,12 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
                                       "late": ears.late, "expired": ears.expired}
             if not 0 < tick - previous_tick < 24:
                 vision.clear()
+                visible_print.clear()
             vision.append((tick, sense["light"]))
+            visible_print.append((tick, ink))
             while tick - vision[0][0] > VISION_MEMORY_TICKS:
                 vision.popleft()
+                visible_print.popleft()
             learner.heard = heard_at_start + ears.clips
             learner.heard_self = self_at_start + ears.own_clips
             if pending is not None and packet["effort"] == sequence and 0 < tick - pending.tick < 24 and frame > previous_frame:
@@ -722,6 +727,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
                 _, view = scene_at(vision, tick)
                 learner.grounding.observe(tick, view, arrivals, completed,
                                            clocks=audible.arrival_ticks | side.arrival_ticks, vision=vision,
+                                           ink=visible_print,
                                            endings=audible.completed_ends | side.completed_ends)
                 if can_recall and not completed:
                     recall = lambda: learner.grounding.speak(view, tick)

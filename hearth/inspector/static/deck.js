@@ -467,6 +467,9 @@ function showLearner(panel, learner) {
       if (learner.voice.grounding.listening_views !== undefined) {
         measure(panel,"Pairs with views from while Ember listened",learner.voice.grounding.listening_views.toLocaleString());
       }
+      if (learner.voice.grounding.printed_listening !== undefined) {
+        measure(panel,"Sound recordings with steady visible print",learner.voice.grounding.printed_listening.toLocaleString());
+      }
       if (learner.voice.grounding.recovered_listening) {
         measure(panel,"Earlier views recovered for replay",learner.voice.grounding.recovered_listening.toLocaleString());
       }
@@ -546,6 +549,10 @@ function showReview(panel, review) {
   }
   if (review.mara.display_in_view != null) {
     measure(panel,"Mara named a display in Ember’s view",review.mara.display_in_view.toLocaleString());
+  }
+  if (review.mara.labels_read_aloud != null) {
+    measure(panel,"Mara read a label Ember was looking at",review.mara.labels_read_aloud.toLocaleString());
+    if (review.mara.labels_missed) measure(panel,"Labels that did not come into view",review.mara.labels_missed.toLocaleString());
   }
   if (review.mara.referred_to_ember_hand != null) {
     measure(panel,"Mara spoke about what Ember held",review.mara.referred_to_ember_hand.toLocaleString());

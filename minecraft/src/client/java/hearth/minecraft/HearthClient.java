@@ -27,10 +27,7 @@ import net.minecraft.text.StringVisitable;
 import net.minecraft.text.Style;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
-import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.MathHelper;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.RaycastContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -388,29 +385,8 @@ public final class HearthClient implements ClientModInitializer {
                 : lines.stream().limit(14).map(StringVisitable::getString).collect(Collectors.joining("\n"));
         }
         if (client.currentScreen != null) return "";
-        SignBlockEntity board = visibleSign(client, fraction);
+        SignBlockEntity board = HearthMod.visibleSign(client.world, client.player, client.player.getCameraPosVec(fraction));
         if (board == null) return "";
-        var ink = board.isPlayerFacingFront(client.player) ? board.getFrontText() : board.getBackText();
-        StringBuilder writing = new StringBuilder();
-        for (int line = 0; line < 4; line++) {
-            if (line > 0) writing.append('\n');
-            writing.append(ink.getMessage(line, client.shouldFilterText()).getString());
-        }
-        return writing.toString().stripTrailing();
-    }
-
-    private static SignBlockEntity visibleSign(MinecraftClient client, float fraction) {
-        var player = client.player;
-        Vec3d eye = player.getCameraPosVec(fraction);
-        for (int pitch : new int[]{0, -5, 5}) {
-            for (int yaw : new int[]{0, -5, 5}) {
-                Vec3d sight = Vec3d.fromPolar(player.getPitch() + pitch, player.getYaw() + yaw);
-                var hit = client.world.raycast(new RaycastContext(eye, eye.add(sight.multiply(5.5)),
-                    RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player));
-                if (hit.getType() == HitResult.Type.BLOCK
-                        && client.world.getBlockEntity(hit.getBlockPos()) instanceof SignBlockEntity board) return board;
-            }
-        }
-        return null;
+        return HearthMod.signText(board, board.isPlayerFacingFront(client.player), client.shouldFilterText());
     }
 }

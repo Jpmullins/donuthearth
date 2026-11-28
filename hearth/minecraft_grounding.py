@@ -49,6 +49,18 @@ def scene_while_listening(vision: Iterable[tuple[int, np.ndarray]], onset: int,
     return np.asarray([tick for tick, _ in selected]), np.stack([frame for _, frame in selected])
 
 
+def print_while_listening(ink: Iterable[tuple[int, bytes]], onset: int, finished: int) -> bytes | None:
+    glimpses = [(tick, text) for tick, text in ink if onset <= tick <= finished]
+    if len(glimpses) < 2 or glimpses[0][0] - onset > 6 or finished - glimpses[-1][0] > 6:
+        return None
+    printed = glimpses[0][1]
+    if not printed or any(text != printed for _, text in glimpses):
+        return None
+    if any(later[0] - earlier[0] > 10 for earlier, later in zip(glimpses, glimpses[1:])):
+        return None
+    return printed
+
+
 @dataclass(eq=False)
 class Encounter:
     view: np.ndarray
@@ -58,6 +70,7 @@ class Encounter:
     finished: int = 0
     listening: np.ndarray | None = None
     hearing_window: tuple[int, int] | None = None
+    listening_print: bytes | None = None
 
 
 def rehearsal_excerpts(paths: list[Path], rotation: int = 0) -> list[list[Path]]:
@@ -86,8 +99,10 @@ def read_encounter(path: Path) -> Encounter:
             finished = onset + ceil(frames * HOP * 20 / RATE) + 4
         timing = ((int(record["physical_onset"]), int(record["physical_end"]))
                   if "physical_onset" in record and "physical_end" in record else None)
+        printed = record.get("listening_print")
         return Encounter(native_resolution(record["view"]), record["sound"], full, onset, int(finished),
-                     native_resolution(listening) if listening is not None else None, timing)
+                     native_resolution(listening) if listening is not None else None, timing,
+                     printed.tobytes() if printed is not None else None)
 
 
 class SceneVoice(nn.Module):
@@ -193,6 +208,7 @@ class VocalGrounding:
         self.count = 0
         self.timed_views = 0
         self.listening_views = 0
+        self.printed_listening = 0
         self.recovered_listening = 0
         self.steps = 0
         self.metrics = {}
@@ -218,6 +234,7 @@ class VocalGrounding:
             self.steps = checkpoint["steps"]
             self.timed_views = checkpoint.get("timed_views", 0)
             self.listening_views = checkpoint.get("listening_views", 0)
+            self.printed_listening = checkpoint.get("printed_listening", 0)
             self.metrics = checkpoint["metrics"]
             if "alignment" in checkpoint:
                 self.alignment.load_state_dict(checkpoint["alignment"])
@@ -241,8 +258,10 @@ class VocalGrounding:
 
     def observe(self, tick: int, view: np.ndarray, arrivals: list[Path], completed: list[Path], *,
                 clocks: dict[Path, int] | None = None, vision: Iterable[tuple[int, np.ndarray]] = (),
+                ink: Iterable[tuple[int, bytes]] = (),
                 endings: dict[Path, int] | None = None) -> None:
         vision = tuple(vision)
+        ink = tuple(ink)
         for clip in arrivals:
             heard_at = clocks.get(clip) if clocks else None
             timed = scene_at(vision, heard_at) if heard_at is not None and heard_at <= tick else None
@@ -258,8 +277,9 @@ class VocalGrounding:
                 continue
             onset, original_view, scene_tick, heard_at = episode
             physical_end = (endings or {}).get(clip)
-            listening = (scene_while_listening(vision, heard_at, physical_end)
-                         if heard_at is not None and physical_end is not None else None)
+            window = (heard_at, physical_end) if heard_at is not None and physical_end is not None else None
+            listening = scene_while_listening(vision, *window) if window is not None else None
+            printed = print_while_listening(ink, *window) if window is not None else None
             heard = full_sound[:, -MOTOR_STEPS:]
             target = F.pad(heard, (0, MOTOR_STEPS - heard.size(-1))).numpy().astype(np.float16)
             full = full_sound.numpy().astype(np.float16)
@@ -272,14 +292,16 @@ class VocalGrounding:
                                                         ("physical_end", physical_end)) if value is not None}
                 if listening is not None:
                     timing.update(listening_ticks=listening[0], listening_view=listening[1])
+                if printed is not None:
+                    timing["listening_print"] = np.frombuffer(printed, dtype=np.uint8)
                 np.savez_compressed(stream, view=original_view, sound=target, full_sound=full, finished=tick, **timing)
             stage.replace(name)
-            window = (heard_at, physical_end) if heard_at is not None and physical_end is not None else None
             self.history.append(Encounter(original_view, target, full, onset, tick,
-                                          listening[1] if listening is not None else None, window))
+                                          listening[1] if listening is not None else None, window, printed))
             self.count += 1
             self.timed_views += int(scene_tick is not None)
             self.listening_views += int(listening is not None)
+            self.printed_listening += int(printed is not None)
 
     @torch.no_grad()
     def eyes(self, view: np.ndarray) -> Tensor:
@@ -400,7 +422,7 @@ class VocalGrounding:
         stage = self.checkpoint.with_suffix(".tmp")
         torch.save({"model": self.model.state_dict(), "optimizer": self.optimizer.state_dict(),
                     "steps": self.steps, "metrics": self.metrics, "timed_views": self.timed_views,
-                    "listening_views": self.listening_views,
+                    "listening_views": self.listening_views, "printed_listening": self.printed_listening,
                     "alignment": self.alignment.state_dict(), "alignment_optimizer": self.alignment_optimizer.state_dict(),
                     "alignment_steps": self.alignment_steps, "matches": self.matches}, stage)
         stage.replace(self.checkpoint)

@@ -88,6 +88,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                     and event.get("ear") is not None} & counter_views
     referred_to_hand = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
+    read_labels = {event["tick"] for event in events
+                   if event.get("who") == "Mara" and event.get("kind") == "read label"} & audible
     mara_grounded = (presented | shown_displays | referred_to_hand
                      | {when for who, when in heard_comparisons | heard_market if who == "Mara"}) & audible
     mara_invitations = {event["tick"] for event in events
@@ -98,7 +100,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     object_cues = {"showed", "showed display", "hand reference", "offered object"}
     teaching_history = events if recent is None else recent
     cues = {(event["who"], event["tick"]): event for event in teaching_history
-            if event.get("kind") in object_cues | {"compared", "counter view"} or (event.get("who") == "Mara"
+            if event.get("kind") in object_cues | {"compared", "counter view", "read label"} or (event.get("who") == "Mara"
                and event.get("kind") in ("point", "put down"))}
     exchanges = [{"tick": event["tick"], "speaker": event["who"], "said": event.get("content", ""),
                   "cue": cues[key]["kind"], "object": cues[key]["content"]}
@@ -174,6 +176,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "recent_handoffs": [{"who": event["who"], "content": event["content"]} for event in handoffs[-3:]]},
             "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible),
                      "grounded_turns": len(mara_grounded),
+                     "labels_read_aloud": len(read_labels), "labels_missed": kinds["Mara", "label missed"],
                      "look_invitations": len(mara_invitations),
                      "display_in_view": len(shown_displays & audible),
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
