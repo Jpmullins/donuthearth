@@ -96,12 +96,15 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                       and event.get("ear") is not None} & serving_views
     referred_to_hand = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
+    neighbor_references = {(event["who"], event["tick"]) for event in events
+                           if event.get("kind") == "neighbor hand reference"}
     named_handoffs = {event["tick"] for event in events
                       if event.get("who") == "Mara" and event.get("kind") == "named handoff"} & audible
     read_labels = {event["tick"] for event in events
                    if event.get("who") == "Mara" and event.get("kind") == "read label"} & audible
     mara_grounded = (presented | shown_displays | referred_to_hand | named_handoffs
-                     | {when for who, when in heard_comparisons | heard_market | heard_servings if who == "Mara"}) & audible
+                     | {when for who, when in heard_comparisons | heard_market | heard_servings | neighbor_references
+                        if who == "Mara"}) & audible
     mara_invitations = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "look invitation"} & audible
     heard_here = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
@@ -111,7 +114,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                          and event["kind"] == "showed" and event["tick"] in audible)
     mara_offers = {event["content"] for event in events if event["who"] == "Mara"
                    and event["kind"] == "offered object" and ("Mara", event["tick"]) in offered}
-    object_cues = {"showed", "showed display", "hand reference", "offered object", "named handoff"}
+    object_cues = {"showed", "showed display", "hand reference", "neighbor hand reference", "offered object", "named handoff"}
     teaching_history = events if recent is None else recent
     mara_replies = [
         {"tick": event["tick"], "said": event["content"], **event["careReply"]}
@@ -228,6 +231,10 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "heard_replies": sum(reply["tick"] > prior_tick for reply in mara_replies),
                      "replies": mara_replies[-4:]},
             "shared_objects": {"offers_heard": dict(Counter(name for name, _ in offered)),
+                               "neighbors_named_offers": sum(
+                                   (event["who"], event["tick"]) in neighbor_references
+                                   for event in events if event["kind"] == "speech"
+                                   and event.get("voice") in (delivered_speech or ())),
                                "objects_ember_took": kinds["Ember", "received object"],
                                "ember_cupboard_takes": ember_cupboard_takes,
                                "object_variety": len(presentations_by_object),

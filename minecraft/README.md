@@ -114,6 +114,8 @@ The same trial accepts `--detail` to include earlier visual features that preser
 
 Pass `--resident-log runs/minecraft-world/residents-home.log` to require a complete isolated name in Ember's recording. The trial also counts comparisons between voices. It takes two scenes from one resident's presentations and uses later or earlier recordings of both names by the same other resident. The two audio choices share a voice, so matching the resident's voice alone cannot solve the comparison.
 
+The report includes how many distinct audio pairs those comparisons use. Add `--focus-on-change` to compare the same model with and without close-ups of locally changing camera regions from the same recordings. A nearby resident can also point to and name an object someone else is actively offering. That line waits until the same object is in Ember’s view and the offer is still open.
+
 The mixed stereo recordings and their vocal checkpoints are stored under `voice-mixed` in the learner's output directory. Upgrading an existing life starts the vocal components from fresh weights and resumes the main model from its existing checkpoint.
 
 Residents can use the local `hearth-audio-runtime` recognizer to listen to Ember’s emitted waveforms. Only residents within earshot receive a tentative hearing, once the sound finishes. The learner hears the residents’ spoken responses through its ordinary audio stream.

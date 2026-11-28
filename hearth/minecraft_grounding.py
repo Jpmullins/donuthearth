@@ -231,10 +231,39 @@ def match_scores(scores: Tensor, ambiguous: Tensor | None = None) -> dict:
     return result
 
 
+def changed_view(before: Tensor, after: Tensor) -> tuple[Tensor, Tensor]:
+    """Magnify local changes that remain after a small whole-camera displacement."""
+    earlier, later = (F.avg_pool2d(view, 3, stride=3) for view in (before, after))
+    offsets = (-2, -1, 0, 1, 2)
+    differences = torch.stack([
+        (later - earlier.roll((dy, dx), dims=(-2, -1))).abs().mean(1)
+        for dy in offsets for dx in offsets
+    ], dim=1)
+    interior = differences[..., 2:-2, 2:-2]
+    background = interior.flatten(2).median(-1).values
+    best_shift = background.argmin(1)
+    rows = torch.arange(len(after), device=after.device)
+    residual = interior[rows, best_shift]
+    broad_change = background[rows, best_shift]
+    patches = F.avg_pool2d(residual[:, None], 5, stride=1, padding=2).flatten(1)
+    strength, position = patches.max(1)
+    focused = (strength > 2 * broad_change + 0.025) & (broad_change < 0.09)
+    y, x = position // residual.size(-1) + 2, position % residual.size(-1) + 2
+    height, width = after.shape[-2:]
+    # Extract from the later original frame. The registration only selects where to look.
+    x_pixels = ((x + 0.5) * 3).clamp(24, width - 24)
+    y_pixels = ((y + 0.5) * 3).clamp(24, height - 24)
+    offset = torch.linspace(-23.5, 23.5, 72, device=after.device)
+    grid_x = (2 * (x_pixels[:, None, None] + offset[None, None, :]) / width - 1).expand(-1, len(offset), -1)
+    grid_y = (2 * (y_pixels[:, None, None] + offset[None, :, None]) / height - 1).expand(-1, -1, len(offset))
+    zoom = F.grid_sample(after, torch.stack((grid_x, grid_y), dim=-1), align_corners=False)
+    return zoom, focused
+
+
 @torch.no_grad()
 def encode_scene_sound(examples: list[Encounter], eye: nn.Module, mouth: Mouth, device: torch.device,
                        include_listening: bool = False, *, preserve_detail: bool = False,
-                       include_grasps: bool = False) -> tuple[Tensor, ...]:
+                       include_grasps: bool = False, focus_on_change: bool = False) -> tuple[Tensor, ...]:
     groups = []
     grasp_indexes = []
     for example in examples:
@@ -249,17 +278,21 @@ def encode_scene_sound(examples: list[Encounter], eye: nn.Module, mouth: Mouth, 
     longest = max(counts)
     view = np.stack([np.pad(group, ((0, longest - len(group)), (0, 0), (0, 0), (0, 0))) for group in groups])
     photos = torch.as_tensor(view, device=device).flatten(0, 1).float() / 255
-    if preserve_detail:
-        fine = eye[:2](photos)
-        middle = eye[2:4](fine)
-        coarse = eye[4:6](middle)
-        # Small held objects can disappear in an average over the deeper features.
-        regions = torch.cat((F.adaptive_avg_pool2d(coarse, (5, 8)),
-                             F.adaptive_max_pool2d(middle, (5, 8)),
-                             F.adaptive_max_pool2d(fine, (5, 8))), dim=1)
-    else:
-        regions = F.adaptive_avg_pool2d(eye[:6](photos), (5, 8))
-    regions = regions.flatten(2).transpose(1, 2)
+
+    def patches(images):
+        if preserve_detail:
+            fine = eye[:2](images)
+            middle = eye[2:4](fine)
+            coarse = eye[4:6](middle)
+            # Small held objects can disappear in an average over the deeper features.
+            pooled = torch.cat((F.adaptive_avg_pool2d(coarse, (5, 8)),
+                                F.adaptive_max_pool2d(middle, (5, 8)),
+                                F.adaptive_max_pool2d(fine, (5, 8))), dim=1)
+        else:
+            pooled = F.adaptive_avg_pool2d(eye[:6](images), (5, 8))
+        return pooled.flatten(2).transpose(1, 2)
+
+    regions = patches(photos)
     frames = torch.arange(longest, device=device)
     seen = frames < torch.tensor(counts, device=device)[:, None]
     visible = seen[..., None].expand(-1, -1, regions.size(1))
@@ -268,6 +301,18 @@ def encode_scene_sound(examples: list[Encounter], eye: nn.Module, mouth: Mouth, 
         # The rendered grip and its contents are in the lower part of the first-person camera.
         lower = torch.arange(regions.size(1), device=device) >= 2 * 8
         visible = visible & (~at_hand[..., None] | lower)
+    if focus_on_change:
+        rows = torch.arange(len(examples), device=device)
+        available = torch.tensor(counts, device=device) - 1
+        arc = photos.unflatten(0, (len(examples), longest))
+        last = arc[rows, available]
+        zoomed, focused = changed_view(arc[:, 0], last)
+        local = patches(zoomed)[:, None]
+        # Keep both the selected close-up and its ordinary scene. In an unchanged
+        # scene, keep the original sequence of glimpses.
+        visible = visible & (~focused[:, None, None] | (frames == available[:, None])[..., None])
+        visible = torch.cat((visible, focused[:, None, None].expand(-1, 1, local.size(2))), dim=1)
+        regions = torch.cat((regions.unflatten(0, (len(examples), longest)), local), dim=1)
     regions = regions.reshape(len(examples), -1, regions.size(-1))
     tracks = [item.full_sound if item.full_sound is not None else item.sound for item in examples]
     length = max(track.shape[-1] for track in tracks)

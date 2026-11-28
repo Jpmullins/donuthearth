@@ -33,9 +33,10 @@ def encoders(run: Path, device: torch.device) -> tuple[torch.nn.Module, Mouth, d
 
 
 @torch.no_grad()
-def encode_archive(eye, mouth, device, episodes: list[Encounter], *, detail: bool = False) -> tuple[torch.Tensor, ...]:
+def encode_archive(eye, mouth, device, episodes: list[Encounter], *, detail: bool = False,
+                   focus_on_change: bool = False) -> tuple[torch.Tensor, ...]:
     chunks = [encode_scene_sound(episodes[start:start + 24], eye, mouth, device, include_listening=True,
-                                 preserve_detail=detail)
+                                 preserve_detail=detail, focus_on_change=focus_on_change)
               for start in range(0, len(episodes), 24)]
     lengths = [max(chunk[i].size(1) for chunk in chunks) for i in range(4)]
     return tuple(torch.cat([F.pad(values, (0, 0, 0, length - values.size(1))) if values.ndim == 3
@@ -78,7 +79,7 @@ def observed_names(path: Path, episodes: list[Encounter], held: list[int], durat
     with path.open() as stream:
         events = [json.loads(line) for line in stream if line.endswith("\n")]
     labels = {(event["who"], event["tick"]): event["content"] for event in events
-              if event["kind"] in ("showed", "showed display", "hand reference")}
+              if event["kind"] in ("showed", "showed display", "hand reference", "neighbor hand reference")}
     indexed = sorted((episodes[index].hearing_window[0], index) for index in held
                      if episodes[index].hearing_window is not None)
     onsets = [onset for onset, _ in indexed]
@@ -278,6 +279,8 @@ def main():
                                  help="Compare coarse visual regions with regions retaining earlier visual features")
     variant_options.add_argument("--recurrence", action="store_true",
                                  help="Compare treating repeated sounds as ambiguous or as weak matches")
+    variant_options.add_argument("--focus-on-change", action="store_true",
+                                 help="Compare ordinary scenes with close-ups of local visual changes")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
     device = torch.device(args.device)
@@ -303,7 +306,8 @@ def main():
     coverage = {"recordings": len(episodes), "cutoff": cutoff, "training_recordings": len(past),
                 "held_recordings": len(held), "name_examples": len(named),
                 "isolated_complete_names": durations is not None, "comparable_pairs": len(transfers),
-                "cross_speaker_pairs": len(cross_speaker)}
+                "cross_speaker_pairs": len(cross_speaker),
+                "cross_speaker_recording_pairs": len({tuple(sorted(voices)) for _, voices in cross_speaker})}
     if args.coverage_only:
         if args.output:
             args.output.write_text(json.dumps(coverage, indent=2) + "\n")
@@ -313,6 +317,8 @@ def main():
     width = mouth.start.size(-1)
     features = encode_archive(eye, mouth, device, episodes, detail=args.detail)
     baseline_features = (features[0][..., :64], *features[1:])
+    if args.focus_on_change:
+        features = encode_archive(eye, mouth, device, episodes, focus_on_change=True)
     neutral, repeated = recording_relationships(episodes, torch.device("cpu"))
     candidates = None
     if args.recurrence:
@@ -325,11 +331,15 @@ def main():
     order = np.random.default_rng(19).permutation(held)
     groups = [torch.as_tensor(order[start:start + 16], device=device) for start in range(0, len(order), 16)
               if len(order[start:start + 16]) >= 4]
+    sensory_features = baseline_features if args.focus_on_change else features
     result = {**coverage, "encoder_history": encoder_history, "steps_per_run": args.steps,
               "training_recurrences": len(candidates) if candidates is not None else None,
-              "sensory_transfer": sensory_transfer(episodes, features, transfers, neutral),
-              "cross_speaker_sensory_transfer": sensory_transfer(episodes, features, cross_speaker, neutral),
+              "sensory_transfer": sensory_transfer(episodes, sensory_features, transfers, neutral),
+              "cross_speaker_sensory_transfer": sensory_transfer(episodes, sensory_features, cross_speaker, neutral),
               "runs": []}
+    if args.focus_on_change:
+        result["focused_vision"] = {key: sensory_transfer(episodes, features, comparisons, neutral)["pooled_vision"]
+                                    for key, comparisons in (("same_voice", transfers), ("cross_voice", cross_speaker))}
     for seed in args.seed:
         rng = np.random.default_rng(seed)
         samples = np.stack([rng.choice(past, 16, replace=False) for _ in range(args.steps)])
@@ -338,7 +348,7 @@ def main():
         torch.manual_seed(seed)
         mean = SceneSound(width).to(device)
         visual_width = features[0].size(-1)
-        variant = SceneSound(width, focus_on_spans=not (args.nearby or args.detail or args.recurrence),
+        variant = SceneSound(width, focus_on_spans=not (args.nearby or args.detail or args.recurrence or args.focus_on_change),
                              visual_width=visual_width).to(device)
         initial = mean.state_dict()
         if args.detail:
@@ -347,6 +357,8 @@ def main():
         variant_name = "visual_detail" if args.detail else "nearby_recordings" if args.nearby else "short_spans"
         if args.recurrence:
             variant_name = "recurring_sound"
+        if args.focus_on_change:
+            variant_name = "local_visual_change"
         variant_samples = nearby_batches(samples, past, episodes, seed) if args.nearby else samples
         for label, model, batches, inputs in (("utterance_mean", mean, samples, baseline_features),
                                                (variant_name, variant, variant_samples, features)):

@@ -38,6 +38,7 @@ MARA_BID_PRIORITY = {"vocal": 3, "held attention": 2, "gesture": 1}
 MARA_REPLY_WINDOW = 180
 MARA_REPLY_SPACING = 150
 COUNT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+OFFERED_BY = "Offered by "
 
 
 def recognize_vocalization(path: Path, program: Path, model: Path) -> str:
@@ -303,7 +304,7 @@ def named_encounters(events):
         if event["tick"] != current_tick:
             cues.clear()
             current_tick = event["tick"]
-        if event["kind"] in ("showed", "showed display", "hand reference"):
+        if event["kind"] in ("showed", "showed display", "hand reference", "neighbor hand reference"):
             cues[event["who"]] = event["content"]
         if event["kind"] != "speech" or event.get("ear") is None:
             continue
@@ -339,7 +340,7 @@ def witnessed_name(events, name, tick):
         key = (speaker, event["tick"])
         if event["kind"] == "speech" and event.get("ear") is not None:
             heard[key] = event["content"]
-        elif event["kind"] in ("showed", "showed display", "hand reference", "named handoff") and key in heard:
+        elif event["kind"] in ("showed", "showed display", "hand reference", "neighbor hand reference", "named handoff") and key in heard:
             if words_in(event["content"], heard[key]):
                 return {"speaker": speaker, "object": event["content"]}
     return None
@@ -566,6 +567,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     named_her_hand = (activity and activity["object"] == ember_hand
                       and activity.get("kind") in ("hand reference", "named handoff"))
     named_displays = current.get("showable_displays", objects) if "Ember" in nearby and not meal else []
+    neighbor_offers = {who: item for who, item in current.get("visible_neighbor_offers", {}).items()
+                       if item != current.get("recent_neighbor_reference")}
     if ember_hand:
         audience.add("Ember")
     reachable_props = set(current.get("reachable_objects", [])[:18])
@@ -1147,6 +1150,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand, "what_you_saw_ember_pick_up": pickup,
                 "last_name_you_heard_someone_share_with_ember": current.get("witnessed_name"),
+                "what_someone_is_holding_out_to_ember": neighbor_offers,
                 "cupboard_objects": sorted(cupboard_objects),
                 "last_shared_activity": activity, "holding_out_to_ember": offering,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
@@ -1212,6 +1216,10 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             choices[action] = {"reference_hand": ember_hand}
         elif named_her_hand and activity["seconds_ago"] < 12:
             choices["stay near Ember while she handles the object"] = {}
+        elif neighbor_offers and not offering and not ember_hand:
+            choices = {f"name the {item} {holder} is holding out": {"lookAt": OFFERED_BY + holder, "reference_hand": item}
+                       for holder, item in neighbor_offers.items()}
+            choices["give Ember a quiet turn with the offer"] = {}
         elif not ember_hand and (not activity or activity["seconds_ago"] >= 5 or recent_response):
             available = (reachable_props | pocketed) - PROP_PLACEMENTS
             if offering:
@@ -1264,13 +1272,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                                 }
                     if not choices:
                         choices["stay near Ember and give her a quiet turn"] = {}
-        if not offering and not ember_hand:
+        if not offering and not ember_hand and not neighbor_offers:
             for first, second in ready_pairs:
                 for target, other in ((first, second), (second, first)):
                     choices[f"ask Ember to touch {target} beside {other}"] = {
                         "lookAt": first, "compare_with": second, "ask_for": target,
                     }
-        if seen_label and not offering and not ember_hand and current.get("recent_label_read") != seen_label:
+        if seen_label and not offering and not ember_hand and not neighbor_offers and current.get("recent_label_read") != seen_label:
             choices = {f"read the {seen_label} tray label aloud": {"lookAt": looked_at}}
         if choices:
             prompt = (
@@ -1292,6 +1300,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "it after Ember actually takes it, so say what she just did, such as 'You took the apple!' "
                 "If she leaves a thing you offered, you can set it down so she can go back to it on her own."
             )
+            if neighbor_offers:
+                prompt += (
+                    " Someone beside you is holding a real thing out to Ember. You can point to what they are "
+                    "holding and name it in your voice while they keep their offer open. If she wants a moment "
+                    "to reach or turn away, give her that space."
+                )
             if activity and activity.get("times_on_this_object", 0) >= 2:
                 prompt += (
                     " You've already shown that object more than once. Let her take it, or try a different activity."
@@ -1334,9 +1348,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             elif target in labels:
                 line = f"{labels[target]}."
             elif target and target not in serving_counts and target not in PROP_PLACEMENTS:
-                if not ("reference_hand" in actions and pickup and words_in(target, line)):
+                if not ("reference_hand" in actions and not actions.get("lookAt", "").startswith(OFFERED_BY)
+                        and pickup and words_in(target, line)):
                     line = f"{target[0].upper()}{target[1:]}."
             invitation = (turn.get("invite", "").strip() if target not in PROP_PLACEMENTS
+                          and not actions.get("lookAt", "").startswith(OFFERED_BY)
                           and any(key in actions for key in ("prop", "show_display", "lookAt")) else "")
             if "ask_for" in actions:
                 invitation = "Look at these."
@@ -1603,7 +1619,10 @@ def main():
                         continue
                     try:
                         turn = pending[name].result()
-                        if turn["reference_hand"] and turn["reference_hand"] != hand:
+                        referent = turn.get("lookAt", "")
+                        visible_hand = (resident.get("visible_neighbor_offers", {}).get(referent.removeprefix(OFFERED_BY))
+                                        if referent.startswith(OFFERED_BY) else hand)
+                        if turn["reference_hand"] and turn["reference_hand"] != visible_hand:
                             for track in ("audio", "invitation_audio"):
                                 if turn.get(track):
                                     (prepared / f"{turn[track]}.wav").unlink(missing_ok=True)
@@ -1625,7 +1644,7 @@ def main():
                 together = "Ember" in resident.get("nearby_people", [])
                 if any(resident.get(stage) for stage in ("presenting_counter", "speaking", "eating", "presenting_object",
                                                           "presenting_display", "presenting_comparison", "reading_label",
-                                                          "waiting_for_comparison_response")):
+                                                          "referencing_neighbor_offer", "waiting_for_comparison_response")):
                     continue
                 if ((offered := resident.get("offering_object"))
                         and resident["felt"]["hunger"] < 0.9
@@ -1636,7 +1655,11 @@ def main():
                     continue
                 interval = (75 if together else 150) if caregiver else (100 if together else 350)
                 since_turn = tick - recent.get(name, -1000)
-                if since_turn >= interval or (name in urgent and (not caregiver or since_turn >= 45)):
+                can_join_offer = (not caregiver and not hand and not resident.get("meal_errand") and
+                                  any(item != resident.get("recent_neighbor_reference")
+                                      for item in resident.get("visible_neighbor_offers", {}).values()))
+                if (since_turn >= interval or (name in urgent and (not caregiver or since_turn >= 45))
+                        or (can_join_offer and since_turn >= 35)):
                     last_response = responses.get(name, -1000)
                     response = tick - last_response <= 100 and last_response > answered.get(name, -1000)
                     activity = shared_activity(local_events, name, tick)

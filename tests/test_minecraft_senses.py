@@ -16,7 +16,7 @@ from hearth.minecraft_alignment_trial import observed_names, transfer_pairs
 from hearth.minecraft_ember import (HEARING_DELAY, Ears, GraspCamera, Moment, action_examples, append_channels,
                                    contact_checks, effort, expand_action_tensor, experiences, heard_then_felt_starts)
 from hearth.minecraft_grounding import (
-    Encounter, GraspView, SceneSound, VocalGrounding, alignment_loss, ambiguous_pairs, encode_scene_sound,
+    Encounter, GraspView, SceneSound, VocalGrounding, alignment_loss, ambiguous_pairs, changed_view, encode_scene_sound,
     grasp_for_sound, match_scores, print_while_listening, recording_relationships, rehearsal_excerpts,
     scene_while_listening,
 )
@@ -119,6 +119,25 @@ class MinecraftSensesTest(TestCase):
         decision(model, mara, {**current, "nearby_people": []}, {"places": []}, (), (), {})
         self.assertNotIn(row, model.targets)
 
+    def test_a_neighbor_can_name_the_thing_mara_is_still_holding_out(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                options = schema["properties"]
+                self.actions = options.get("action", {}).get("enum", [])
+                if self.actions:
+                    return {"action": self.actions[0], "say": "Look at the apple.", "invite": "Come over."}
+                return {}
+
+        model = ResidentModel()
+        iona = next(actor for actor in PEOPLE if actor.name == "Iona")
+        current = {"plan": {}, "nearby_people": ["Mara", "Ember"], "ember_in_view": True,
+                   "visible_neighbor_offers": {"Mara": "Apple"}}
+        turn = decision(model, iona, current, {"places": []}, (), (), {})
+        self.assertEqual((turn["lookAt"], turn["reference_hand"], turn["say"]), ("Offered by Mara", "Apple", "Apple."))
+        self.assertFalse(turn["comparison_invitation"] or turn["offer_prop"])
+        decision(model, iona, {**current, "recent_neighbor_reference": "Apple"}, {"places": []}, (), (), {})
+        self.assertFalse(model.actions)
+
     def test_counting_turn_checks_that_the_line_actually_counts_the_chosen_food(self):
         self.assertEqual(count_portions("You took the bread!", "Apple", 2), "Two apples.")
         self.assertEqual(count_portions("Three apples.", "Apple", 2), "Two apples.")
@@ -201,6 +220,18 @@ class MinecraftSensesTest(TestCase):
         self.assertIsNone(print_while_listening(ink, 8, 26))
         self.assertIsNone(print_while_listening(ink, 1, 23))
         self.assertIsNone(print_while_listening([(10, lettering), (25, lettering)], 8, 27))
+
+    def test_camera_change_can_select_a_local_event_without_selecting_a_camera_pan(self):
+        generator = torch.Generator().manual_seed(13)
+        before = torch.rand((1, 3, 30, 54), generator=generator).repeat_interleave(3, -1).repeat_interleave(3, -2)
+        panned = before.roll((3, -6), dims=(-2, -1))
+        small_change = panned.clone()
+        small_change[:, 0, 24:42, 111:129] = 1
+        small_change[:, 1:, 24:42, 111:129] = 0
+        crops, localized = changed_view(before.expand(3, -1, -1, -1), torch.cat((before, panned, small_change)))
+        self.assertEqual(localized.tolist(), [False, False, True])
+        self.assertGreater(float(crops[2, 0, 31:41, 31:41].mean()), 0.9)
+        self.assertLess(float(crops[2, 1:, 31:41, 31:41].mean()), 0.1)
 
     def test_alignment_ignores_padding_when_encounters_have_different_view_counts(self):
         model = SceneSound(mouth_width=4, width=12)
@@ -1171,11 +1202,16 @@ class MinecraftSensesTest(TestCase):
                   {"tick": 30, "who": "Nell", "kind": "speech", "content": "An apple.", "ear": [0, 0, 0, 0]},
                   {"tick": 40, "who": "Ember", "kind": "received object", "content": "Took the apple."}]
         self.assertEqual(review(previous, current, events, [])["shared_objects"], {
-            "offers_heard": {"Nell": 1}, "objects_ember_took": 1,
+            "offers_heard": {"Nell": 1}, "objects_ember_took": 1, "neighbors_named_offers": 0,
             "ember_cupboard_takes": 0,
             "object_variety": 1, "presentations_by_object": {"apple": 2},
             "seen_with_multiple_speakers": {"apple": ["Mara", "Nell"]},
         })
+        events.extend([{"tick": 50, "who": "Iona", "kind": "neighbor hand reference", "content": "Apple"},
+                       {"tick": 50, "who": "Iona", "kind": "speech", "content": "Apple.", "voice": "neighbor",
+                        "ear": [0, 0, 0, 0]}])
+        self.assertEqual(review(previous, current, events, [], delivered_speech={"neighbor"})
+                         ["shared_objects"]["neighbors_named_offers"], 1)
 
     def test_review_counts_completed_native_eating_separately_from_care(self):
         previous = {"world": {"tick": 0}, "learner": {}}

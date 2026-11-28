@@ -146,6 +146,7 @@ public final class HearthMod implements ModInitializer {
                  String[] original_stock) {}
     record Goal(String intent, String destination) {}
     private static final int MARA_REPLY_WINDOW = 180;
+    private static final String OFFERED_BY = "Offered by ";
     record PropMaterial(Item original, Item replacement) {}
     record ReadingDesk(BlockPos pos, String title, String page) {}
     record ReadingLabel(BlockPos pos, String text) {}
@@ -838,6 +839,9 @@ public final class HearthMod implements ModInitializer {
             Dialogue turn = incoming.getValue();
             HearthResident speaker = cast.get(name);
             Place table = servingView(turn.referent());
+            boolean neighborOffer = turn.handReference() != null && turn.referent() != null
+                && turn.referent().startsWith(OFFERED_BY);
+            HearthResident holder = neighborOffer ? cast.get(turn.referent().substring(OFFERED_BY.length())) : null;
             if (speaker != null && speaker.isUsingItem()) continue;
             if (speaker == null || (turn.leaveAfter() == 0 && now >= turn.deadline())) {
                 finishViewGuide(world, speaker, ember, turn.preparation(), true);
@@ -865,7 +869,8 @@ public final class HearthMod implements ModInitializer {
                 finishViewGuide(world, speaker, ember, turn.preparation(), true);
                 event(world, speaker, "comparison missed", "One of the objects was moved.");
                 dialogues.remove(name);
-            } else if (turn.handReference() != null && !turn.handReference().equals(visibleEmberHand(world, speaker, ember))) {
+            } else if (turn.handReference() != null && !turn.handReference().equals(neighborOffer
+                    ? visibleOfferedHand(world, speaker, holder) : visibleEmberHand(world, speaker, ember))) {
                 event(world, speaker, "hand reference missed", turn.handReference());
                 dialogues.remove(name);
             } else if (turn.leaveAfter() == 0 && turn.prop() != null && !heldName(speaker).equals(turn.prop())) {
@@ -879,6 +884,8 @@ public final class HearthMod implements ModInitializer {
                 if (!canTakeSpeechTurn(speaker, ember, now)) continue;
                 if ((turn.preparation() != null || turn.handReference() != null)
                         && !unobstructedView(ember)) continue;
+                Vec3d sharedHand = neighborOffer ? raisedHandPosition(holder, Vec3d.fromPolar(0, holder.getBodyYaw())) : null;
+                if (sharedHand != null && !inCameraFrame(world, ember, ember.getEyePos(), ember.getRotationVec(1), sharedHand)) continue;
                 if (turn.preparation() != null && now < turn.preparation().listenUntil) continue;
                 var label = turn.label();
                 if (label != null) {
@@ -941,8 +948,9 @@ public final class HearthMod implements ModInitializer {
                 if (label != null) {
                     event(world, speaker, "read label", label.text());
                 } else if (turn.handReference() != null) {
-                    speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
-                    event(world, speaker, "hand reference", turn.handReference());
+                    speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, sharedHand != null ? sharedHand : ember.getEyePos());
+                    if (sharedHand != null) speaker.swingHand(Hand.MAIN_HAND);
+                    event(world, speaker, sharedHand != null ? "neighbor hand reference" : "hand reference", turn.handReference());
                 } else if (display != null) {
                     speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, display.getPos());
                     speaker.swingHand(Hand.MAIN_HAND);
@@ -1353,6 +1361,14 @@ public final class HearthMod implements ModInitializer {
         double handSide = actor.getMainArm() == Arm.RIGHT ? 0.31 : -0.31;
         Vec3d shoulder = new Vec3d(-forward.z, 0, forward.x).multiply(handSide);
         return actor.getEyePos().add(0, -0.36, 0).add(forward.multiply(0.58)).add(shoulder);
+    }
+
+    private String visibleOfferedHand(ServerWorld world, HearthResident speaker, HearthResident holder) {
+        if (holder == null || holder == speaker || !holder.handRaised() || speaker.squaredDistanceTo(holder) > 20.25) return "";
+        var offer = propOffers.get(holder.getName().getString());
+        if (offer == null || offer.received() || world.getTime() >= offer.until() || !offer.name().equals(heldName(holder))) return "";
+        Vec3d hand = raisedHandPosition(holder, Vec3d.fromPolar(0, holder.getBodyYaw()));
+        return visibleFrom(world, speaker, speaker.getEyePos(), hand) ? offer.name() : "";
     }
 
     private void observeHeldAttention(ServerWorld world, ServerPlayerEntity ember) {
@@ -2049,8 +2065,11 @@ public final class HearthMod implements ModInitializer {
             }
             place = null;
         }
-        if (!handReference.isEmpty() && (!addressed || !prop.isEmpty()
-                || !handReference.equals(visibleEmberHand(world, resident, ember)))) {
+        boolean neighborOffer = referent.startsWith(OFFERED_BY);
+        String visibleHand = handReference.isEmpty() ? "" : neighborOffer
+            ? visibleOfferedHand(world, resident, cast.get(referent.substring(OFFERED_BY.length())))
+            : visibleEmberHand(world, resident, ember);
+        if (!handReference.isEmpty() && (!addressed || !prop.isEmpty() || !handReference.equals(visibleHand))) {
             event(world, resident, "hand reference missed", handReference);
             return true;
         }
@@ -3110,6 +3129,14 @@ public final class HearthMod implements ModInitializer {
             if (!emberHand.isEmpty()) person.addProperty("ember_visible_object", emberHand);
             var offer = propOffers.get(name);
             if (offer != null && !offer.received()) person.addProperty("offering_object", offer.name());
+            if (canHear(actor, ember) && !propOffers.isEmpty()) {
+                var offeredHands = new JsonObject();
+                for (String holder : propOffers.keySet()) {
+                    String item = visibleOfferedHand(world, actor, localCast.get(holder));
+                    if (!item.isEmpty()) offeredHands.addProperty(holder, item);
+                }
+                if (!offeredHands.isEmpty()) person.add("visible_neighbor_offers", offeredHands);
+            }
             if (ember != null && canHear(actor, ember)) person.addProperty("ember_is_being_carried", ember.hasVehicle());
             boolean emberVisible = canSeeEmber(actor, ember);
             person.addProperty("ember_in_view", emberVisible);
@@ -3205,6 +3232,10 @@ public final class HearthMod implements ModInitializer {
             if (ongoing != null && ongoing.label() != null) {
                 person.addProperty("reading_label", ongoing.label().text());
             }
+            if (ongoing != null && ongoing.handReference() != null && ongoing.referent() != null
+                    && ongoing.referent().startsWith(OFFERED_BY)) {
+                person.addProperty("referencing_neighbor_offer", true);
+            }
             if (isSpeaking(name, tick) || deferredSpeech.containsKey(name) || (ongoing != null && ongoing.leaveAfter() > tick)) {
                 person.addProperty("speaking", true);
             }
@@ -3247,6 +3278,9 @@ public final class HearthMod implements ModInitializer {
                 }
                 if (age <= 300 && occurrence.kind().equals("read label") && !person.has("recent_label_read")) {
                     person.addProperty("recent_label_read", occurrence.content());
+                }
+                if (age <= 480 && occurrence.kind().equals("neighbor hand reference") && !person.has("recent_neighbor_reference")) {
+                    person.addProperty("recent_neighbor_reference", occurrence.content());
                 }
                 if (age <= 450 && !person.has("recent_presentation") && (occurrence.kind().equals("showed")
                         || occurrence.kind().equals("showed display") || occurrence.kind().equals("show missed"))) {
