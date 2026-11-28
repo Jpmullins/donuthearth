@@ -138,12 +138,14 @@ public final class HearthMod implements ModInitializer {
                  String food, String address, boolean seek, boolean encourage, boolean welcome, String audio,
                  String prop, String reference_hand, String compare_with, int speech_ticks, boolean guide_comparison,
                  String comparison_invitation, String show_display, String tally_item, int tally_count, String outing,
-                 boolean offer_prop, String invitation_audio, int invitation_ticks, String ask_for) {}
+                 boolean offer_prop, String invitation_audio, int invitation_ticks, String ask_for,
+                 String received_say, String received_audio, int received_ticks) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
                     boolean welcome, String audio, String prop, String handReference, DisplayPair comparison, int speechTicks,
                     ViewPreparation preparation, DisplayEntity.ItemDisplayEntity display, boolean withEmber,
                     boolean offerProp, ReadingLabel label) {}
-    record PropOffer(String name, long ready, long until, boolean received) {}
+    record VoiceLine(String line, String audio, int ticks) {}
+    record PropOffer(String name, long ready, long until, boolean received, VoiceLine reply) {}
     static final class Journey {
         final Place destination;
         final boolean withEmber;
@@ -194,17 +196,20 @@ public final class HearthMod implements ModInitializer {
         final String audio;
         final int speechTicks;
         final String requested;
+        final VoiceLine receivedReply;
         BlockPos destination;
         boolean attempted;
         boolean invited;
         long listenUntil;
 
-        ViewPreparation(boolean guide, String invitation, String audio, int speechTicks, String requested) {
+        ViewPreparation(boolean guide, String invitation, String audio, int speechTicks, String requested,
+                        VoiceLine receivedReply) {
             this.guide = guide;
             this.invitation = invitation;
             this.audio = audio;
             this.speechTicks = speechTicks;
             this.requested = requested;
+            this.receivedReply = receivedReply;
         }
     }
     static final class ComparisonChoice {
@@ -330,7 +335,7 @@ public final class HearthMod implements ModInitializer {
                 String name = resident.getName().getString();
                 keep(new Event(tick, "Ember", "gesture", "Reached toward " + name + ".", position(player.getEyePos()),
                                new String[] {name}, null, null));
-                if (tick <= maraWelcomesUntil && heldAttention == null && name.equals("Mara")
+                if (tick <= maraWelcomesUntil && heldAttention == null && !propOffers.containsKey(name) && name.equals("Mara")
                         && player instanceof ServerPlayerEntity ember) {
                     encourage((ServerWorld)world, resident, ember);
                 }
@@ -391,7 +396,8 @@ public final class HearthMod implements ModInitializer {
                         .then(CommandManager.argument("place", StringArgumentType.greedyString()).executes(context ->
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
                                 "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
-                                false, false, null, null, null, null, 0, false, "", "", "", -1, "", false, null, 0, "")) ? 1 : 0))))));
+                                false, false, null, null, null, null, 0, false, "", "", "", -1, "", false, null, 0, "",
+                                "", null, 0)) ? 1 : 0))))));
     }
 
     private boolean hearthBody(LivingEntity entity) {
@@ -809,7 +815,8 @@ public final class HearthMod implements ModInitializer {
                 if (turn.prop() != null) speaker.showHeldObject(afterSpeech);
                 if (turn.offerProp() && !ember.hasVehicle() && ember.getMainHandStack().isEmpty()) {
                     long until = afterSpeech + 340;
-                    propOffers.put(name, new PropOffer(turn.prop(), now + Math.min(25, turn.speechTicks()), until, false));
+                    propOffers.put(name, new PropOffer(turn.prop(), now + Math.min(25, turn.speechTicks()), until, false,
+                                                       turn.preparation().receivedReply));
                     speaker.showHeldObject(until);
                     event(world, speaker, "offered object", turn.prop());
                 }
@@ -1196,12 +1203,12 @@ public final class HearthMod implements ModInitializer {
         ItemStack held = giver.getMainHandStack();
         ember.setStackInHand(Hand.MAIN_HAND, held.split(1));
         if (held.isEmpty()) giver.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
-        propOffers.put(name, new PropOffer(offer.name(), offer.ready(), tick + 140, true));
+        propOffers.put(name, new PropOffer(offer.name(), offer.ready(), tick + 140, true, offer.reply()));
         giver.lowerHand();
         lastReachTick = tick;
         keep(new Event(tick, "Ember", "received object", "Reached for and took " + offer.name() + " from " + name + ".",
             position(ember.getEyePos()), new String[]{name}, null, null));
-        if (name.equals("Mara") && tick <= maraWelcomesUntil) encourage(world, giver, ember);
+        if (name.equals("Mara")) encourage(world, giver, ember);
         return true;
     }
 
@@ -1213,7 +1220,19 @@ public final class HearthMod implements ModInitializer {
             var offer = entry.getValue();
             boolean ended = giver == null || !canHear(giver, ember) || ember.hasVehicle() || world.getTime() >= offer.until()
                 || (!offer.received() && !offer.name().equals(heldName(giver)));
-            if (ended && giver != null && !offer.received()) giver.lowerHand();
+            if (ended && giver != null && !offer.received()) {
+                giver.lowerHand();
+                if (offer.name().equals(heldName(giver))) {
+                    event(world, giver, "offer ended", "Lowered the " + offer.name() + " before Ember took it.");
+                }
+            }
+            if (!ended && offer.received() && offer.reply() != null && !isSpeaking(entry.getKey(), world.getTime())) {
+                VoiceLine reply = offer.reply();
+                String kind = offer.name().equals(visibleEmberHand(world, giver, ember)) ? "hand reference" : "named handoff";
+                event(world, giver, kind, offer.name());
+                speak(world, giver, reply.line(), reply.audio(), reply.ticks());
+                entry.setValue(new PropOffer(offer.name(), offer.ready(), offer.until(), true, null));
+            }
             return ended;
         });
     }
@@ -1236,6 +1255,7 @@ public final class HearthMod implements ModInitializer {
                 String detail = switch (response.kind()) {
                     case "approach" -> " after she walked closer";
                     case "held attention" -> " after she looked steadily at the object";
+                    case "received object" -> " after she took the offered object";
                     default -> "";
                 };
                 event(world, speaker, "care", "Gave Ember a reassuring touch" + detail + ".");
@@ -1858,9 +1878,13 @@ public final class HearthMod implements ModInitializer {
             }
             String invitation = shortText(order.comparison_invitation(), 45);
             String requested = referenceTarget(comparison, shortText(order.ask_for(), 65), spoken, order.audio(), invitation);
+            String reply = shortText(order.received_say(), 65);
+            VoiceLine receivedReply = offerProp && !reply.isEmpty() && order.received_audio() != null
+                    && !order.received_audio().isBlank()
+                ? new VoiceLine(reply, order.received_audio(), speechDuration(order.received_ticks())) : null;
             ViewPreparation preparation = visualTurn
                 ? new ViewPreparation(mara && order.guide_comparison(), invitation,
-                    order.invitation_audio(), speechDuration(order.invitation_ticks()), requested) : null;
+                    order.invitation_audio(), speechDuration(order.invitation_ticks()), requested, receivedReply) : null;
             dialogues.put(order.resident(), new Dialogue(spoken, place,
                 now + (prop.isEmpty() && display == null && label == null ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
@@ -2556,7 +2580,8 @@ public final class HearthMod implements ModInitializer {
             .map(resident -> resident.getName().getString()).toArray(String[]::new);
         double[] ear = {source.getX(), source.getEyeY(), source.getZ(), source.getYaw()};
         keep(new Event(tick, "Ember", "vocal", "Ember made a sound.", position(source.getEyePos()), audience, ear, voice));
-        if (tick <= maraWelcomesUntil && heldAttention == null && java.util.Arrays.asList(audience).contains("Mara")) {
+        if (tick <= maraWelcomesUntil && heldAttention == null && !propOffers.containsKey("Mara")
+                && java.util.Arrays.asList(audience).contains("Mara")) {
             HearthResident mara = residents(world).get("Mara");
             if (mara != null) encourage(world, mara, source);
         }

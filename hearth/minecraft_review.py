@@ -97,7 +97,11 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     heard_here = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
                   and event.get("ear") is not None}
     offered = {(event["who"], event["tick"]) for event in events if event.get("kind") == "offered object"} & heard_here
-    object_cues = {"showed", "showed display", "hand reference", "offered object"}
+    mara_shows = Counter(event["content"] for event in events if event["who"] == "Mara"
+                         and event["kind"] == "showed" and event["tick"] in audible)
+    mara_offers = {event["content"] for event in events if event["who"] == "Mara"
+                   and event["kind"] == "offered object" and ("Mara", event["tick"]) in offered}
+    object_cues = {"showed", "showed display", "hand reference", "offered object", "named handoff"}
     teaching_history = events if recent is None else recent
     cues = {(event["who"], event["tick"]): event for event in teaching_history
             if event.get("kind") in object_cues | {"compared", "counter view", "read label"} or (event.get("who") == "Mara"
@@ -161,6 +165,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                 flags.append("Mara’s speech did not reach Ember in this window.")
             elif not mara_grounded:
                 flags.append("Mara spoke within earshot without a confirmed shared view of an object or a reference to Ember’s hand.")
+            for item, count in mara_shows.items():
+                if count >= 3 and item not in mara_offers:
+                    flags.append(f"Mara showed {item} {count} times without holding it out for Ember to take.")
             for name, actor in residents.items():
                 if actor["can_walk"] is False:
                     flags.append(f"{name} cannot walk and may need food.")
@@ -183,6 +190,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "look_invitations": len(mara_invitations),
                      "display_in_view": len(shown_displays & audible),
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
+                     "offers_ended": kinds["Mara", "offer ended"],
                      "referred_to_ember_hand": len(referred_to_hand & audible),
                      "missed_hand_references": kinds["Mara", "hand reference missed"],
                      "reassurance": warmth, "exchanges": exchanges[-4:]},

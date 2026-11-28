@@ -337,11 +337,12 @@ class MinecraftSensesTest(TestCase):
             {"tick": 140, "who": "Mara", "kind": "speech", "content": "Carrot.", "ear": [0, 0, 0, 0]},
         ]
         self.assertEqual(shared_activity(events, "Mara", 150), {
-            "object": "red apple", "you_said": "Apple.", "seconds_ago": 2, "ember_then_did": ["Reached toward Mara."],
+            "object": "red apple", "kind": "showed display", "you_said": "Apple.", "seconds_ago": 2,
+            "already_offered": False, "times_on_this_object": 1, "ember_then_did": ["Reached toward Mara."],
         })
         events.append({"tick": 146, "who": "Mara", "kind": "put down", "content": "red apple"})
         self.assertTrue(shared_activity(events, "Mara", 150)["set_down"])
-        self.assertIsNone(shared_activity(events, "Mara", 411))
+        self.assertIsNone(shared_activity(events, "Mara", 591))
 
     def test_mara_cannot_seek_ember_in_reach_and_welcomes_attempts_during_play(self):
         class ResidentModel:
@@ -430,7 +431,39 @@ class MinecraftSensesTest(TestCase):
         word = (("Ember", "May have said: Apple."),)
         self.assertEqual(decision(model, mara, current, {"places": []}, word, (), {})["prop"], "Apple")
         request = (("Ember", "May have said: Let's go to the market."),)
-        self.assertEqual(decision(model, mara, current, {"places": []}, request, (), {})["visit"], "Market")
+        self.assertEqual(decision(model, mara, current, {"places": [{"name": "Market"}]}, request, (), {})["visit"], "Market")
+
+    def test_mara_moves_from_repeating_a_show_to_an_offer_then_lets_ember_handle_it(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.options = schema["properties"]["action"]["enum"]
+                return {"action": self.options[0], "say": "Apple. I heard your sound.", "invite": "Would you like to take the"}
+
+        model = ResidentModel()
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True, "object_in_hand": "Apple"}
+        town = {"places": []}
+        show = {"who": "Mara", "kind": "showed", "content": "Apple"}
+        speech = {**show, "kind": "speech", "content": "Apple.", "ear": [0, 0, 0, 0]}
+        events = [{**event, "tick": tick} for tick in (10, 200) for event in (show, speech)]
+        heard = (("Ember", "May have said: You have to say no to you, Cheers."),)
+        turn = decision(model, mara, current, town, heard, (), {}, True, shared_activity(events, "Mara", 285))
+        self.assertEqual(model.options, ["offer Apple for Ember to take"])
+        self.assertEqual((turn["prop"], turn["offer_prop"], turn["say"]), ("Apple", True, "Apple."))
+        self.assertEqual(turn["comparison_invitation"], "Want to take it?")
+        self.assertEqual(turn["received_say"], "You took the apple!")
+        self.assertFalse(turn["encourage"])
+        events.extend({**event, "tick": 300} for event in (show, speech, {**show, "kind": "offered object"}))
+        turn = decision(model, mara, current, town, heard, (), {}, False, shared_activity(events, "Mara", 655))
+        self.assertEqual(model.options, ["stay near Ember and give her a quiet turn"])
+        self.assertFalse(turn["say"] or turn["offer_prop"])
+        holding = {**current, "object_in_hand": "", "ember_visible_object": "Apple"}
+        turn = decision(model, mara, holding, town, (), (), {}, True, shared_activity(events, "Mara", 400))
+        self.assertEqual((turn["reference_hand"], turn["say"]), ("Apple", "Apple."))
+        events.extend({**event, "tick": 420} for event in ({**show, "kind": "hand reference"}, speech))
+        turn = decision(model, mara, holding, town, (), (), {}, True, shared_activity(events, "Mara", 485))
+        self.assertEqual(model.options, ["stay near Ember while she handles the object"])
+        self.assertFalse(turn["say"] or turn["reference_hand"])
 
     def test_mara_can_recover_a_missed_show_when_it_is_her_only_object(self):
         class ResidentModel:
@@ -521,7 +554,7 @@ class MinecraftSensesTest(TestCase):
 
     def test_presentation_invitation_and_label_are_prepared_as_separate_audio(self):
         def voice(_resident, text):
-            duration = {"Look over here.": 8000, "Apple.": 4000, "Look at these.": 8000,
+            duration = {"Look over here.": 8000, "Apple.": 4000, "Look at these.": 8000, "You took the apple!": 8000,
                         "Touch the apple.": 16000}[text]
             with BytesIO() as buffer:
                 with wave.open(buffer, "wb") as clip:
@@ -540,6 +573,10 @@ class MinecraftSensesTest(TestCase):
                                                    "comparison_invitation": "The apple is on the left.", "ask_for": "Apple"})
             self.assertEqual(request["comparison_invitation"], "Look at these.")
             self.assertTrue(request["invitation_audio"])
+            offer = prepare_turn(voice, prepared, {"resident": "Mara", "say": "Apple.", "offer_prop": True,
+                                                 "received_say": "You took the apple!"})
+            self.assertEqual((offer["received_say"], offer["received_ticks"]), ("You took the apple!", 10))
+            self.assertTrue((prepared / f"{offer['received_audio']}.wav").is_file())
 
     def test_mara_can_choose_and_end_an_outing_using_the_visible_state(self):
         class ResidentModel:

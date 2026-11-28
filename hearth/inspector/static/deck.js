@@ -613,6 +613,9 @@ function showReview(panel, review) {
     for (const [name, count] of Object.entries(review.shared_objects.offers_heard)) {
       measure(panel,`${name} held out an object and spoke`,count.toLocaleString());
     }
+    if (review.mara.offers_ended) {
+      measure(panel,"Mara’s offers that ended before Ember took the object",review.mara.offers_ended.toLocaleString());
+    }
     measure(panel,"Ember reached for and took an offered object",review.shared_objects.objects_ember_took.toLocaleString());
     if (review.shared_objects.ember_cupboard_takes != null) {
       measure(panel,"Items Ember took from barrels",review.shared_objects.ember_cupboard_takes.toLocaleString());
@@ -622,7 +625,7 @@ function showReview(panel, review) {
     }
   }
   const cues = {point:"pointed to", showed:"showed", "showed display":"showed", "offered object":"held out", "put down":"set down",
-    "read label":"read the label",
+    "read label":"read the label", "named handoff":"named the handoff of",
     compared:"compared", "counter view":"showed"};
   if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));
   for (const exchange of [...(review.mara.exchanges ?? [])].reverse()) {
