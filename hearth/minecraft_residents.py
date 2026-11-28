@@ -475,6 +475,16 @@ def count_portions(line, name, amount):
     return f"{number.capitalize()} {unit if amount == 1 else plural}."
 
 
+def describe_count_change(line, item, earlier, current):
+    before = count_portions("", item, earlier).removesuffix(".")
+    now = count_portions("", item, current).lower()
+    plain = f"{before} before. Now {now}"
+    if line.casefold() in {plain.casefold(), f"Earlier, {before.lower()}. Now {now}".casefold(),
+                          f"I saw {before.lower()} before. Now {now}".casefold()}:
+        return line
+    return plain
+
+
 def possible_requests(heard, local_names):
     requests = []
     for speaker, line in heard:
@@ -1260,6 +1270,18 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                             choices[action] = {
                                 "lookAt": key, "guide_comparison": True, "observed_servings": {item: number},
                             }
+                        before = current.get("earlier_serving_counts", {}).get(key)
+                        if before is None:
+                            continue
+                        for item in sorted(before.keys() | counts.keys()):
+                            number = counts.get(item, 0)
+                            previous = before.get(item, 0)
+                            if number == previous:
+                                continue
+                            action = f"recheck the {item} count at {key.removeprefix('Servings at ')}"
+                            counts_to_say[action] = (item, number)
+                            choices[action] = {"lookAt": key, "guide_comparison": True,
+                                               "observed_servings": {item: number}, "prior_servings": {item: previous}}
                 for key, label in labels.items():
                     choices[f"read the {label} tray label aloud"] = {"lookAt": key}
                 for display in named_displays:
@@ -1329,8 +1351,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             if serving_counts:
                 prompt += (
                     " For a count turn, say the current count of the item in the action, such as 'One apple, two apples.' "
-                    "Use visible_serving_counts and give her time to look at this row. Leave discussion of previous "
-                    "counts for another turn."
+                    "Use visible_serving_counts and give her time to look at this row. For a recheck, say the number "
+                    "you saw before and the number here now, such as 'Two apples before. Now one apple.' "
+                    "Choose a recheck if you noticed the portions changed and Ember can look with you."
                 )
             if "put on serving tray" in reachable_props:
                 prompt += " You can put something down on the tray and let Ember look or reach."
@@ -1345,7 +1368,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                            if key in actions), "")
             line = turn["say"].strip() if actions else ""
             if turn["action"] in counts_to_say:
-                line = count_portions(line, *counts_to_say[turn["action"]])
+                item, number = counts_to_say[turn["action"]]
+                line = (describe_count_change(line, item, actions["prior_servings"][item], number)
+                        if "prior_servings" in actions else count_portions(line, item, number))
             elif "ask_for" in actions:
                 noun = re.escape(target.casefold())
                 if not re.fullmatch(rf"(?:can|could|would) you touch the {noun}[?.]?", line.strip().casefold()):

@@ -665,6 +665,9 @@ function showReview(panel, review) {
     if (review.serving_checks.clear_counts != null) {
       measure(panel,"Counts with a clear view throughout the speech",review.serving_checks.clear_counts.toLocaleString());
     }
+    if (review.serving_checks.heard_rechecks != null) {
+      measure(panel,"Earlier and current counts Ember heard compared together",review.serving_checks.heard_rechecks.toLocaleString());
+    }
     for (const view of review.serving_checks.views ?? []) {
       const observed = view.observed === view.audible ? "" : ` · ${view.observed} ticks checked`;
       measure(panel,`${view.speaker} counting at ${view.table}`,`Clear view for ${view.clear} of ${view.audible} audible ticks${observed}`);
@@ -715,7 +718,8 @@ function showReview(panel, review) {
   const cues = {point:"pointed to", showed:"showed", "showed display":"showed", "offered object":"held out", "put down":"set down",
     "neighbor hand reference":"named the shared",
     "read label":"read the label", "named handoff":"named the handoff of",
-    compared:"compared", "counter view":"showed", "servings view":"showed the portions at", "counted portions":"counted portions at"};
+    compared:"compared", "counter view":"showed", "servings view":"showed the portions at", "counted portions":"counted portions at",
+    "rechecked count":"checked an earlier count at"};
   if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));
   for (const exchange of [...(review.mara.exchanges ?? [])].reverse()) {
     const cue = exchange.cue === "hand reference" ? `${exchange.speaker || "Mara"} named Ember’s` :

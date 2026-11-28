@@ -140,6 +140,24 @@ class MinecraftSensesTest(TestCase):
         decision(model, iona, {**current, "recent_neighbor_reference": "Apple"}, {"places": []}, (), (), {})
         self.assertFalse(model.actions)
 
+    def test_a_shared_count_can_recheck_a_residents_earlier_observation_even_when_none_remain(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                action = next(action for action in schema["properties"]["action"]["enum"]
+                              if action.startswith("recheck the Apple "))
+                return {"action": action, "say": "I think there are still two apples.", "invite": "Have a look."}
+
+        mara = next(actor for actor in PEOPLE if actor.name == "Mara")
+        table = f"Servings at {HALL_TABLE}"
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
+                   "visible_serving_counts": {table: {"Bread": 1}},
+                   "earlier_serving_counts": {table: {"Apple": 2, "Bread": 1}}}
+        turn = decision(ResidentModel(), mara, current, {"places": []}, (), (), {})
+        self.assertEqual(turn["lookAt"], table)
+        self.assertEqual(turn["prior_servings"], {"Apple": 2})
+        self.assertEqual(turn["observed_servings"], {"Apple": 0})
+        self.assertEqual(turn["say"], "Two apples before. Now zero apples.")
+
     def test_counting_turn_checks_that_the_line_actually_counts_the_chosen_food(self):
         self.assertEqual(count_portions("You took the bread!", "Apple", 2), "Two apples.")
         self.assertEqual(count_portions("Three apples.", "Apple", 2), "Two apples.")
@@ -1222,10 +1240,12 @@ class MinecraftSensesTest(TestCase):
                   "ear": [1, 2, 3, 4], "voice": "apple-clip"}
         observation = {"tick": 115, "who": "Iona", "kind": "count observation", "content": "East path table",
                        "countLook": {"saidAt": 110, "voice": "apple-clip", "visibility": [False, True, True, False, None]}}
-        events = [count, speech, observation]
+        recheck = {**count, "kind": "rechecked count", "content": "East path table {Apple=2} before, {Apple=1} now"}
+        events = [count, recheck, speech, observation]
         complete = review(previous, current, events, [], delivered_speech={"apple-clip"},
                           delivered_spans={"apple-clip": [1, 2]})["serving_checks"]
         self.assertEqual((complete["heard_counts"], complete["clear_counts"]), (1, 1))
+        self.assertEqual(complete["heard_rechecks"], 1)
         partial = review(previous, current, events, [], delivered_speech={"apple-clip"},
                          delivered_spans={"apple-clip": [1, 4]})["serving_checks"]
         self.assertEqual(partial["clear_counts"], 0)

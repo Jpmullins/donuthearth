@@ -157,7 +157,8 @@ public final class HearthMod implements ModInitializer {
     record CareReply(long bidTick, String bidKind, String during) {}
     record CountLook(long saidAt, String voice, Boolean[] visibility) {}
     record ServingLook(HearthResident speaker, String table, Map<String, Integer> count,
-                       java.util.List<DisplayEntity.ItemDisplayEntity> slots, CountLook look) {}
+                       java.util.List<DisplayEntity.ItemDisplayEntity> targets,
+                       java.util.List<DisplayEntity.ItemDisplayEntity> trayRow, CountLook look) {}
     record Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
                  String voice, ReferenceTrial referenceTrial, CareReply careReply, CountLook countLook) {
         Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
@@ -171,7 +172,7 @@ public final class HearthMod implements ModInitializer {
                  String comparison_invitation, String show_display, String tally_item, int tally_count, String outing,
                  boolean offer_prop, String invitation_audio, int invitation_ticks, String ask_for,
                  String received_say, String received_audio, int received_ticks, Long reply_to, String reply_kind,
-                 Map<String, Integer> observed_servings) {}
+                 Map<String, Integer> observed_servings, Map<String, Integer> prior_servings) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
                     boolean welcome, String audio, String prop, String handReference, DisplayPair comparison, int speechTicks,
                     ViewPreparation preparation, DisplayEntity.ItemDisplayEntity display, boolean withEmber,
@@ -235,6 +236,7 @@ public final class HearthMod implements ModInitializer {
         final String requested;
         final VoiceLine receivedReply;
         final Map<String, Integer> observedServings;
+        final Map<String, Integer> priorServings;
         BlockPos destination;
         boolean attempted;
         boolean invited;
@@ -242,7 +244,8 @@ public final class HearthMod implements ModInitializer {
         long propVisibleAt = -1;
 
         ViewPreparation(boolean guide, String invitation, String audio, int speechTicks, String requested,
-                        VoiceLine receivedReply, Map<String, Integer> observedServings) {
+                        VoiceLine receivedReply, Map<String, Integer> observedServings,
+                        Map<String, Integer> priorServings) {
             this.guide = guide;
             this.invitation = invitation;
             this.audio = audio;
@@ -250,6 +253,7 @@ public final class HearthMod implements ModInitializer {
             this.requested = requested;
             this.receivedReply = receivedReply;
             this.observedServings = observedServings;
+            this.priorServings = priorServings;
         }
     }
     static final class ComparisonChoice {
@@ -469,7 +473,7 @@ public final class HearthMod implements ModInitializer {
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
                                 "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
                                 false, false, null, null, null, null, 0, false, "", "", "", -1, "", false, null, 0, "",
-                                "", null, 0, null, null, null)) ? 1 : 0))))));
+                                "", null, 0, null, null, null, null)) ? 1 : 0))))));
     }
 
     private boolean hearthBody(LivingEntity entity) {
@@ -917,14 +921,17 @@ public final class HearthMod implements ModInitializer {
                 if (table != null) {
                     boolean fullRowVisible = counterVisible(world, speaker, trayRow);
                     if (observedServings != null) {
-                        if (fullRowVisible && !marketCounts(trayRow).entrySet().containsAll(observedServings.entrySet())) {
+                        if (fullRowVisible && !matchesServingCount(trayRow, observedServings)) {
                             finishViewGuide(world, speaker, ember, turn.preparation(), true);
                             event(world, speaker, "servings changed", table.name());
                             dialogues.remove(name);
                             continue;
                         }
-                        countTargets = trayRow.stream().filter(slot -> !slot.getItemStack().isEmpty()
-                            && observedServings.containsKey(itemName(slot))).toList();
+                        // To establish absence, Ember needs a view of all the places a portion could be.
+                        if (!observedServings.containsValue(0)) {
+                            countTargets = trayRow.stream().filter(slot -> !slot.getItemStack().isEmpty()
+                                && observedServings.containsKey(itemName(slot))).toList();
+                        }
                     }
                     if (!prepareViewing(world, speaker, ember, countTargets.stream().map(slot -> slot.getPos()).toList(),
                             36, true, turn.preparation()) || !fullRowVisible) continue;
@@ -996,8 +1003,13 @@ public final class HearthMod implements ModInitializer {
                     speaker.swingHand(Hand.MAIN_HAND);
                     event(world, speaker, observedServings == null ? "servings view" : "counted portions",
                         table.name() + " " + (observedServings == null ? marketCounts(trayRow) : observedServings));
+                    var priorServings = turn.preparation().priorServings;
+                    if (priorServings != null && observedServings != null) {
+                        event(world, speaker, "rechecked count",
+                            table.name() + " " + priorServings + " before, " + observedServings + " now");
+                    }
                     if (observedServings != null && turn.audio() != null && !turn.audio().isBlank()) {
-                        servingLook = new ServingLook(speaker, table.name(), observedServings, countTargets,
+                        servingLook = new ServingLook(speaker, table.name(), observedServings, countTargets, trayRow,
                             new CountLook(now, turn.audio(), new Boolean[turn.speechTicks() + 4]));
                         observeServingLook(world, ember);
                     }
@@ -1178,8 +1190,9 @@ public final class HearthMod implements ModInitializer {
         if (ember == null || !ember.isAlive()) return;
         Vec3d eye = ember.getEyePos();
         Vec3d facing = ember.getRotationVec(1);
-        boolean clear = unobstructedView(ember) && marketCounts(check.slots()).equals(check.count())
-            && check.slots().stream().allMatch(slot -> !slot.isRemoved() && ember.squaredDistanceTo(slot) <= 36
+        boolean clear = unobstructedView(ember) && matchesServingCount(check.trayRow(), check.count())
+            && matchesServingCount(check.targets(), check.count())
+            && check.targets().stream().allMatch(slot -> !slot.isRemoved() && ember.squaredDistanceTo(slot) <= 36
                 && inCameraFrame(world, ember, eye, facing, slot.getPos()) && clearOfBodies(world, ember, eye, slot.getPos()));
         look.visibility()[(int)offset] = clear;
     }
@@ -2217,7 +2230,7 @@ public final class HearthMod implements ModInitializer {
             ViewPreparation preparation = visualTurn
                 ? new ViewPreparation(mara && order.guide_comparison(), invitation,
                     order.invitation_audio(), speechDuration(order.invitation_ticks()), requested, receivedReply,
-                    order.observed_servings()) : null;
+                    order.observed_servings(), order.prior_servings()) : null;
             dialogues.put(order.resident(), new Dialogue(spoken, place,
                 now + (prop.isEmpty() && display == null && label == null ? 500 : PROP_PRESENTATION_TICKS), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
@@ -2518,6 +2531,11 @@ public final class HearthMod implements ModInitializer {
             if (!item.isEmpty()) counts.merge(item.getName().getString(), item.getCount(), Integer::sum);
         }
         return counts;
+    }
+
+    private static boolean matchesServingCount(java.util.List<DisplayEntity.ItemDisplayEntity> slots, Map<String, Integer> expected) {
+        var actual = marketCounts(slots);
+        return expected.entrySet().stream().allMatch(entry -> actual.getOrDefault(entry.getKey(), 0).equals(entry.getValue()));
     }
 
     private Tally readTally(ServerWorld world) {

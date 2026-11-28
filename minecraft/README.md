@@ -44,6 +44,8 @@ For a direct spoken choice such as “Could you touch the red apple?”, the res
 
 The East shelter has a public cupboard, a serving table, and comparison stands. The sign records the opening number of portions, which can differ from the number still on the table. The Shelter Ledger gives examples of counting, checking a claim, and telling an invented story. Iona, Nell, and Idris take turns hosting. The Run review shows the variety of things named during recent visible exchanges.
 
+A resident who has seen the portions change can tell Ember what they saw earlier and what is on the table now. The resident rechecks the current quantity on the real trays before speaking. If a food has run out, the resident waits until Ember can see the whole row, including the empty places. The Run review logs these comparisons of earlier and current observations separately.
+
 `function hearth:lighting` adds lanterns in the houses and along the east lanes of an existing save. Residents wait until Ember can see the physical scene before a visual presentation. At a barrel, Ember can reach with an empty hand to take one real item from the front of its stock. With an occupied hand, she can put one item back if there is room. The Deck counts these transfers separately from eating.
 
 ## Observe and connect a learner
