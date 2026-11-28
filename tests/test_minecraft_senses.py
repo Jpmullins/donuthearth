@@ -1214,6 +1214,29 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(review(before, {**now, "diagnostics": [[110, 118]]}, [speech], [],
                                 delivered_speech={"reply"})["mara"]["heard_replies"], 0)
 
+    def test_count_view_checks_the_audible_span_for_the_same_recording(self):
+        previous = {"world": {"tick": 100}, "learner": {}}
+        current = {"world": {"tick": 150}, "learner": {}, "observer_age": 0}
+        count = {"tick": 110, "who": "Iona", "kind": "counted portions", "content": "East path table {Apple=1}"}
+        speech = {"tick": 110, "who": "Iona", "kind": "speech", "content": "One apple.",
+                  "ear": [1, 2, 3, 4], "voice": "apple-clip"}
+        observation = {"tick": 115, "who": "Iona", "kind": "count observation", "content": "East path table",
+                       "countLook": {"saidAt": 110, "voice": "apple-clip", "visibility": [False, True, True, False, None]}}
+        events = [count, speech, observation]
+        complete = review(previous, current, events, [], delivered_speech={"apple-clip"},
+                          delivered_spans={"apple-clip": [1, 2]})["serving_checks"]
+        self.assertEqual((complete["heard_counts"], complete["clear_counts"]), (1, 1))
+        partial = review(previous, current, events, [], delivered_speech={"apple-clip"},
+                         delivered_spans={"apple-clip": [1, 4]})["serving_checks"]
+        self.assertEqual(partial["clear_counts"], 0)
+        self.assertEqual({key: partial["views"][0][key] for key in ("clear", "observed", "audible")},
+                         {"clear": 2, "observed": 3, "audible": 4})
+        unrelated = review(previous, current, events, [], delivered_spans={"another-clip": [1, 2]})["serving_checks"]
+        self.assertEqual(unrelated["views"], [])
+        tested = review(previous, {**current, "diagnostics": [[108, 112]]}, events, [],
+                        delivered_spans={"apple-clip": [1, 2]})["serving_checks"]
+        self.assertEqual(tested["views"], [])
+
     def test_shared_objects_count_distinct_residents_ember_could_see_and_hear(self):
         previous = {"world": {"tick": 0}, "learner": {}}
         current = {"world": {"tick": 60, "ember": [0, 0, 0]}, "learner": {}, "observer_age": 1}

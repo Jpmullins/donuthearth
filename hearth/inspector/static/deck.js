@@ -658,9 +658,16 @@ function showReview(panel, review) {
     measure(panel,"Market displays that missed Ember’s view",review.market_checks.missed.toLocaleString());
   }
   if (review.serving_checks) {
-    measure(panel,"Talk about a table in Ember’s view",review.serving_checks.heard.toLocaleString());
+    measure(panel,"Table presentations that began in Ember’s view",review.serving_checks.heard.toLocaleString());
     if (review.serving_checks.heard_counts != null) {
-      measure(panel,"Verified counts Ember heard while looking at the table",review.serving_checks.heard_counts.toLocaleString());
+      measure(panel,"Counts delivered to Ember’s ears",review.serving_checks.heard_counts.toLocaleString());
+    }
+    if (review.serving_checks.clear_counts != null) {
+      measure(panel,"Counts with a clear view throughout the speech",review.serving_checks.clear_counts.toLocaleString());
+    }
+    for (const view of review.serving_checks.views ?? []) {
+      const observed = view.observed === view.audible ? "" : ` · ${view.observed} ticks checked`;
+      measure(panel,`${view.speaker} counting at ${view.table}`,`Clear view for ${view.clear} of ${view.audible} audible ticks${observed}`);
     }
     if (review.serving_checks.changed) {
       measure(panel,"Counts withheld because the portions changed",review.serving_checks.changed.toLocaleString());

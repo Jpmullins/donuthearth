@@ -58,7 +58,8 @@ def sample(runs: Path) -> dict:
 
 
 def review(previous: dict, current: dict, events: list[dict], turns: list[dict], *,
-           recent: list[dict] | None = None, delivered_speech: set[str] | None = None) -> dict:
+           recent: list[dict] | None = None, delivered_speech: set[str] | None = None,
+           delivered_spans: dict[str, list[int]] | None = None) -> dict:
     world = current["world"]
     tick = world.get("tick", 0)
     prior_tick = previous["world"].get("tick", tick)
@@ -116,6 +117,18 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                    and event["kind"] == "offered object" and ("Mara", event["tick"]) in offered}
     object_cues = {"showed", "showed display", "hand reference", "neighbor hand reference", "offered object", "named handoff"}
     teaching_history = events if recent is None else recent
+    count_views = []
+    for event in teaching_history:
+        if event["kind"] != "count observation" or not (look := event.get("countLook")):
+            continue
+        span = (delivered_spans or {}).get(look["voice"])
+        if not span or not outside_diagnostics({"tick": look["saidAt"]}, diagnostics):
+            continue
+        first, last = span
+        visible = look["visibility"][first:last + 1]
+        count_views.append({"tick": event["tick"], "said_at": look["saidAt"], "speaker": event["who"],
+                            "table": event["content"], "clear": visible.count(True),
+                            "observed": len(visible) - visible.count(None), "audible": last - first + 1})
     mara_replies = [
         {"tick": event["tick"], "said": event["content"], **event["careReply"]}
         for event in teaching_history
@@ -252,6 +265,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                                "heard_counts": sum((event["who"], event["tick"]) in counted_portions
                                                    for event in events if event["kind"] == "speech"
                                                    and event.get("voice") in (delivered_speech or ())),
+                               "clear_counts": sum(view["tick"] > prior_tick and view["clear"] == view["audible"]
+                                                   for view in count_views),
+                               "views": count_views[-3:],
                                "changed": sum(count for (_, kind), count in kinds.items() if kind == "servings changed"),
                                "placements": [{"who": event["who"], "content": event["content"]}
                                               for event in serving_placements[-3:]],
@@ -301,7 +317,9 @@ def main() -> None:
         windows = review(previous, current, [event for event in recent if event["tick"] > after],
                          entries_since(args.resident_log, after),
                          recent=[event for event in recent if event["tick"] > after - 3600],
-                         delivered_speech={receipt["voice"] for receipt in receipts if receipt.get("voice")})
+                         delivered_speech={receipt["voice"] for receipt in receipts if receipt.get("voice")},
+                         delivered_spans={receipt["voice"]: receipt["audible_ticks"] for receipt in receipts
+                                          if receipt.get("voice") and receipt.get("audible_ticks")})
         last_meal = most_recent_meal(recent, last_meal, windows["tick"], current.get("diagnostics", []))
         windows["food"]["latest_ember_meal"] = last_meal
         report = json.dumps(windows)

@@ -130,6 +130,7 @@ public final class HearthMod implements ModInitializer {
     private long maraWelcomesUntil = -1;
     private SharedAttention sharedAttention;
     private HeldAttention heldAttention;
+    private ServingLook servingLook;
     private final Map<String, PropOffer> propOffers = new HashMap<>();
     private ComparisonChoice comparisonChoice;
     private final Map<String, Meal> errands = new HashMap<>();
@@ -154,11 +155,14 @@ public final class HearthMod implements ModInitializer {
     record ReferenceTrial(long askedAt, String requested, String targetSide, String first, String second,
                           String lookedAt, String reachedFor, String outcome, int visibleChecks) {}
     record CareReply(long bidTick, String bidKind, String during) {}
+    record CountLook(long saidAt, String voice, Boolean[] visibility) {}
+    record ServingLook(HearthResident speaker, String table, Map<String, Integer> count,
+                       java.util.List<DisplayEntity.ItemDisplayEntity> slots, CountLook look) {}
     record Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
-                 String voice, ReferenceTrial referenceTrial, CareReply careReply) {
+                 String voice, ReferenceTrial referenceTrial, CareReply careReply, CountLook countLook) {
         Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
               String voice) {
-            this(tick, who, kind, content, origin, audience, ear, voice, null, null);
+            this(tick, who, kind, content, origin, audience, ear, voice, null, null, null);
         }
     }
     record Order(String resident, String goal, String visit, String say, String carry, String lookAt, String note,
@@ -569,6 +573,9 @@ public final class HearthMod implements ModInitializer {
 
     private void update(MinecraftServer server) {
         if (atlas == null) return;
+        if (servingLook != null && !server.getTickManager().isFrozen()) {
+            observeServingLook(server.getOverworld(), server.getPlayerManager().getPlayer(learner));
+        }
         if (server.getTicks() % 10 != 0) {
             if (heldAttention != null && !server.getTickManager().isFrozen()) {
                 observeHeldAttention(server.getOverworld(), server.getPlayerManager().getPlayer(learner));
@@ -989,6 +996,11 @@ public final class HearthMod implements ModInitializer {
                     speaker.swingHand(Hand.MAIN_HAND);
                     event(world, speaker, observedServings == null ? "servings view" : "counted portions",
                         table.name() + " " + (observedServings == null ? marketCounts(trayRow) : observedServings));
+                    if (observedServings != null && turn.audio() != null && !turn.audio().isBlank()) {
+                        servingLook = new ServingLook(speaker, table.name(), observedServings, countTargets,
+                            new CountLook(now, turn.audio(), new Boolean[turn.speechTicks() + 4]));
+                        observeServingLook(world, ember);
+                    }
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 speak(world, speaker, turn.line(), turn.audio(), turn.speechTicks());
                 // Keep the raised prop visible while the buffered speech actually reaches Ember.
@@ -1026,7 +1038,8 @@ public final class HearthMod implements ModInitializer {
         Vec3d facing = ember.getRotationVec(1);
         boolean allVisible = (market || !ember.hasVehicle()) && canHear(speaker, ember) && targets.stream()
             .allMatch(target -> ember.squaredDistanceTo(target) <= rangeSquared && (market
-                ? inCameraFrame(world, ember, eye, facing, target) : inView(world, ember, target)));
+                ? inCameraFrame(world, ember, eye, facing, target) : inView(world, ember, target))
+                && clearOfBodies(world, ember, eye, target));
         if (allVisible) return true;
         Vec3d center = targets.stream().reduce(Vec3d.ZERO, Vec3d::add).multiply(1.0 / targets.size());
         if (preparation.guide && !preparation.attempted && (ember.getVehicle() == speaker || canSeeEmber(speaker, ember))
@@ -1145,6 +1158,32 @@ public final class HearthMod implements ModInitializer {
                              RaycastContext.FluidHandling.NONE, viewer)).getType() == HitResult.Type.MISS;
     }
 
+    private static boolean clearOfBodies(ServerWorld world, LivingEntity viewer, Vec3d eye, Vec3d target) {
+        return world.getOtherEntities(viewer, new Box(eye, target).expand(0.1), body -> body instanceof LivingEntity
+            && !body.isSpectator() && !body.isInvisible()
+            && (body.getBoundingBox().contains(eye) || body.getBoundingBox().raycast(eye, target).isPresent())).isEmpty();
+    }
+
+    private void observeServingLook(ServerWorld world, ServerPlayerEntity ember) {
+        var check = servingLook;
+        var look = check.look();
+        long now = world.getTime();
+        long offset = now - look.saidAt();
+        if (offset < 0 || offset >= look.visibility().length) {
+            keep(new Event(now, check.speaker().getName().getString(), "count observation", check.table(),
+                position(check.speaker().getEyePos()), new String[0], null, null, null, null, look));
+            servingLook = null;
+            return;
+        }
+        if (ember == null || !ember.isAlive()) return;
+        Vec3d eye = ember.getEyePos();
+        Vec3d facing = ember.getRotationVec(1);
+        boolean clear = unobstructedView(ember) && marketCounts(check.slots()).equals(check.count())
+            && check.slots().stream().allMatch(slot -> !slot.isRemoved() && ember.squaredDistanceTo(slot) <= 36
+                && inCameraFrame(world, ember, eye, facing, slot.getPos()) && clearOfBodies(world, ember, eye, slot.getPos()));
+        look.visibility()[(int)offset] = clear;
+    }
+
     private static boolean showableDisplay(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
                                            DisplayEntity.ItemDisplayEntity display) {
         return ember.squaredDistanceTo(display) <= 20.25 && speaker.canSee(display)
@@ -1154,7 +1193,8 @@ public final class HearthMod implements ModInitializer {
     private static boolean displayInFrame(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
                                           DisplayEntity.ItemDisplayEntity display) {
         return ember.squaredDistanceTo(display) <= 20.25 && speaker.canSee(display)
-            && inCameraFrame(world, ember, ember.getEyePos(), ember.getRotationVec(1), display.getPos());
+            && inCameraFrame(world, ember, ember.getEyePos(), ember.getRotationVec(1), display.getPos())
+            && clearOfBodies(world, ember, ember.getEyePos(), display.getPos());
     }
 
     private DisplayPair findComparison(ServerWorld world, HearthResident resident, ServerPlayerEntity ember,
@@ -1186,7 +1226,7 @@ public final class HearthMod implements ModInitializer {
 
     private static boolean canReachInView(ServerWorld world, ServerPlayerEntity ember, DisplayEntity.ItemDisplayEntity item) {
         return !ember.hasVehicle() && unobstructedView(ember) && ember.squaredDistanceTo(item) <= REFERENCE_REACH_SQUARED
-            && inView(world, ember, item.getPos());
+            && inView(world, ember, item.getPos()) && clearOfBodies(world, ember, ember.getEyePos(), item.getPos());
     }
 
     private static String itemName(DisplayEntity.ItemDisplayEntity item) {
@@ -1228,7 +1268,7 @@ public final class HearthMod implements ModInitializer {
         var trial = new ReferenceTrial(choice.askedAt, choice.requested, choice.targetSide,
             choice.firstName, choice.secondName, choice.lookedAt, reachedFor, outcome, choice.visibleChecks);
         keep(new Event(world.getTime(), choice.speaker.getName().getString(), "reference trial", outcome,
-            position(choice.speaker.getPos()), new String[0], null, null, trial, null));
+            position(choice.speaker.getPos()), new String[0], null, null, trial, null, null));
     }
 
     private void observeComparisonReach(ServerPlayerEntity ember, BlockPos support) {
@@ -2943,7 +2983,7 @@ public final class HearthMod implements ModInitializer {
             new double[] {ember.getX(),ember.getEyeY(),ember.getZ(),ember.getYaw()} : null;
         if (ear != null) emberConversationUntil = speakingUntil.get(source.getName().getString()) + 20;
         keep(new Event(world.getTime(), source.getName().getString(), kind, content,
-            position(source.getEyePos()), hearers, ear, audio, null, careReply));
+            position(source.getEyePos()), hearers, ear, audio, null, careReply, null));
     }
 
     private void vocalize(ServerPlayerEntity source, VocalPulse pulse) {
