@@ -171,7 +171,7 @@ async function loadMinecraft() {
       return;
     }
     if (view !== "minecraft") return;
-    const {atlas,state,senses,capture,learner,stamina,review} = game;
+    const {atlas,state,senses,capture,learner,stamina,review,recognition} = game;
     const ember = state.ember;
     readout({tick:state.tick, playing:!state.paused, place:`${state.season} · ${state.phase}`,
       activity:ember ? "In Hearth" : "Awaiting client",hearing:ember ? "Nearby speech" : "Awaiting input"});
@@ -207,7 +207,7 @@ async function loadMinecraft() {
     $("minecraft-listen").disabled = !ember;
     $("minecraft-voice").hidden = !game.vocal;
     queueHeard(senses?.heard_sequence);
-    showLearner($("minecraft-learner"),learner);
+    showLearner($("minecraft-learner"),learner,recognition);
     const counter = state.market_counter;
     $("market-observer").hidden = !counter;
     if (counter) {
@@ -388,7 +388,7 @@ function measure(parent, label, value) {
   parent.append(row);
 }
 
-function showLearner(panel, learner) {
+function showLearner(panel, learner, recognition) {
   panel.replaceChildren();
   if (!learner) {
     panel.append(text("p","Waiting for Ember’s first learning checkpoint."));
@@ -514,6 +514,19 @@ function showLearner(panel, learner) {
   }
   if (learner.parameters) measure(panel,"Trainable parameters",learner.parameters.toLocaleString());
   if (learner.replayed > 0) measure(panel,"Warm-up transitions from earlier experience",learner.replayed.toLocaleString());
+  const acoustic = recognition?.sensory_transfer?.acoustic_contour;
+  if (acoustic?.tested) {
+    panel.append(text("h4","Offline name-matching test"));
+    measure(panel,"Repeated names matched by sound alone",`${acoustic.correct} / ${acoustic.tested}`);
+    for (const [model, label] of [["utterance_mean", "New recording matched to its scene"],
+                                 ["recurring_sound", "New recording matched to its scene after practice with repeated sounds"]]) {
+      const scores = recognition.runs.filter(run => run.model === model).map(run => run.spoken_object_transfer);
+      if (!scores.length || !scores[0].tested) continue;
+      const counts = scores.map(score => score.correct);
+      const low = Math.min(...counts), high = Math.max(...counts);
+      measure(panel,label,`${low === high ? low : `${low}–${high}`} / ${scores[0].tested} across ${scores.length} runs · Chance 50%`);
+    }
+  }
 }
 
 function showReview(panel, review) {
@@ -961,7 +974,7 @@ async function paintMindHearing(sequence) {
   }
 }
 
-function paintMindObservation({state,senses,capture,learner,vocal}) {
+function paintMindObservation({state,senses,capture,learner,vocal,recognition}) {
   const config = learner?.architecture;
   const sizes = learner?.motor_sizes;
   const fields = {...config, heads:learner?.attention_heads,
@@ -978,9 +991,9 @@ function paintMindObservation({state,senses,capture,learner,vocal}) {
   $("mind-tick").textContent = state.tick?.toLocaleString() ?? "—";
   $("mind-frame").textContent = senses?.frame?.toLocaleString() ?? "—";
   $("mind-updates").textContent = learner?.updates?.toLocaleString() ?? "—";
-  const checkpoint = JSON.stringify(learner);
+  const checkpoint = JSON.stringify([learner,recognition]);
   if (checkpoint !== mindCheckpoint) {
-    showLearner($("minecraft-mind-status"),learner);
+    showLearner($("minecraft-mind-status"),learner,recognition);
     mindCheckpoint = checkpoint;
   }
   if (mindStage === "vision") paintMindPicture(senses,capture);

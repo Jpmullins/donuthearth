@@ -152,8 +152,8 @@ class SceneSound(nn.Module):
 
 
 @torch.no_grad()
-def ambiguous_pairs(examples: list[Encounter], device: torch.device) -> Tensor:
-    """Find pairs for which the recordings give no reliable evidence of a mismatch."""
+def recording_relationships(examples: list[Encounter], device: torch.device) -> tuple[Tensor, Tensor]:
+    """Find ambiguous comparisons and short sounds that recur on separate occasions."""
     windows = [example.hearing_window for example in examples]
     starts, ends = torch.tensor([window or (-1, -1) for window in windows], device=device).unbind(1)
     known = starts.ge(0) & ends.ge(starts)
@@ -168,12 +168,31 @@ def ambiguous_pairs(examples: list[Encounter], device: torch.device) -> Tensor:
     contours = F.normalize((contours - contours.mean(-1, keepdim=True)).flatten(1), dim=1)
     similarity = contours @ contours.T
     agreement = similarity * lengths[:, None].minimum(lengths) / lengths[:, None].maximum(lengths).clamp_min(1)
-    return (overlaps | agreement.ge(0.82)).fill_diagonal_(False)
+    similar = agreement.ge(0.82)
+    short = lengths.le(200)
+    separate = known[:, None] & known & (starts[:, None] - starts).abs().ge(45) & ~overlaps
+    recurrent = similar & short[:, None] & short & separate
+    return (overlaps | similar).fill_diagonal_(False), recurrent
 
 
-def alignment_loss(scores: Tensor, ambiguous: Tensor) -> Tensor:
-    logits = (scores * 12).masked_fill(ambiguous, -torch.inf)
+def ambiguous_pairs(examples: list[Encounter], device: torch.device) -> Tensor:
+    """Find pairs for which the recordings give no reliable evidence of a mismatch."""
+    return recording_relationships(examples, device)[0]
+
+
+def alignment_loss(scores: Tensor, ambiguous: Tensor, recurrent: Tensor | None = None) -> Tensor:
+    excluded = ambiguous if recurrent is None else ambiguous & ~recurrent
+    logits = (scores * 12).masked_fill(excluded, -torch.inf)
     own_scenes = torch.arange(scores.size(0), device=scores.device)
+    if recurrent is not None:
+        loss = 0
+        for values, repeats in ((logits, recurrent), (logits.T, recurrent.T)):
+            log_probabilities = values.log_softmax(dim=1)
+            matched = -log_probabilities.diag()
+            count = repeats.sum(1)
+            other_occurrences = -log_probabilities.masked_fill(~repeats, 0).sum(1) / count.clamp_min(1)
+            loss += torch.where(count > 0, 0.75 * matched + 0.25 * other_occurrences, matched).mean()
+        return 0.5 * loss
     return 0.5 * (F.cross_entropy(logits, own_scenes) + F.cross_entropy(logits.T, own_scenes))
 
 

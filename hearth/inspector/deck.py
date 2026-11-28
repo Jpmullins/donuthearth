@@ -146,8 +146,13 @@ def handler(services, access, runs):
                             review = json.loads((minecraft / "review.json").read_text())
                         except (OSError, json.JSONDecodeError):
                             review = None
+                        try:
+                            recognition = json.loads((learner.parent / "sound-reference-evaluation.json").read_text())
+                        except (OSError, json.JSONDecodeError):
+                            recognition = None
                         self.json({"state":world,"atlas":atlas,"senses":sensed,"capture":capture,"learner":learning,
-                                   "vocal": (minecraft / "vocal.wav").is_file(), "stamina": stamina, "review": review})
+                                   "vocal": (minecraft / "vocal.wav").is_file(), "stamina": stamina, "review": review,
+                                   "recognition": recognition})
                     except (OSError, json.JSONDecodeError):
                         self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "The Hearth Minecraft observer is offline")
             elif self.path == "/api/minecraft/view":

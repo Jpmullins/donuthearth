@@ -16,7 +16,7 @@ from hearth.minecraft_ember import (HEARING_DELAY, Ears, Moment, action_examples
                                    expand_action_tensor, experiences, heard_then_felt_starts)
 from hearth.minecraft_grounding import (
     Encounter, SceneSound, VocalGrounding, alignment_loss, ambiguous_pairs, encode_scene_sound, match_scores,
-    print_while_listening, rehearsal_excerpts, scene_while_listening,
+    print_while_listening, recording_relationships, rehearsal_excerpts, scene_while_listening,
 )
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
 from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SIDE_CONTACT, SUPPORTED, AcousticOutcome,
@@ -219,6 +219,23 @@ class MinecraftSensesTest(TestCase):
         self.assertGreater(scores.grad[~(mask | torch.eye(4, dtype=torch.bool))].abs().sum(), 0)
         self.assertEqual(match_scores(scores.detach(), mask)["scene_to_sound"], 4)
         self.assertLess(match_scores(scores.detach())["scene_to_sound"], 4)
+
+    def test_repeated_sounds_link_only_separate_timed_encounters(self):
+        view = np.zeros((3, 3, 2, 2))
+        tones = np.tile(np.linspace(0, 1, 96, dtype=np.float32), (48, 1))
+        examples = [Encounter(view, tones, hearing_window=(10, 30)),
+                    Encounter(view, tones, hearing_window=(120, 140)),
+                    Encounter(view, tones[::-1, ::-1].copy(), hearing_window=(15, 32)),
+                    Encounter(view, tones)]
+        ambiguous, recurrent = recording_relationships(examples, torch.device("cpu"))
+        self.assertEqual(recurrent.nonzero().tolist(), [[0, 1], [1, 0]])
+        self.assertTrue(ambiguous[0, 2])
+        self.assertTrue(ambiguous[0, 3])
+        fitted = torch.eye(4).requires_grad_()
+        alignment_loss(fitted, ambiguous, recurrent).backward()
+        self.assertTrue(torch.isfinite(fitted.grad).all())
+        self.assertLess(float(fitted.grad[0, 1]), 0)
+        self.assertEqual(float(fitted.grad[0, 2]), 0)
 
     def test_action_examples_use_acknowledged_efforts_at_the_next_observation(self):
         view = torch.arange(16, dtype=torch.float32).reshape(1, 4, 4)
