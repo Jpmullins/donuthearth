@@ -189,6 +189,15 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                                ("attention", "gesture", "vocal", "comparison reach", "comparison gaze")}}
 
 
+def most_recent_meal(events: list[dict], previous: dict | None, tick: int, diagnostics: list[list[int]]) -> dict | None:
+    candidates = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "self meal"]
+    if previous:
+        candidates.append(previous)
+    latest = max((event for event in candidates if event["tick"] <= tick and outside_diagnostics(event, diagnostics)),
+                 key=lambda event: event["tick"], default=None)
+    return {"tick": latest["tick"], "content": latest["content"]} if latest is not None else None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=Path, default=Path("runs"))
@@ -200,6 +209,7 @@ def main() -> None:
         parser.error("The interval and review count must be positive")
     home = args.runs / "minecraft-world/config/hearth"
     previous = sample(args.runs)
+    last_meal = read_object(home / "review.json").get("food", {}).get("latest_ember_meal")
     completed = 0
     while args.windows is None or completed < args.windows:
         sleep(args.interval)
@@ -210,9 +220,12 @@ def main() -> None:
         if current["world"].get("tick", 0) < after:
             previous = current
             after = 0
-        recent = entries_since(home / "events.jsonl", max(0, after - 3600))
+        recent = entries_since(home / "events.jsonl", max(0, after - 3600) if completed else 0)
         windows = review(previous, current, [event for event in recent if event["tick"] > after],
-                         entries_since(args.resident_log, after), recent=recent)
+                         entries_since(args.resident_log, after),
+                         recent=[event for event in recent if event["tick"] > after - 3600])
+        last_meal = most_recent_meal(recent, last_meal, windows["tick"], current.get("diagnostics", []))
+        windows["food"]["latest_ember_meal"] = last_meal
         report = json.dumps(windows)
         stage = home / "review.tmp"
         stage.write_text(report + "\n")

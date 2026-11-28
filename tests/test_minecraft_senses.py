@@ -20,7 +20,7 @@ from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SID
                                   ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, SHORT_PRINT_BYTES, Senses,
                                   VISION_SIZE, hand_policy, native_resolution, policy_choices, policy_statistics)
 from hearth.minecraft_residents import decision, interpretation, last_meal, local_hearing, prepare_turn, shared_activity, spatial_audio
-from hearth.minecraft_review import review
+from hearth.minecraft_review import most_recent_meal, review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     save, side_pressure, voice_effort)
 from hearth.minecraft_world import EAST_SHELTER, export
@@ -472,6 +472,14 @@ class MinecraftSensesTest(TestCase):
         result = review(previous, current, events, [])
         self.assertEqual(result["shared_objects"]["ember_cupboard_takes"], 1)
         self.assertEqual(result["food"]["ember_meals"], [])
+
+    def test_latest_independent_meal_survives_review_windows_and_excludes_diagnostics(self):
+        latest = {"tick": 30, "content": "Ate Apple."}
+        events = [{"who": "Mara", "kind": "feeding", "tick": 34, "content": "Fed Ember Bread."},
+                  {"who": "Ember", "kind": "self meal", "tick": 35, "content": "Ate Carrot."}]
+        self.assertEqual(most_recent_meal(events, latest, 40, [[35, 36]]), latest)
+        self.assertEqual(most_recent_meal(events, latest, 40, []), {"tick": 35, "content": "Ate Carrot."})
+        self.assertIsNone(most_recent_meal([], latest, 10, []))
 
     def test_review_does_not_count_an_invitation_to_look_as_a_presentation(self):
         previous = {"world": {"tick": 0}, "learner": {}}
