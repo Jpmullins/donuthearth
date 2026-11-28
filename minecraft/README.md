@@ -26,6 +26,8 @@ To add the grounded meadow and stone boundary to an existing town, regenerate th
 
 `function hearth:community_pantries` adds stocked public cupboards at the Workshop, Market, Kitchen, Library, School, and Garden. Run `function hearth:repair_floors` to fill gaps in the walking surface of an older save. Hearth's foundation is protected from learner mining, while actions above ground run through the usual Minecraft mechanics.
 
+New lives begin beside Mara in the Square play court. The court keeps early shared activity close enough for looking, moving, and taking vocal turns. It has real food, displays, signs, and an open entrance with a turn that Ember can learn to navigate. After updating an older save's data pack, `function hearth:play_court` adds the court to the Square.
+
 ## Observe and connect a learner
 
 Open the Hearth Observation Deck. When it finds the Minecraft server’s observer state, it uses Minecraft for the world view. Play, Pause, Step, and Speed operate on Minecraft’s own clock.

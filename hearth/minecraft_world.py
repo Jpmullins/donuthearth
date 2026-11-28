@@ -33,7 +33,7 @@ VANILLA = {
 }
 
 RESIDENTS = {
-    "Mara": (27, 19), "Iona": (46, 10), "Nell": (10, 27), "Idris": (45, 27),
+    "Mara": (34, 17), "Iona": (46, 10), "Nell": (10, 27), "Idris": (45, 27),
 }
 COMMUNITY_PANTRIES = {
     "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
@@ -198,6 +198,29 @@ def community_pantries():
         yield f"execute if block {x} {y} {z} minecraft:air run {setblock(x, y, z, barrel)}"
 
 
+def play_court():
+    """Make a small, walkable public court with a turn at the entrance."""
+    fence = "minecraft:oak_fence"
+    yield fill((32, 65, 15), (39, 65, 15), fence)
+    yield fill((32, 65, 23), (39, 65, 23), fence)
+    yield fill((32, 65, 15), (32, 65, 23), fence)
+    yield fill((39, 65, 15), (39, 65, 23), fence)
+    yield setblock(39, 65, 17, "minecraft:air")
+    yield fill((37, 65, 16), (37, 65, 19), fence)
+    yield setblock(37, 65, 20, "minecraft:blue_carpet")
+    yield "kill @e[type=minecraft:item_display,tag=hearth_at_play_court]"
+    for name, x in (("red apple", 33), ("rye loaf", 34), ("wooden fox", 35), ("blue cloth", 36)):
+        support, display = exhibit(KINDS[name], x, 21, "oak", "play_court")
+        yield support
+        yield display
+    for x, word in ((33, "Apple"), (34, "Bread"), (35, "Fox"), (36, "Cloth")):
+        yield sign(x, 22, word, rotation=8)
+    stock = ','.join(f'{{Slot:{index}b,id:"minecraft:{food}",count:1}}'
+                     for index, food in enumerate(("apple", "bread", "apple", "carrot") * 3))
+    barrel = f"minecraft:barrel[facing=up]{{CustomName:{snbt_text('Play court pantry')},Items:[{stock}]}}"
+    yield f"execute if block 33 65 19 minecraft:air run {setblock(33, 65, 19, barrel)}"
+
+
 def repair_floors(width, depth, sites):
     """Restore gaps in existing floors without replacing blocks already there."""
     for number, (location, enclosed, _) in enumerate(sites):
@@ -232,7 +255,8 @@ def export(root):
         (functions / f"{key(location.name)}.mcfunction").write_text("\n".join(commands)+"\n")
         overview["places"].append(entry)
     overview["places"].append({"name":"Square","bounds":[27,14,39,23],"door":[30,65,18],
-                                "notice":[31,65,20],"rooms":False,"containers":[[28,65,20]],"original_stock":["bread"]})
+                                "notice":[31,65,20],"rooms":False,"containers":[[28,65,20], [33,65,19]],
+                                "original_stock":["bread", "apple"]})
     portions = ",".join(f'{{Slot:{index}b,id:"minecraft:bread",count:1}}' for index in range(8))
     square = [sign(31,20,"Hearth","Town square"), sign(31,22,"Calendar"), setblock(28,65,20,"minecraft:air"),
               setblock(28,65,20,f'minecraft:barrel[facing=up]{{Items:[{portions}]}}'),
@@ -240,16 +264,18 @@ def export(root):
               *exhibit(KINDS["green apple"], 28, 21, "oak", "Square"),
               *exhibit(KINDS["rye loaf"], 30, 21, "oak", "Square"),
               sign(29, 22, "Apple", rotation=8), sign(30, 22, "Bread", rotation=8),
+              "function hearth:play_court",
               "difficulty easy"]
     (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
     (functions / "paths.mcfunction").write_text("\n".join(paths(width,height))+"\n")
     (functions / "surroundings.mcfunction").write_text("\n".join(surroundings(width, height))+"\n")
     (functions / "community_pantries.mcfunction").write_text("\n".join(community_pantries())+"\n")
+    (functions / "play_court.mcfunction").write_text("\n".join(play_court())+"\n")
     (functions / "repair_floors.mcfunction").write_text("\n".join(repair_floors(width, height, legacy + next_districts))+"\n")
     init = (
         "gamerule doMobSpawning false", "gamerule fallDamage false", "gamerule fireDamage false",
         "gamerule drowningDamage false", "gamerule mobGriefing false", "difficulty easy",
-        "gamerule spawnRadius 0", "setworldspawn 30 65 18",
+        "gamerule spawnRadius 0", "setworldspawn 35 65 17",
         f"forceload add {-VERGE} {-VERGE} {width + VERGE - 1} {height + VERGE - 1}",
         "schedule function hearth:construct 4s replace",
     )
@@ -265,7 +291,7 @@ def export(root):
     (functions / "build.mcfunction").write_text("\n".join(init)+"\n")
     (functions / "construct.mcfunction").write_text("\n".join(build)+"\n")
     containers = sum(len(place["containers"]) for place in overview["places"][:-1])
-    overview["storage_items"] = (containers - len(COMMUNITY_PANTRIES)) * 27 + len(COMMUNITY_PANTRIES) * 24 + 8
+    overview["storage_items"] = (containers - len(COMMUNITY_PANTRIES)) * 27 + len(COMMUNITY_PANTRIES) * 24 + 20
     (atlas_dir / "atlas.json").write_text(json.dumps(overview,indent=2,ensure_ascii=False)+"\n")
     return overview
 
