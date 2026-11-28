@@ -276,7 +276,8 @@ class Learner:
                 self.action_checks = saved["action_outcome"]["checks"]
                 self.actions_in_policy = saved.get("actions_in_policy", False)
         self.checked_through = self.frames
-        self.grounding = VocalGrounding(voice_path, self.target.light, self.voice.mouth, self.mind.width, device)
+        self.grounding = VocalGrounding(voice_path, self.target.light, self.voice.mouth, self.mind.width, device,
+                                       remembered_vision=((moment.tick, moment.senses["light"]) for moment in self.history))
 
     def separate(self) -> None:
         self.trace.clear()
@@ -572,6 +573,7 @@ class Learner:
                           "grounding": {"pairs": self.grounding.count, "updates": self.grounding.steps,
                                         **self.grounding.metrics,
                                         "timed_views": self.grounding.timed_views,
+                                        "listening_views": self.grounding.listening_views,
                                         "alignment": {"updates": self.grounding.alignment_steps,
                                                       **self.grounding.matches},
                                         "phrasing": {"updates": self.grounding.phrasing.steps,

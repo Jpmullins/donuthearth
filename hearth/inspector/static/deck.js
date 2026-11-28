@@ -442,6 +442,9 @@ function showLearner(panel, learner) {
       if (learner.voice.grounding.timed_views !== undefined) {
         measure(panel,"Pairs aligned to sound onset",learner.voice.grounding.timed_views.toLocaleString());
       }
+      if (learner.voice.grounding.listening_views !== undefined) {
+        measure(panel,"Pairs with views from while Ember listened",learner.voice.grounding.listening_views.toLocaleString());
+      }
       measure(panel,"Vocal recalls",learner.voice.recalls.toLocaleString());
       if (learner.voice.grounding.held) {
         const {hits,held} = learner.voice.grounding;
@@ -452,6 +455,11 @@ function showLearner(panel, learner) {
         measure(panel,"Sight matched to its sound",`${alignment.scene_to_sound} / ${alignment.held}`);
         measure(panel,"Sound matched to its scene",`${alignment.sound_to_scene} / ${alignment.held}`);
         measure(panel,"Matched versus swapped score",alignment.margin.toFixed(4));
+      }
+      if (alignment?.listening) {
+        const {onset, with_listening} = alignment.listening;
+        measure(panel,"Sound matches with onset views",`${onset.scene_to_sound} / ${onset.held}`);
+        measure(panel,"Sound matches with onset and listening views",`${with_listening.scene_to_sound} / ${with_listening.held}`);
       }
       const phrasing = learner.voice.grounding.phrasing;
       if (phrasing?.held) {

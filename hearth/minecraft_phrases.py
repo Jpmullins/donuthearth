@@ -25,6 +25,7 @@ END, BEGIN, PADDING = UNITS, UNITS + 1, UNITS + 2
 PAST_STEPS = 48
 VOICE_STEPS = PHRASE_STEPS // STRIDE
 HELD_TURNS = 32
+HOLDOUT_GAP = 80
 
 
 @dataclass
@@ -60,6 +61,11 @@ def earlier_turn(episode: Encounter, previous: Encounter | None) -> bool:
     return previous is not None and 0 <= episode.onset - previous.finished <= 240
 
 
+def training_before_holdout(episodes: list[Encounter], hold: int) -> list[Encounter]:
+    cutoff = episodes[-hold].onset - HOLDOUT_GAP
+    return [episode for episode in episodes[:-hold] if episode.finished < cutoff]
+
+
 class GroundedPhrases:
     def __init__(self, directory: Path, eye: nn.Module, mouth: Mouth, width: int, looks: int, device: torch.device):
         self.path = directory / "phrasing.pt"
@@ -71,7 +77,7 @@ class GroundedPhrases:
         self.model = PhraseSequence(width, looks).to(device)
         self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=4e-4, fused=device.type == "cuda")
         self.codebook: Tensor | None = None
-        self.cache: dict[int, tuple[Tensor, Tensor]] = {}
+        self.cache: dict[Encounter, tuple[Tensor, Tensor]] = {}
         self.steps = 0
         self.metrics = {}
         self.rng = np.random.default_rng(314)
@@ -112,18 +118,18 @@ class GroundedPhrases:
 
     @torch.no_grad()
     def examples(self, heard: list[Encounter]) -> list[PhraseTurn]:
-        onsets = {episode.onset for episode in heard}
-        self.cache = {key: pair for key, pair in self.cache.items() if key in onsets}
+        retained = set(heard)
+        self.cache = {key: pair for key, pair in self.cache.items() if key in retained}
         examples = []
         previous = None
         prior_units = torch.empty(0, dtype=torch.long, device=self.device)
         for episode in heard:
-            cached = self.cache.get(episode.onset)
+            cached = self.cache.get(episode)
             if cached is None:
                 frame = self.acoustic_frames(episode.full_sound)
                 units = torch.cdist(frame, self.codebook).argmin(-1)
                 cached = self.visual_context(episode.view), units
-                self.cache[episode.onset] = cached
+                self.cache[episode] = cached
             sight, units = cached
             prior = prior_units[-PAST_STEPS:] if earlier_turn(episode, previous) else prior_units[:0]
             examples.append(PhraseTurn(sight, prior, units))
@@ -167,12 +173,17 @@ class GroundedPhrases:
         heard = [episode for episode in encounters if episode.full_sound is not None and episode.onset > 0]
         if len(heard) < HELD_TURNS + 32:
             return
+        earlier = training_before_holdout(heard, HELD_TURNS)
+        if len(earlier) < 16:
+            return
         if self.codebook is None:
-            self.make_units(heard[:-HELD_TURNS])
+            self.make_units(earlier)
             if self.codebook is None:
                 return
         complete = self.examples(heard)
-        training, held = complete[:-HELD_TURNS], complete[-HELD_TURNS:]
+        eligible = set(earlier)
+        training = [turn for episode, turn in zip(heard, complete, strict=True) if episode in eligible]
+        held = complete[-HELD_TURNS:]
         for _ in range(steps):
             examples = [training[index] for index in self.rng.choice(len(training), 16, replace=False)]
             view, past, prefix, desired = self.batch(examples)

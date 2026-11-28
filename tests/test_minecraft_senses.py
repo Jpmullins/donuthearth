@@ -13,8 +13,8 @@ import torch
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
 from hearth.minecraft_ember import Ears, action_examples, append_channels, effort, experiences
-from hearth.minecraft_grounding import Encounter, VocalGrounding
-from hearth.minecraft_phrases import PhraseSequence, earlier_turn
+from hearth.minecraft_grounding import Encounter, VocalGrounding, scene_while_listening
+from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
 from hearth.minecraft_residents import decision, last_meal, local_hearing, shared_activity, spatial_audio
@@ -43,6 +43,34 @@ class MinecraftSensesTest(TestCase):
         self.assertFalse(earlier_turn(Encounter(sample, sample, onset=130, finished=170), heard))
         self.assertTrue(earlier_turn(Encounter(sample, sample, onset=141, finished=170), heard))
         self.assertFalse(earlier_turn(Encounter(sample, sample, onset=400, finished=430), heard))
+
+    def test_simultaneous_sound_events_keep_their_own_cached_features(self):
+        with TemporaryDirectory() as folder:
+            phrases = GroundedPhrases(Path(folder), torch.nn.Identity(), Mouth(), 4, 3, torch.device("cpu"))
+            phrases.codebook = torch.tensor([[0.0], [1.0]])
+            sample = np.zeros((1, 1), dtype=np.float32)
+            first = Encounter(sample, sample, sample, 100, 125)
+            second = Encounter(sample, sample, np.ones_like(sample), 100, 130)
+            with patch.object(phrases, "acoustic_frames", side_effect=lambda sound: torch.as_tensor(sound)):
+                one, two = phrases.examples([first, second])
+            self.assertEqual(one.units.item(), 0)
+            self.assertEqual(two.units.item(), 1)
+            self.assertEqual(two.previous.numel(), 0)
+
+    def test_sound_holdout_excludes_recent_or_overlapping_episodes(self):
+        sample = np.zeros((1, 1), dtype=np.float32)
+        old = Encounter(sample, sample, onset=10, finished=20)
+        long = Encounter(sample, sample, onset=30, finished=225)
+        complete = Encounter(sample, sample, onset=60, finished=100)
+        held = Encounter(sample, sample, onset=220, finished=250)
+        self.assertEqual(training_before_holdout([old, long, complete, held], 1), [old, complete])
+
+    def test_listening_views_use_frames_inside_a_contiguous_heard_turn(self):
+        vision = [(tick, np.full((3, 2, 2), tick, dtype=np.uint8)) for tick in range(10, 51, 5)]
+        ticks, frames = scene_while_listening(vision, 16, 42)
+        np.testing.assert_array_equal(ticks, [20, 30, 40])
+        np.testing.assert_array_equal(frames[:, 0, 0, 0], ticks)
+        self.assertIsNone(scene_while_listening(vision, -50, 42))
 
     def test_action_examples_use_acknowledged_efforts_at_the_next_observation(self):
         view = torch.arange(16, dtype=torch.float32).reshape(1, 4, 4)

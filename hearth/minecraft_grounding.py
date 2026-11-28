@@ -15,7 +15,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .minecraft_mind import native_resolution
-from .minecraft_phrases import GroundedPhrases
+from .minecraft_phrases import GroundedPhrases, training_before_holdout
 from .minecraft_voice import HOP, MOTOR_STEPS, PHRASE_STEPS, RATE, STRIDE, Mouth, heard_bands
 
 
@@ -34,13 +34,25 @@ def scene_at(vision: Iterable[tuple[int, np.ndarray]], tick: int) -> tuple[int, 
     return glimpses[-1][0], np.stack([frames[0]] * (LOOKS - len(frames)) + frames)
 
 
-@dataclass
+def scene_while_listening(vision: Iterable[tuple[int, np.ndarray]], onset: int,
+                          finished: int) -> tuple[np.ndarray, np.ndarray] | None:
+    glimpses = [(tick, frame) for tick, frame in vision if onset <= tick <= finished]
+    if len(glimpses) < LOOKS or glimpses[0][0] - onset > 10 or finished - glimpses[-1][0] > 10:
+        return None
+    if any(later[0] - earlier[0] > 20 for earlier, later in zip(glimpses, glimpses[1:])):
+        return None
+    selected = [glimpses[index] for index in np.rint(np.linspace(0, len(glimpses) - 1, LOOKS)).astype(int)]
+    return np.asarray([tick for tick, _ in selected]), np.stack([frame for _, frame in selected])
+
+
+@dataclass(eq=False)
 class Encounter:
     view: np.ndarray
     sound: np.ndarray
     full_sound: np.ndarray | None = None
     onset: int = 0
     finished: int = 0
+    listening: np.ndarray | None = None
 
 
 class SceneVoice(nn.Module):
@@ -87,7 +99,8 @@ def match_scores(scores: Tensor) -> dict:
 class VocalGrounding:
     """Learn from Ember's causally paired retinal and acoustic recordings."""
 
-    def __init__(self, directory: Path, eye: nn.Module, mouth: Mouth, width: int, device: torch.device):
+    def __init__(self, directory: Path, eye: nn.Module, mouth: Mouth, width: int, device: torch.device,
+                 remembered_vision: Iterable[tuple[int, np.ndarray]] = ()):
         self.directory = directory / "scenes"
         self.directory.mkdir(parents=True, exist_ok=True)
         self.checkpoint = directory / "grounding.pt"
@@ -105,10 +118,13 @@ class VocalGrounding:
         self.opened: dict[Path, tuple[int, np.ndarray, int | None, int | None]] = {}
         self.count = 0
         self.timed_views = 0
+        self.listening_views = 0
         self.steps = 0
         self.metrics = {}
         saved = sorted(self.directory.glob("*.npz"))
         self.count = len(saved)
+        remembered = dict(remembered_vision)
+        remembered_ticks = np.asarray(sorted(remembered))
         for path in saved[-HISTORY:]:
             with np.load(path, allow_pickle=False) as record:
                 full = record.get("full_sound")
@@ -117,13 +133,22 @@ class VocalGrounding:
                 if finished is None:
                     frames = full.shape[-1] if full is not None else record["sound"].shape[-1]
                     finished = onset + ceil(frames * HOP * 20 / RATE) + 4
-                self.history.append(Encounter(native_resolution(record["view"]), record["sound"], full, onset, int(finished)))
+                listening = record.get("listening_view")
+                if listening is None and remembered:
+                    first, last = np.searchsorted(remembered_ticks, (onset, int(finished) + 1))
+                    recovered = scene_while_listening(((int(t), remembered[t]) for t in remembered_ticks[first:last]),
+                                                     onset, int(finished))
+                    if recovered is not None:
+                        listening = recovered[1]
+                self.history.append(Encounter(native_resolution(record["view"]), record["sound"], full, onset,
+                                              int(finished), listening))
         if self.checkpoint.is_file():
             checkpoint = torch.load(self.checkpoint, map_location=device, weights_only=True)
             self.model.load_state_dict(checkpoint["model"])
             self.optimizer.load_state_dict(checkpoint["optimizer"])
             self.steps = checkpoint["steps"]
             self.timed_views = checkpoint.get("timed_views", 0)
+            self.listening_views = checkpoint.get("listening_views", 0)
             self.metrics = checkpoint["metrics"]
             if "alignment" in checkpoint:
                 self.alignment.load_state_dict(checkpoint["alignment"])
@@ -134,6 +159,7 @@ class VocalGrounding:
 
     def observe(self, tick: int, view: np.ndarray, arrivals: list[Path], completed: list[Path], *,
                 clocks: dict[Path, int] | None = None, vision: Iterable[tuple[int, np.ndarray]] = ()) -> None:
+        vision = tuple(vision)
         for clip in arrivals:
             heard_at = clocks.get(clip) if clocks else None
             timed = scene_at(vision, heard_at) if heard_at is not None and heard_at <= tick else None
@@ -148,6 +174,7 @@ class VocalGrounding:
             except (OSError, ValueError, wave.Error):
                 continue
             onset, original_view, scene_tick, heard_at = episode
+            listening = scene_while_listening(vision, onset, tick)
             heard = full_sound[:, -MOTOR_STEPS:]
             target = F.pad(heard, (0, MOTOR_STEPS - heard.size(-1))).numpy().astype(np.float16)
             full = full_sound.numpy().astype(np.float16)
@@ -157,11 +184,14 @@ class VocalGrounding:
             stage = name.with_suffix(".tmp")
             with stage.open("wb") as stream:
                 timing = {} if scene_tick is None else {"scene_tick": scene_tick, "physical_onset": heard_at}
+                if listening is not None:
+                    timing.update(listening_ticks=listening[0], listening_view=listening[1])
                 np.savez_compressed(stream, view=original_view, sound=target, full_sound=full, finished=tick, **timing)
             stage.replace(name)
-            self.history.append(Encounter(original_view, target, full, onset, tick))
+            self.history.append(Encounter(original_view, target, full, onset, tick, listening[1] if listening is not None else None))
             self.count += 1
             self.timed_views += int(scene_tick is not None)
+            self.listening_views += int(listening is not None)
 
     @torch.no_grad()
     def eyes(self, view: np.ndarray) -> Tensor:
@@ -176,8 +206,9 @@ class VocalGrounding:
         return seen, self.mouth.encode(sound)
 
     @torch.no_grad()
-    def scene_sound_inputs(self, examples: list[Encounter]) -> tuple[Tensor, Tensor, Tensor]:
-        view = np.stack([example.view for example in examples])
+    def scene_sound_inputs(self, examples: list[Encounter], include_listening: bool = False) -> tuple[Tensor, Tensor, Tensor]:
+        view = np.stack([np.concatenate((example.view, example.listening if example.listening is not None else example.view))
+                         if include_listening else example.view for example in examples])
         photos = torch.as_tensor(view, device=self.device).flatten(0, 1).float() / 255
         regions = F.adaptive_avg_pool2d(self.eye[:6](photos), (5, 8)).flatten(2).transpose(1, 2)
         regions = regions.reshape(len(examples), -1, regions.size(-1))
@@ -193,7 +224,10 @@ class VocalGrounding:
     def fit_alignment(self, reserve: list[Encounter]) -> None:
         if len(reserve) < ALIGNMENT_RESERVED + 16:
             return
-        training, held = reserve[:-ALIGNMENT_RESERVED], reserve[-ALIGNMENT_RESERVED:]
+        held = reserve[-ALIGNMENT_RESERVED:]
+        training = training_before_holdout(reserve, ALIGNMENT_RESERVED)
+        if len(training) < 16:
+            return
         for _ in range(4):
             batch = self.rng.choice(len(training), size=16, replace=False)
             scores = self.alignment(*self.scene_sound_inputs([training[index] for index in batch]))
@@ -206,12 +240,21 @@ class VocalGrounding:
             self.alignment_steps += 1
         with torch.no_grad():
             self.matches = match_scores(self.alignment(*self.scene_sound_inputs(held)))
+            observed = [episode for episode in held if episode.listening is not None]
+            if len(observed) >= 8:
+                self.matches["listening"] = {
+                    "onset": match_scores(self.alignment(*self.scene_sound_inputs(observed))),
+                    "with_listening": match_scores(self.alignment(*self.scene_sound_inputs(observed, include_listening=True))),
+                }
 
     def fit(self) -> None:
         if len(self.history) < 2 * RESERVED:
             return
-        reserve = list(self.history)
-        training, held = reserve[:-RESERVED], reserve[-RESERVED:]
+        reserve = sorted(self.history, key=lambda episode: (episode.onset, episode.finished))
+        held = reserve[-RESERVED:]
+        training = training_before_holdout(reserve, RESERVED)
+        if not training:
+            return
         for _ in range(4):
             indices = self.rng.choice(len(training), size=min(16, len(training)), replace=False)
             seen, heard = self.batch([training[index] for index in indices])
@@ -260,6 +303,7 @@ class VocalGrounding:
         stage = self.checkpoint.with_suffix(".tmp")
         torch.save({"model": self.model.state_dict(), "optimizer": self.optimizer.state_dict(),
                     "steps": self.steps, "metrics": self.metrics, "timed_views": self.timed_views,
+                    "listening_views": self.listening_views,
                     "alignment": self.alignment.state_dict(), "alignment_optimizer": self.alignment_optimizer.state_dict(),
                     "alignment_steps": self.alignment_steps, "matches": self.matches}, stage)
         stage.replace(self.checkpoint)
