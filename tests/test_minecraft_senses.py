@@ -1,5 +1,6 @@
 from base64 import b64decode
 from io import BytesIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -161,6 +162,24 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(last_meal(events, "Mara", 130), {"what": "apple", "seconds_ago": 5})
         self.assertIsNone(last_meal(events, "Idris", 130))
         self.assertIsNone(last_meal(events, "Mara", 831))
+
+    def test_mara_can_choose_and_end_an_outing_using_the_visible_state(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.outings = schema["properties"]["outing"]["enum"]
+                self.evidence = json.loads(evidence)
+                return {"outing": self.outings[-1]}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        model = ResidentModel()
+        town = {"places": [{"name": "Market"}]}
+        self.assertEqual(decision(model, mara, {"plan": {}, "ember_in_view": True}, town, (), (), {})["outing"],
+                         "together")
+        waiting = {"plan": {}, "shared_outing": "Market", "waiting_for_ember": True}
+        self.assertEqual(decision(model, mara, waiting, town, (), (), {})["outing"], "stop")
+        self.assertEqual(model.evidence["shared_outing"], "Market")
+        self.assertTrue(model.evidence["waiting_for_ember"])
+        self.assertEqual(decision(model, mara, {"plan": {}}, town, (), (), {})["outing"], "")
 
     def test_old_body_observations_remain_usable_without_replaying_their_control_credit(self):
         with TemporaryDirectory() as folder:

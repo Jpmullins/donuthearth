@@ -227,6 +227,7 @@ async function loadMinecraft() {
         text("small",actor.plan ? `Plan · ${actor.plan.visit}` : ""));
       if (actor.felt) row.append(text("small",`Felt hunger ${Math.round(100*(actor.felt.hunger ?? actor.felt.discomfort))}% · Effort ${Math.round(100*actor.felt.exertion)}%`));
       if (actor.meal_errand) row.append(text("small",actor.meal_errand));
+      if (actor.shared_outing) row.append(text("small",`${actor.waiting_for_ember ? "Waiting for Ember" : "Out with Ember"} · ${actor.shared_outing}`));
       roster.append(row);
     }
     $("minecraft-events").replaceChildren(...state.events.slice(-8).reverse().map(event=>

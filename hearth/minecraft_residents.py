@@ -264,6 +264,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     meal = current.get("meal_errand")
+    shared_outing = current.get("shared_outing")
+    outings = [""]
+    if actor.caregiver and not meal:
+        if ember_visible:
+            outings.append("together")
+        if shared_outing:
+            outings.append("stop")
     pairs = current.get("comparison_pairs", [])
     waiting_for_choice = current.get("presenting_comparison") or current.get("waiting_for_comparison_response")
     comparison_names = sorted({name for pair in pairs for name in pair}) if not meal and not waiting_for_choice else []
@@ -301,6 +308,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     properties = {
         "goal": {"type": "string", "maxLength": 100},
         "visit": {"type": "string", "enum": [""] if meal else ["", *known]},
+        "outing": {"type": "string", "enum": outings},
         "say": {"type": "string", "maxLength": 105},
         "address": {"type": "string", "enum": ["", *sorted(audience)]},
         "seek": {"type": "boolean", "enum": [False, True] if can_seek and not ember_reachable
@@ -420,6 +428,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "Let her try with objects before asking her to choose or count them."
             " If a meal is needed, use 'get Ember a meal' to fetch one or 'feed Ember' to offer food already in hand. "
             "Give her time if she has just eaten or left an offer untouched. You also need meals."
+            " Choose a visit with outing set to 'together' to walk somewhere with Ember. An invitation addressed to Ember "
+            "also starts a shared outing. You will walk slowly and wait for her to come close. "
+            "You can pick her up if she can't keep up. For a solo visit, leave outing and address empty."
         )
         if current.get("ember_in_arms") and current.get("moving"):
             instruction += (
@@ -428,6 +439,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             )
         elif current.get("ember_in_arms") and not meal:
             instruction += " Set her down when you reach the place you chose, so she can see your hands and reach."
+        elif shared_outing and not meal:
+            instruction += (
+                " You already have a shared outing. Leave visit empty to continue it. Use 'stop' in outing to stay here "
+                "and do something else together. If she is catching up, give her a quiet moment. If she walked away, "
+                "look where you last saw her using seek. When she is near, answer a request or talk about something real along the way."
+            )
         elif waiting_for_choice:
             instruction += " Give her time to finish the choice you offered. Respond to an actual look or reach."
         elif "Ember" in nearby and not meal:
@@ -441,7 +458,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             elif not current.get("moving"):
                 instruction += (
                     " There is nothing to handle here. Pick her up if you can reach her and choose a place with "
-                    "something to do, or approach first if needed. Choose both carry and visit to travel together."
+                    "something to do, or approach first if needed. Choose a visit and set outing to 'together'."
                 )
                 if "Orchard stands" in known:
                     instruction += " For an orchard lesson, visit Orchard stands. The Orchard entrance is a walk away from the produce stands."
@@ -499,6 +516,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         declined = current.get("since_ember_declined_food")
         evidence.update(ember_visible=ember_visible, ember_in_your_arms=current.get("ember_in_arms", False),
                         last_shared_activity=activity,
+                        shared_outing=shared_outing, waiting_for_ember=current.get("waiting_for_ember", False),
                         ember_within_arm_reach=ember_reachable,
                         approaching_ember=current.get("approaching_ember", False),
                         remember_where_ember_was=current.get("remembers_where_ember_was", False),
@@ -671,7 +689,7 @@ def main():
                             continue
                         submit(home, turn)
                         recent[name] = tick
-                        prior[name].append({key: turn[key] for key in ("goal", "visit", "say", "seek", "carry", "food", "prop",
+                        prior[name].append({key: turn[key] for key in ("goal", "visit", "outing", "say", "seek", "carry", "food", "prop",
                                                                       "lookAt", "reference_hand", "show_display", "compare_with",
                                                                       "tally_item", "tally_count")})
                         completed += 1
