@@ -1317,6 +1317,7 @@ public final class HearthMod implements ModInitializer {
                 felt.nourishment = Math.max(0.0, felt.nourishment - elapsed * (0.0015 + 0.009 * speed + 0.002 * felt.chill));
             }
             mobility(resident, felt.nourishment > 0);
+            resident.setCanPaddle(felt.nourishment > 0);
             String name = entry.getKey();
             if (errands.containsKey(name) || journeys.containsKey(name) || !resident.getNavigation().isIdle()
                     || (name.equals("Mara") && tick < maraSearchingUntil)) stepOutOfBoat(world, resident);

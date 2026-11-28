@@ -7,6 +7,7 @@ import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.PathAwareEntity;
 import net.minecraft.entity.ai.goal.LongDoorInteractGoal;
+import net.minecraft.entity.ai.goal.SwimGoal;
 import net.minecraft.entity.ai.pathing.MobNavigation;
 import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.nbt.NbtCompound;
@@ -25,6 +26,7 @@ public final class HearthResident extends PathAwareEntity {
     );
 
     private final SimpleInventory inventory = new SimpleInventory(8);
+    private boolean canPaddle;
 
     HearthResident(EntityType<? extends HearthResident> type, World world) {
         super(type, world);
@@ -32,6 +34,12 @@ public final class HearthResident extends PathAwareEntity {
         ((MobNavigation)getNavigation()).setCanPathThroughDoors(true);
         getNavigation().setCanSwim(true);
         goalSelector.add(0, new LongDoorInteractGoal(this, true));
+        goalSelector.add(0, new SwimGoal(this) {
+            @Override
+            public boolean canStart() {
+                return canPaddle && super.canStart();
+            }
+        });
     }
 
     static void register() {
@@ -42,6 +50,10 @@ public final class HearthResident extends PathAwareEntity {
 
     public SimpleInventory getInventory() {
         return inventory;
+    }
+
+    void setCanPaddle(boolean canPaddle) {
+        this.canPaddle = canPaddle;
     }
 
     @Override
