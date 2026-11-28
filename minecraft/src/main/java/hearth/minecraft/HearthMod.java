@@ -90,6 +90,8 @@ public final class HearthMod implements ModInitializer {
     private long lastBodyTick = -1;
     private long calendarSlot = -1;
     private Vec3d maraLastSawEmber;
+    private Vec3d maraLastSawHeading = Vec3d.ZERO;
+    private long maraLastSightTick = -1;
     private Vec3d maraSearchTarget;
     private int maraSearchStep;
     private long maraSearchingUntil;
@@ -892,23 +894,39 @@ public final class HearthMod implements ModInitializer {
         return ember != null && ember.isAlive() && resident.squaredDistanceTo(ember) <= 196 && resident.canSee(ember);
     }
 
+    private void rememberEmber(ServerPlayerEntity ember, long tick) {
+        if (tick == maraLastSightTick) return;
+        Vec3d sighting = ember.getPos();
+        if (maraLastSawEmber == null || tick - maraLastSightTick > 30 || ember.hasVehicle()) {
+            maraLastSawHeading = Vec3d.ZERO;
+        } else {
+            Vec3d change = sighting.subtract(maraLastSawEmber).multiply(1, 0, 1);
+            if (change.lengthSquared() >= 0.0225) maraLastSawHeading = change.normalize();
+        }
+        maraLastSawEmber = sighting;
+        maraLastSightTick = tick;
+        maraSearchStep = 0;
+    }
+
     private void followEmber(ServerWorld world, ServerPlayerEntity ember) {
         HearthResident mara = residents(world).get("Mara");
         if (mara == null || (ember != null && ember.getVehicle() == mara)) return;
         boolean visible = canSeeEmber(mara, ember);
-        if (visible) {
-            maraLastSawEmber = ember.getPos();
-            maraSearchStep = 0;
-        }
+        if (visible) rememberEmber(ember, world.getTime());
         Vec3d seen = maraLastSawEmber;
         if (seen == null) return;
         var route = mara.getNavigation();
         if (!visible && (mara.squaredDistanceTo(seen) < 9 || maraSearchStep > 0)) {
             if (!route.isIdle()) return;
             for (int attempt = 0; attempt < 4; attempt++) {
-                int step = maraSearchStep++;
-                int distance = 4 + 4 * (step / 4 % 3);
-                var candidate = BlockPos.ofFloored(seen).offset(Direction.fromHorizontal(step % 4), distance);
+                int step = maraSearchStep++ % 32;
+                boolean sawMotion = maraLastSawHeading.lengthSquared() > 0;
+                int spoke = sawMotion ? step / 4 : step % 8;
+                int radius = 8 * (1 + (sawMotion ? step % 4 : step / 8));
+                int turn = (spoke + 1) / 2 * (spoke % 2 == 0 ? -1 : 1);
+                Vec3d heading = sawMotion ? maraLastSawHeading : new Vec3d(1, 0, 0);
+                Vec3d offset = heading.rotateY((float)(turn * Math.PI / 4)).multiply(radius);
+                var candidate = BlockPos.ofFloored(seen.add(offset));
                 var path = route.findPathTo(candidate, 1);
                 if (path != null && path.reachesTarget() && route.startMovingAlong(path, 0.72)) return;
             }
@@ -963,7 +981,7 @@ public final class HearthMod implements ModInitializer {
         HearthResident neighbor = errand.recipient == null ? null : cast.get(errand.recipient);
         boolean seesRecipient = forEmber ? canSeeEmber(actor, ember) : neighborInView(actor, neighbor);
         if (forEmber) {
-            if (seesRecipient) maraLastSawEmber = ember.getPos();
+            if (seesRecipient) rememberEmber(ember, tick);
             errand.lastSawRecipient = maraLastSawEmber;
         } else if (seesRecipient) {
             errand.lastSawRecipient = neighbor.getPos();
@@ -1170,7 +1188,6 @@ public final class HearthMod implements ModInitializer {
             && (canSeeEmber(resident, ember) || maraLastSawEmber != null) && (ember == null || ember.getVehicle() != resident);
         if (mara) {
             if (!seeking || !wasSeeking) {
-                maraSearchStep = 0;
                 maraSearchTarget = null;
             }
             maraSearchingUntil = seeking ? now + 440 : 0;
@@ -1881,7 +1898,7 @@ public final class HearthMod implements ModInitializer {
             if (!emberHand.isEmpty()) person.addProperty("ember_visible_object", emberHand);
             if (name.equals("Mara")) {
                 boolean visible = canSeeEmber(actor, ember);
-                if (visible) maraLastSawEmber = ember.getPos();
+                if (visible) rememberEmber(ember, tick);
                 person.addProperty("ember_in_view", visible);
                 person.addProperty("remembers_where_ember_was", maraLastSawEmber != null);
                 if (maraLastFedEmber >= 0) person.addProperty("since_mara_fed_ember", tick - maraLastFedEmber);

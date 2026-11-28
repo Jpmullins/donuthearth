@@ -235,7 +235,19 @@ def local_hearing(heard, tick, *, caregiver):
                  if not caregiver or speaker != "Ember" or tick - when <= 180)
 
 
-def decision(giver, actor, current, town, heard, prior, weather, recent_response=False, activity=None):
+def last_meal(events, name, tick):
+    """Recall an actual meal from the resident's own recent actions."""
+    for event in reversed(events):
+        age = tick - event["tick"]
+        if age > 800:
+            break
+        if (age >= 0 and event["who"] == name and event["kind"] == "food"
+                and event["content"].startswith("Ate ")):
+            return {"what": event["content"][4:].removesuffix("."), "seconds_ago": age // 20}
+    return None
+
+
+def decision(giver, actor, current, town, heard, prior, weather, recent_response=False, activity=None, eaten=None):
     recent_route_failure = current.get("recent_route_failure", "")
     blocked_visit = recent_route_failure.removeprefix("Route unavailable to ")
     known = sorted({place["name"] for place in town["places"]} - {blocked_visit})
@@ -257,6 +269,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     comparison_names = sorted({name for pair in pairs for name in pair}) if not meal and not waiting_for_choice else []
     failed_meal = current.get("recent_meal_failure", False)
     held = current.get("carrying_food")
+    hunger = (current.get("felt") or {}).get("hunger", 0)
     prop_in_hand = current.get("object_in_hand", "")
     ember_hand = current.get("ember_visible_object", "")
     named_displays = objects.copy() if "Ember" in nearby and not meal else []
@@ -433,10 +446,19 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 if "Orchard stands" in known:
                     instruction += " For an orchard lesson, visit Orchard stands. The Orchard entrance is a walk away from the produce stands."
         elif can_seek and not meal:
-            instruction += " Find Ember if you are separated. Let an approach already in progress finish."
+            instruction += (
+                " You're separated from Ember. Look for her before going ahead with the activity you had planned together. "
+                "Choose seek to go to your last sighting and look around. Leave visit empty for that turn. "
+                "An approach already in progress will continue on its own. "
+                "If she is out of earshot, move or look for her before trying to explain what you plan to do."
+            )
             if not prop_in_hand and reachable_props:
                 instruction += " You can pick up a reachable object to bring on your way to her."
-    hunger = (current.get("felt") or {}).get("hunger", 0)
+    if eaten is not None and hunger < 0.35 and not meal:
+        instruction += (
+            " Your recent_meal records food you already ate, and you feel fed. Carry on with the part of your "
+            "plan that was interrupted by the meal. If you are fetching a portion for someone else, state who it is for."
+        )
     if hunger >= 0.9:
         if meal and current.get("meal_recipient"):
             instruction += " Your hunger is now severe. Stop the current errand to make time for your own meal."
@@ -467,7 +489,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "comparison_pairs": pairs, "recent_comparison": current.get("recent_comparison"),
                 "recent_presentation": current.get("recent_presentation"),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
-                "food_you_are_carrying": held, "meal_errand":meal, "meal_recipient": current.get("meal_recipient"),
+                "food_you_are_carrying": held, "recent_meal": eaten, "meal_errand":meal,
+                "meal_recipient": current.get("meal_recipient"),
                 "remembered_neighbors": known_neighbors, "pantry_within_reach": current.get("pantry_within_reach", False),
                 "food_on_ground": current.get("food_on_ground", False),
                 "can_walk":current.get("can_walk", True)}
@@ -534,8 +557,8 @@ def main():
     else:
         voice = ResidentVoice(args.key)
 
-    def resident_turn(actor, resident, heard_here, remembered, dated, response, activity):
-        turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity)
+    def resident_turn(actor, resident, heard_here, remembered, dated, response, activity, eaten):
+        turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity, eaten)
         return prepare_turn(voice, prepared, turn)
 
     witnessed_actions = ("handoff", "counter item", "tally posted")
@@ -574,9 +597,8 @@ def main():
             except (OSError, json.JSONDecodeError):
                 sleep(0.5)
                 continue
-            for event in state.get("events", []):
-                if diagnostics and not outside_diagnostics(event, diagnostics):
-                    continue
+            local_events = [event for event in state.get("events", []) if outside_diagnostics(event, diagnostics)]
+            for event in local_events:
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
                 if identity in visited_events or event["kind"] not in (
                         "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "handoff",
@@ -670,10 +692,10 @@ def main():
                 if since_turn >= interval or (name in urgent and (not caregiver or since_turn >= 45)):
                     last_response = responses.get(name, -1000)
                     response = tick - last_response <= 100 and last_response > answered.get(name, -1000)
-                    activity = shared_activity(state.get("events", []), name, tick) if caregiver else None
+                    activity = shared_activity(local_events, name, tick) if caregiver else None
                     heard_here = local_hearing(heard[name], tick, caregiver=caregiver)
                     pending[name] = pool.submit(resident_turn, roles[name], resident, heard_here,
-                                                tuple(prior[name]), dated, response, activity)
+                                                tuple(prior[name]), dated, response, activity, last_meal(local_events, name, tick))
                     if response:
                         answered[name] = last_response
                     recent[name] = tick

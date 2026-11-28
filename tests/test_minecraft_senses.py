@@ -16,7 +16,7 @@ from hearth.minecraft_grounding import Encounter, VocalGrounding
 from hearth.minecraft_phrases import PhraseSequence, earlier_turn
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
-from hearth.minecraft_residents import decision, local_hearing, shared_activity, spatial_audio
+from hearth.minecraft_residents import decision, last_meal, local_hearing, shared_activity, spatial_audio
 from hearth.minecraft_review import review
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     save, voice_effort)
@@ -153,6 +153,14 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(local_hearing(heard, 200, caregiver=True),
                          (("Nell", "I'll meet you at the library."), ("Ember", "Ember made a sound.")))
         self.assertEqual(len(local_hearing(heard, 200, caregiver=False)), 3)
+
+    def test_resident_recalls_eating_only_after_their_own_meal_is_completed(self):
+        events = [{"tick": 30, "who": "Mara", "kind": "food", "content": "Ate apple."},
+                  {"tick": 60, "who": "Mara", "kind": "food", "content": "Took Bread from the pantry."},
+                  {"tick": 120, "who": "Nell", "kind": "food", "content": "Ate Bread."}]
+        self.assertEqual(last_meal(events, "Mara", 130), {"what": "apple", "seconds_ago": 5})
+        self.assertIsNone(last_meal(events, "Idris", 130))
+        self.assertIsNone(last_meal(events, "Mara", 831))
 
     def test_old_body_observations_remain_usable_without_replaying_their_control_credit(self):
         with TemporaryDirectory() as folder:
