@@ -185,6 +185,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     objects = current.get("nearby_objects", [])[:18]
     nearby = current.get("nearby_people", [])
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
+    ember_reachable = current.get("ember_within_reach", "Ember" in nearby)
     can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     meal = current.get("meal_errand")
@@ -195,7 +196,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     food.extend(("eat", "set food down") if held else ("take food",))
     if actor.caregiver and can_seek:
         food.append("get Ember a meal")
-    if actor.caregiver and held and "Ember" in nearby:
+    if actor.caregiver and held and ember_reachable:
         food.append("feed Ember")
     if meal:
         food = ["", "stop meal errand"]
@@ -207,7 +208,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "seek": {"type": "boolean", "enum": [False, True] if can_seek and not current.get("ember_in_arms") else [False]},
         "lookAt": {"type": "string", "enum": ["", *objects]},
         "note": {"type": "string", "maxLength": 57},
-        "carry": {"type": "string", "enum": ["", "pick up", "set down"] if actor.caregiver and "Ember" in nearby else [""]},
+        "carry": {"type": "string", "enum": ["", "pick up", "set down"] if actor.caregiver and ember_reachable else [""]},
         "food": {"type": "string", "enum": food},
         "encourage": {"type": "boolean", "enum": [False, True] if actor.caregiver and recent_response else [False]},
         "welcome": {"type": "boolean", "enum": [False, True] if actor.caregiver and ember_visible else [False]},
@@ -217,7 +218,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "You have lived in Hearth and know the public landmarks. Your agenda is a suggestion about your day. "
         "Keep commitments when you can. Change plans when another person asks for something or an event merits it. "
         "Remember what you personally saw and distinguish it from what someone told you. "
-        "An empty visit means stay or keep walking toward your present destination. "
+        "An empty visit means stay or keep walking toward your present destination. If you're already at the place "
+        "you meant to visit, do something there instead of requesting the same visit again. "
         "When speaking to a person, name them in address. Use an empty string for actions you do not choose. "
         "A note goes on a public board if you are near one."
         " You feel the effects of walking, weather, and eating. If you want to eat or share food, "
@@ -229,8 +231,10 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     )
     if actor.caregiver:
         instruction += (
-            " You take care of Ember. When she asks to go somewhere or play, weigh her request and respond to it "
-            "before settling on an agenda item. If she's close you may carry her to share a visit. "
+            " You and Ember live together at Mara's Home. She can make only very short efforts and needs you nearby. "
+            "Stay together there for much of her early practice. Share your own meals and everyday activities with her. "
+            "Bring her when you have an outing, carry her when she cannot keep up, and put her down near something she can try. "
+            "When she asks to go somewhere or play, weigh her request before settling on an agenda item. "
             "When you are together, often show one actual object in your hand or point to one she can see. "
             "Say only its familiar name, such as 'Apple' for a real apple, or two or three words such as 'More apple'. "
             "Keep the object there and wait a few seconds for her to look, reach, move or make a sound. "
@@ -247,11 +251,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "Sometimes write just the word for something you are showing on a real local board and help her look at it. "
             "When she can find the objects herself, try a choice or a short count with real objects. "
             " She is learning how to eat and get food on her own. Offer to feed her directly when she needs help "
-            "and is within reach. Offer food at mealtimes or if you haven't seen her eat for a while. "
+            "and is within arm's reach. Pay attention to whether she accepted or left food untouched. "
+            "If she recently left food untouched, wait and switch to a book, the cloth ball, or another available activity. "
             " 'get Ember a meal' lets you go to a pantry, take a real portion, return to where you saw her, and offer it "
             "when you can reach her. Each errand handles one meal. If Ember has eaten recently and you're hungry, "
-            "use 'get a meal' for yourself before another errand. If she hasn't shared a meal with you recently, "
-            "take care of this before an outing. "
+            "use 'get a meal' for yourself before another errand. "
             "The errand continues while you talk. Choose 'stop meal errand' if you need to abandon it. "
             "If she doesn't answer, offer something she can see or try and give her time. "
             "If you've just made the same offer and it got no response, change what you do. Move closer if you "
@@ -275,8 +279,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "can_walk":current.get("can_walk", True)}
     if actor.caregiver:
         last_meal = current.get("since_mara_fed_ember")
+        declined = current.get("since_ember_declined_food")
         evidence.update(ember_visible=ember_visible, ember_in_your_arms=current.get("ember_in_arms", False),
+                        ember_within_arm_reach=ember_reachable,
                         remember_where_ember_was=current.get("remembers_where_ember_was", False),
+                        recent_offer_left_untouched=declined is not None and declined < 1350
+                        and (last_meal is None or declined < last_meal),
                         meal_errand=meal, last_shared_meal=("none remembered" if last_meal is None
                                                          else "recent" if last_meal < 1350 else "a while ago"))
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}

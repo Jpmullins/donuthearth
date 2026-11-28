@@ -227,6 +227,7 @@ class VocalPractice:
         self.echo_optimizer = torch.optim.AdamW(self.echo.parameters(), lr=0.0003)
         self.rng = np.random.default_rng(558)
         self.attempts = self.opportunities = 0
+        self.recalls = 0
         self.steps = saved.get("steps", 0)
         self.trained = set(saved.get("trained", []))
         self.experiences = []
@@ -247,6 +248,7 @@ class VocalPractice:
                 self.echo.load_state_dict(state["echo"])
                 self.echo_optimizer.load_state_dict(state["echo_optimizer"])
             self.attempts, self.opportunities, self.expected = state["attempts"], state["opportunities"], state["expected"]
+            self.recalls = state.get("recalls", 0)
 
     def listen(self, other: Path | None) -> None:
         if other is None or other == self.recent_clip:
@@ -267,7 +269,8 @@ class VocalPractice:
             fit(self.mouth, self.optimizer, self.experiences, self.rng, 8)
             self.steps += 8
 
-    def decide(self, tick: int, event: Tensor, other: Path | None, hunger: float, comfort: float) -> dict | None:
+    def decide(self, tick: int, event: Tensor, other: Path | None, hunger: float, comfort: float,
+               recall: Tensor | None = None) -> dict | None:
         fresh = other is not None and other != self.recent_clip
         if fresh:
             self.last_heard = tick
@@ -305,11 +308,17 @@ class VocalPractice:
         invitation = 2.1 if available else 0.0
         with torch.inference_mode():
             voiced = float(torch.bernoulli((self.gate(context) + invitation).sigmoid()).item())
-            copied = float(torch.bernoulli(self.echo(context).sigmoid()).item()) if available and voiced else None
+            copied = float(torch.bernoulli(self.echo(context).sigmoid()).item()) if voiced and (available or recall is not None) else None
         self.pending = tick, context, voiced, copied, other, hunger, comfort, 0.0, invitation
         if not voiced:
             return None
-        commands = self.mouth.imitate(self.condition)[0] if copied else self.mouth.continue_sound(None)[0]
+        if copied and available:
+            commands = self.mouth.imitate(self.condition)[0]
+        elif copied and recall is not None:
+            commands = recall
+            self.recalls += 1
+        else:
+            commands = self.mouth.continue_sound(None)[0]
         self.attempts += 1
         return {**voice_effort(commands, time_ns()), "until": tick + 22}
 
@@ -318,7 +327,8 @@ class VocalPractice:
         stage = self.checkpoint.with_suffix(".tmp")
         torch.save({"gate": self.gate.state_dict(), "optimizer": self.social.state_dict(),
                     "attempts": self.attempts, "opportunities": self.opportunities, "expected": self.expected,
-                    "echo": self.echo.state_dict(), "echo_optimizer": self.echo_optimizer.state_dict()}, stage)
+                    "echo": self.echo.state_dict(), "echo_optimizer": self.echo_optimizer.state_dict(),
+                    "recalls": self.recalls}, stage)
         stage.replace(self.checkpoint)
 
 

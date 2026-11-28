@@ -9,8 +9,10 @@ import torch
 
 from hearth.english.voice import pcm
 from hearth.minecraft_ember import Ears
+from hearth.minecraft_grounding import VocalGrounding
 from hearth.minecraft_mind import Ember, MODALITIES, PRINT_BYTES
 from hearth.minecraft_residents import spatial_audio
+from hearth.minecraft_voice import Mouth
 
 
 class MinecraftSensesTest(TestCase):
@@ -23,12 +25,32 @@ class MinecraftSensesTest(TestCase):
                 audio.setparams((2, 2, 16_000, 0, "NONE", "not compressed"))
                 audio.writeframes(np.ones((12_000, 2), dtype="<i2").tobytes())
             ears = Ears(body, 0)
-            for _ in range(2):
-                ears.receive(1, 5)
-                self.assertIsNone(ears.other)
+            ears.receive(1, 5)
+            self.assertEqual(ears.arrivals, [clip])
+            self.assertFalse(ears.completed)
+            self.assertIsNone(ears.other)
+            ears.receive(1, 5)
+            self.assertIsNone(ears.other)
             ears.receive(1, 5)
             self.assertEqual(ears.other, clip)
+            self.assertEqual(ears.completed, [clip])
             self.assertEqual(ears.clips, 1)
+
+    def test_scene_pair_keeps_the_onset_view_and_waits_for_hearing_to_finish(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            clip = directory / "000000001.wav"
+            clip.write_bytes(pcm((np.sin(np.arange(4500) / 13) * 0.2).astype(np.float32)))
+            grounding = VocalGrounding(directory, torch.nn.Identity(), Mouth(), 4, torch.device("cpu"))
+            onset = np.full((3, 3, 45, 80), 12, dtype=np.uint8)
+            later = np.full_like(onset, 44)
+            grounding.observe(5, onset, [clip], [])
+            self.assertEqual(grounding.count, 0)
+            grounding.observe(15, later, [], [clip])
+            self.assertEqual(grounding.count, 1)
+            np.testing.assert_array_equal(grounding.history[-1].view, onset)
+            grounding.observe(20, later, [], [clip])
+            self.assertEqual(grounding.count, 1)
 
     def test_opposite_positions_change_stereo_without_exposing_position(self):
         voice = pcm(np.r_[np.zeros(100), 0.55, np.zeros(100)].astype(np.float32))

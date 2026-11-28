@@ -33,8 +33,9 @@ VANILLA = {
 }
 
 RESIDENTS = {
-    "Mara": (34, 17), "Iona": (46, 10), "Nell": (10, 27), "Idris": (45, 27),
+    "Mara": (26, 6), "Iona": (46, 10), "Nell": (10, 27), "Idris": (45, 27),
 }
+HOME = "Mara's Home"
 COMMUNITY_PANTRIES = {
     "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
     "School": (52, 65, 63), "Garden": (26, 65, 58),
@@ -42,7 +43,7 @@ COMMUNITY_PANTRIES = {
 
 
 def key(title):
-    return title.lower().replace(" ", "_")
+    return title.lower().replace("'", "").replace(" ", "_")
 
 
 def component(value):
@@ -63,7 +64,8 @@ def setblock(x, y, z, block):
 
 def sign(x, z, title, subtitle="", *, rotation=0):
     messages = ",".join(snbt_text(line) for line in (title, subtitle, "", ""))
-    return setblock(x, FLOOR + 1, z, f"minecraft:oak_sign[rotation={rotation}]{{front_text:{{messages:[{messages}]}}}}")
+    return setblock(x, FLOOR + 1, z,
+                    f"minecraft:oak_sign[rotation={rotation}]{{is_waxed:1b,front_text:{{messages:[{messages}]}}}}")
 
 
 def box(bounds):
@@ -222,6 +224,38 @@ def play_court():
     yield f"execute if block 33 65 19 minecraft:air run {setblock(33, 65, 19, barrel)}"
 
 
+def maras_home():
+    """Build a compact home where early attempts happen within reach of Mara."""
+    wall = "minecraft:spruce_planks"
+    yield fill((23, 64, 3), (31, 64, 12), "minecraft:oak_planks")
+    yield fill((23, 65, 3), (23, 68, 12), wall)
+    yield fill((31, 65, 3), (31, 68, 12), wall)
+    yield fill((23, 65, 3), (31, 68, 3), wall)
+    yield fill((23, 65, 12), (31, 68, 12), wall)
+    yield fill((23, 69, 3), (31, 69, 12), "minecraft:spruce_slab")
+    yield fill((23, 66, 5), (23, 67, 7), "minecraft:glass")
+    yield fill((31, 66, 6), (31, 67, 8), "minecraft:glass")
+    yield setblock(28, 66, 12, "minecraft:oak_door[facing=south,half=upper]")
+    yield setblock(28, 65, 12, "minecraft:oak_door[facing=south,half=lower]")
+    yield setblock(26, 68, 6, "minecraft:lantern[hanging=true]")
+    yield setblock(29, 68, 10, "minecraft:lantern[hanging=true]")
+    yield setblock(30, 65, 5, "minecraft:blue_bed[facing=north,part=head]")
+    yield setblock(30, 65, 6, "minecraft:blue_bed[facing=north,part=foot]")
+    yield setblock(30, 65, 8, "minecraft:yellow_bed[facing=north,part=head]")
+    yield setblock(30, 65, 9, "minecraft:yellow_bed[facing=north,part=foot]")
+    yield fill((25, 65, 7), (29, 65, 8), "minecraft:lime_carpet")
+    yield "kill @e[type=minecraft:item_display,tag=hearth_at_maras_home]"
+    for name, word, x in (("red apple", "Apple", 25), ("cloth ball", "Ball", 26),
+                          ("picture book", "Book", 27), ("rye loaf", "Bread", 28)):
+        yield from exhibit(KINDS[name], x, 9, "oak", HOME)
+        yield sign(x, 10, word, rotation=8)
+    yield sign(30, 11, "Home", rotation=8)
+    stock = ','.join(f'{{Slot:{index}b,id:"minecraft:{food}",count:1}}'
+                     for index, food in enumerate(("apple", "bread", "apple", "carrot") * 5))
+    barrel = f"minecraft:barrel[facing=up]{{CustomName:{snbt_text('Home pantry')},Items:[{stock}]}}"
+    yield f"execute if block 24 65 6 minecraft:air run {setblock(24, 65, 6, barrel)}"
+
+
 def repair_floors(width, depth, sites):
     """Restore gaps in existing floors without replacing blocks already there."""
     for number, (location, enclosed, _) in enumerate(sites):
@@ -268,6 +302,9 @@ def export(root):
               "function hearth:play_court",
               "difficulty easy"]
     (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
+    overview["places"].append({"name":HOME,"bounds":[23,3,31,12],"door":[28,65,12],"notice":[30,65,11],
+                                "rooms":True,"containers":[[24,65,6]],"original_stock":["apple", "bread", "carrot"]})
+    (functions / "maras_home.mcfunction").write_text("\n".join(maras_home())+"\n")
     (functions / "paths.mcfunction").write_text("\n".join(paths(width,height))+"\n")
     (functions / "surroundings.mcfunction").write_text("\n".join(surroundings(width, height))+"\n")
     (functions / "community_pantries.mcfunction").write_text("\n".join(community_pantries())+"\n")
@@ -276,7 +313,7 @@ def export(root):
     init = (
         "gamerule doMobSpawning false", "gamerule fallDamage false", "gamerule fireDamage false",
         "gamerule drowningDamage false", "gamerule mobGriefing false", "difficulty easy",
-        "gamerule spawnRadius 0", "setworldspawn 35 65 17",
+        "gamerule spawnRadius 0", "setworldspawn 27 65 6",
         f"forceload add {-VERGE} {-VERGE} {width + VERGE - 1} {height + VERGE - 1}",
         "schedule function hearth:construct 4s replace",
     )
@@ -291,8 +328,8 @@ def export(root):
     build.append('say Hearth has opened.')
     (functions / "build.mcfunction").write_text("\n".join(init)+"\n")
     (functions / "construct.mcfunction").write_text("\n".join(build)+"\n")
-    containers = sum(len(place["containers"]) for place in overview["places"][:-1])
-    overview["storage_items"] = (containers - len(COMMUNITY_PANTRIES)) * 27 + len(COMMUNITY_PANTRIES) * 24 + 20
+    containers = sum(len(place["containers"]) for place in overview["places"][:-2])
+    overview["storage_items"] = (containers - len(COMMUNITY_PANTRIES)) * 27 + len(COMMUNITY_PANTRIES) * 24 + 40
     (atlas_dir / "atlas.json").write_text(json.dumps(overview,indent=2,ensure_ascii=False)+"\n")
     return overview
 

@@ -21,6 +21,7 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from .english.model import BEGIN, END, PAD
+from .minecraft_grounding import LOOKS, VocalGrounding
 from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES,
                              PRINT_BYTES, Ember, attention_heads, policy_statistics)
 from .minecraft_voice import VocalPractice
@@ -58,8 +59,12 @@ class Ears:
         self.other: Path | None = None
         self.position = 0
         self.unfinished: list[tuple[int, Path]] = []
+        self.arrivals: list[Path] = []
+        self.completed: list[Path] = []
 
     def receive(self, sequence: int, ticks: int) -> np.ndarray:
+        self.arrivals.clear()
+        self.completed.clear()
         for index in range(max(self.heard + 1, sequence - 39, 0), sequence + 1):
             source = self.archive / f"{index:09d}.wav"
             try:
@@ -77,6 +82,7 @@ class Ears:
             else:
                 self.clips += 1
                 self.unfinished.append((self.position + len(sound), source))
+                self.arrivals.append(source)
         self.heard = max(self.heard, sequence)
         samples = BODY_RATE * min(24, max(1, ticks)) // 20
         span = np.zeros((samples, 2), dtype=np.float32)
@@ -88,6 +94,7 @@ class Ears:
         for end, source in self.unfinished:
             if end <= self.position:
                 self.other = source
+                self.completed.append(source)
             else:
                 pending.append((end, source))
         self.unfinished = pending
@@ -207,6 +214,7 @@ class Learner:
             self.segment = saved["segment"] + 1
             self.metrics = saved["metrics"]
             self.history.extend(experiences(directory, self.frames))
+        self.grounding = VocalGrounding(voice_path, self.target.light, self.voice.mouth, self.mind.width, device)
 
     def separate(self) -> None:
         self.trace.clear()
@@ -287,6 +295,7 @@ class Learner:
                 self.trace.clear()
                 self.trace.extend(self.mind.events(encoded, current["previous"]).split(1, dim=1))
         self.updates += 1
+        self.grounding.fit()
         self.metrics = {"event_loss": float(world_loss.detach()), "event_margin": float(margin.detach()),
                         "ink_loss": float(ink_loss.detach()) if writing.any() else None,
                         "policy_loss": float(policy.detach()), "value_loss": float(utility.detach())}
@@ -348,8 +357,11 @@ class Learner:
                  "architecture": {"width": self.mind.width, "depth": self.mind.depth, "context": self.mind.context},
                  "attention_heads": attention_heads(self.mind.width)}
         state["voice"] = {"updates": self.voice.steps, "attempts": self.voice.attempts,
-                          "opportunities": self.voice.opportunities}
+                          "opportunities": self.voice.opportunities, "recalls": self.voice.recalls,
+                          "grounding": {"pairs": self.grounding.count, "updates": self.grounding.steps,
+                                        **self.grounding.metrics}}
         self.voice.persist()
+        self.grounding.persist()
         stage = self.checkpoint.with_suffix(".tmp")
         torch.save({"format": "ember-minecraft-v1", "weights": self.mind.state_dict(), "target": self.target.state_dict(),
                     "optimizer": self.optimizer.state_dict(), **state}, stage)
@@ -407,8 +419,15 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             pending.drive, pending.logp, context = learner.choose(pending)
             sequence += 1
             publish(effort_path, effort(pending.drive, sequence))
+            recall = None
+            if ears.arrivals or ears.completed or tick - learner.voice.last_heard > 100:
+                glimpses = [moment.senses["light"] for moment in list(learner.recent)[-LOOKS:]]
+                view = np.stack([glimpses[0]] * (LOOKS - len(glimpses)) + glimpses)
+                learner.grounding.observe(tick, view, ears.arrivals, ears.completed)
+                if tick - learner.voice.last_heard > 100 and not ears.completed:
+                    recall = learner.grounding.speak(view)
             utterance = learner.voice.decide(tick, context, ears.other, float(sense["body"][HUNGER]),
-                                             float(sense["body"][COMFORT]))
+                                             float(sense["body"][COMFORT]), recall)
             if utterance is not None:
                 publish(client / "voice.json", utterance)
     except KeyboardInterrupt:

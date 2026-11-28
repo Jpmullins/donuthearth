@@ -5,10 +5,12 @@ import com.google.gson.JsonParser;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.DisconnectedScreen;
 import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.client.gui.screen.ingame.AbstractSignEditScreen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
 import net.minecraft.client.network.ServerAddress;
@@ -16,6 +18,7 @@ import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.option.Perspective;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.block.entity.SignBlockEntity;
+import net.minecraft.util.ActionResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -68,8 +71,12 @@ public final class HearthClient implements ClientModInitializer {
         home = FabricLoader.getInstance().getConfigDir().resolve("hearth-agent");
         try {
             Files.createDirectories(home);
-            Path fitness = home.resolve("conditioning.txt");
+            Path fitness = home.resolve("conditioning-v2.txt");
             if (Files.isRegularFile(fitness)) stamina.restoreCapacity(Double.parseDouble(Files.readString(fitness)));
+            else {
+                Path previous = home.resolve("conditioning.txt");
+                if (Files.isRegularFile(previous)) stamina.restoreOlderCapacity(Double.parseDouble(Files.readString(previous)));
+            }
         } catch (NumberFormatException failure) {
             LOGGER.warn("Could not read Hearth conditioning, using the starting reserve");
         } catch (IOException failure) {
@@ -77,6 +84,9 @@ public final class HearthClient implements ClientModInitializer {
             return;
         }
         enabled = this;
+        UseBlockCallback.EVENT.register((player, world, hand, hit) ->
+            world.isClient() && world.getBlockEntity(hit.getBlockPos()) instanceof SignBlockEntity
+                ? ActionResult.SUCCESS : ActionResult.PASS);
         ClientPlayNetworking.registerGlobalReceiver(ComfortPulse.ID, (pulse, context) -> comfort = 1);
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
@@ -93,10 +103,9 @@ public final class HearthClient implements ClientModInitializer {
             return;
         }
         disconnectedTicks = 0;
+        if (client.currentScreen instanceof AbstractSignEditScreen) client.setScreen(null);
         client.options.hudHidden = true;
         client.options.setPerspective(Perspective.FIRST_PERSON);
-        if (holding > 0 && --holding == 0) release(client);
-        if (strideHolding > 0 && --strideHolding == 0) releaseStride(client);
         try {
             var gait = client.player.getVelocity();
             var options = client.options;
@@ -104,6 +113,8 @@ public final class HearthClient implements ClientModInitializer {
                 || options.rightKey.isPressed() || options.jumpKey.isPressed();
             stamina.tick(gait.x, gait.z, legEffort && !client.player.hasVehicle(), client.player.horizontalCollision,
                 client.player.isOnGround(), client.world.getTime());
+            if (holding > 0 && --holding == 0) release(client);
+            if (strideHolding > 0 && --strideHolding == 0) releaseStride(client);
             readEffort(client);
             if (age % 4 == 0) readVoice(client);
             float depletion = MathHelper.clamp((18.0f - client.player.getHungerManager().getFoodLevel()) / 16.0f, 0, 1);
@@ -114,7 +125,7 @@ public final class HearthClient implements ClientModInitializer {
             if (age % 100 == 0) {
                 Path stage = home.resolve("conditioning.tmp");
                 Files.writeString(stage, Double.toString(stamina.capacity()));
-                Files.move(stage, home.resolve("conditioning.txt"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(stage, home.resolve("conditioning-v2.txt"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException | RuntimeException failure) {
             if (age % 100 == 0) LOGGER.warn("Hearth body exchange paused: {}", failure.getMessage());
@@ -169,7 +180,7 @@ public final class HearthClient implements ClientModInitializer {
         options.backKey.setPressed(canMove && effort.backward());
         options.leftKey.setPressed(canMove && effort.left());
         options.rightKey.setPressed(canMove && effort.right());
-        options.jumpKey.setPressed(canMove && effort.jump());
+        options.jumpKey.setPressed(canMove && stamina.canJump() && effort.jump());
         strideHolding = Math.min(stamina.effortTicks(), Math.max(1, effort.ticks()));
         options.sneakKey.setPressed(effort.crouch());
         options.useKey.setPressed(effort.reach());

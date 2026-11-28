@@ -171,7 +171,7 @@ async function loadMinecraft() {
       return;
     }
     if (view !== "minecraft") return;
-    const {atlas,state,senses,capture,learner,stamina} = game;
+    const {atlas,state,senses,capture,learner,stamina,review} = game;
     const ember = state.ember;
     readout({tick:state.tick, playing:!state.paused, place:`${state.season} · ${state.phase}`,
       activity:ember ? "In Hearth" : "Awaiting client",hearing:ember ? "Nearby speech" : "Awaiting input"});
@@ -202,6 +202,7 @@ async function loadMinecraft() {
     $("minecraft-voice").hidden = !game.vocal;
     queueHeard(senses?.heard_sequence);
     showLearner($("minecraft-learner"),learner);
+    showReview($("minecraft-review"),review);
     printMap(atlas,state);
     const roster=$("minecraft-cast");roster.replaceChildren();
     for(const actor of state.residents) {
@@ -375,9 +376,32 @@ function showLearner(panel, learner) {
   if (learner.voice) {
     measure(panel,"Vocal practice updates",learner.voice.updates.toLocaleString());
     measure(panel,"Own sounds heard",learner.heard_self.toLocaleString());
+    if (learner.voice.grounding) {
+      measure(panel,"View and sound pairs",learner.voice.grounding.pairs.toLocaleString());
+      measure(panel,"Vocal recalls",learner.voice.recalls.toLocaleString());
+      if (learner.voice.grounding.held) {
+        const {hits,held} = learner.voice.grounding;
+        measure(panel,"Held-out scene matches",`${hits} / ${held}`);
+      }
+    }
   }
   if (learner.parameters) measure(panel,"Trainable parameters",learner.parameters.toLocaleString());
   if (learner.replayed > 0) measure(panel,"Warm-up transitions from earlier experience",learner.replayed.toLocaleString());
+}
+
+function showReview(panel, review) {
+  panel.replaceChildren();
+  if (!review) {
+    panel.append(text("p","Waiting for the first timed review."));
+    return;
+  }
+  measure(panel,"Reviewed",new Date(review.at).toLocaleTimeString());
+  measure(panel,"New learning transitions",review.learner.frames.toLocaleString());
+  measure(panel,"Mara’s speech Ember could hear",review.mara.heard_by_ember.toLocaleString());
+  measure(panel,"Mara pointed and spoke",review.mara.showed_and_spoke.toLocaleString());
+  measure(panel,"Reassuring touches",review.mara.reassurance.toLocaleString());
+  const detected = review.flags.length ? review.flags : [review.paused ? "World paused." : "No stalls flagged in this window."];
+  for (const finding of detected) panel.append(text("p",finding));
 }
 
 const mindLayers = ({width, depth, context, heads}) => ({
@@ -442,7 +466,8 @@ const mindLayers = ({width, depth, context, heads}) => ({
     description:"An exploratory gate uses the latest shared encounter. A separate acoustic model learns from sounds heard in Hearth and generates pressure commands when the gate opens.",
     pipeline:[["Heard sound","257 spectral bands"],["Convolutions compress time","36 features per step · 4× shorter"],["Causal prediction × 3","32 steps · 4 heads · width 96"],["Pressure commands","257 bands × 96 slices"]],
     details:[["Two learned routes", `The linear gate reads ${width} encounter features and samples whether to make a sound. Its training signal includes whether another sound follows and changes in discomfort. The separate acoustic model learns reconstruction and next-step prediction from waveforms.`],
-             ["Feedback through Hearth","Generated steps are expanded and passed through three convolutions to get pressure commands. Hearth renders them into sound, which can reach Ember’s ears and nearby residents."]],
+             ["Feedback through Hearth","Generated steps are expanded and passed through three convolutions to get pressure commands. Hearth renders them into sound, which can reach Ember’s ears and nearby residents."],
+             ["Sounds recalled from a scene","A separate head pairs the view at a sound’s onset with its completed waveform. Scene-to-voice recall becomes an option once the head outperforms shuffled views and a generic sound on held-out encounters."]],
   },
   forecast: {
     title:"World prediction", shape:`${width + 20} → ${2 * width} → 2 × 4 × ${width}`,

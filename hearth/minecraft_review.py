@@ -1,0 +1,139 @@
+"""Periodically review an embodied Hearth run from the observer's side."""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from time import sleep, time
+
+
+def read_object(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def entries_since(path: Path, tick: int) -> list[dict]:
+    try:
+        with path.open("rb") as stream:
+            stream.seek(0, 2)
+            start = max(0, stream.tell() - 262_144)
+            stream.seek(start)
+            if start:
+                stream.readline()
+            events = []
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except (UnicodeError, ValueError):
+                    continue
+                if event.get("tick", -1) > tick:
+                    events.append(event)
+            return events
+    except OSError:
+        return []
+
+
+def sample(runs: Path) -> dict:
+    observer = runs / "minecraft-world/config/hearth/observer.json"
+    try:
+        age = time() - observer.stat().st_mtime
+    except OSError:
+        age = None
+    return {"world": read_object(observer), "sense": read_object(runs / "minecraft-client/config/hearth-agent/sense.json"),
+            "learner": read_object(runs / "ember-minecraft/status.json"),
+            "observer_age": age}
+
+
+def review(previous: dict, current: dict, events: list[dict], turns: list[dict]) -> dict:
+    world = current["world"]
+    tick = world.get("tick", 0)
+    prior_tick = previous["world"].get("tick", tick)
+    learner = current["learner"]
+    baseline = previous["learner"]
+    delta = {name: max(0, learner.get(name, 0) - baseline.get(name, 0))
+             for name in ("frames", "updates", "heard", "heard_self", "pages")}
+    kinds = Counter((event.get("who"), event.get("kind")) for event in events)
+    attempts = Counter(turn.get("resident") for turn in turns)
+    audible = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "speech"
+               and event.get("ear") is not None}
+    pointed = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "point"}
+    warmth = sum(event.get("who") == "Mara" and "reassuring touch" in event.get("content", "") for event in events)
+    stalled_paths = Counter(event.get("who") for event in events if event.get("kind") == "walk"
+                            and event.get("content", "").startswith("Route unavailable"))
+    residents = {actor["name"]: {"place": actor.get("place"), "can_walk": actor.get("can_walk"),
+                                 "hunger": actor.get("felt", {}).get("hunger"), "turns": attempts[actor["name"]],
+                                 "spoken": kinds[actor["name"], "speech"], "failed_routes": stalled_paths[actor["name"]]}
+                 for actor in world.get("residents", [])}
+    flags = []
+    age = current["observer_age"]
+    if age is None or age > 6:
+        flags.append("Hearth observer is offline or stale.")
+    elif not world.get("paused", False):
+        if not world.get("ember"):
+            flags.append("Ember’s Minecraft body is disconnected.")
+        if prior_tick == tick and previous["world"]:
+            flags.append("The running clock did not advance in this review window.")
+        if tick - prior_tick >= 350:
+            sense_tick = current["sense"].get("world_tick", 0)
+            if tick - sense_tick > 50:
+                flags.append("First-person observations are behind the world clock.")
+            if not delta["frames"]:
+                flags.append("No new acknowledged learning transitions were saved.")
+            if not audible:
+                flags.append("Mara’s speech did not reach Ember in this window.")
+            elif not pointed & audible:
+                flags.append("No audible Mara turn also showed or pointed to an object.")
+            for name, actor in residents.items():
+                if actor["can_walk"] is False:
+                    flags.append(f"{name} cannot walk and may need food.")
+                elif actor["failed_routes"] >= 2:
+                    flags.append(f"{name} had repeated navigation failures.")
+                if not actor["turns"]:
+                    flags.append(f"No new decision from {name} was recorded.")
+    return {"at": datetime.now(timezone.utc).isoformat(), "from_tick": prior_tick, "tick": tick,
+            "paused": world.get("paused"), "learner": delta, "residents": residents, "flags": flags,
+            "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible), "reassurance": warmth},
+            "ember_attempts": {kind: kinds["Ember", kind] for kind in ("attention", "gesture", "vocal")}}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runs", type=Path, default=Path("runs"))
+    parser.add_argument("--resident-log", type=Path, required=True)
+    parser.add_argument("--interval", type=int, default=60, help="Seconds between reviews")
+    parser.add_argument("--windows", type=int, help="Stop after this many reviews")
+    args = parser.parse_args()
+    if args.interval <= 0 or (args.windows is not None and args.windows <= 0):
+        parser.error("The interval and review count must be positive")
+    home = args.runs / "minecraft-world/config/hearth"
+    previous = sample(args.runs)
+    completed = 0
+    while args.windows is None or completed < args.windows:
+        sleep(args.interval)
+        if not home.is_dir():
+            continue
+        current = sample(args.runs)
+        after = previous["world"].get("tick", 0)
+        if current["world"].get("tick", 0) < after:
+            previous = current
+            after = 0
+        windows = review(previous, current, entries_since(home / "events.jsonl", after),
+                         entries_since(args.resident_log, after))
+        report = json.dumps(windows)
+        stage = home / "review.tmp"
+        stage.write_text(report + "\n")
+        stage.replace(home / "review.json")
+        with (home / "reviews.jsonl").open("a") as history:
+            history.write(report + "\n")
+        print(report, flush=True)
+        completed += 1
+        previous = current
+
+
+if __name__ == "__main__":
+    main()

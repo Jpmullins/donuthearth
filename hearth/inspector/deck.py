@@ -128,7 +128,8 @@ def handler(services, access, runs):
                         if len(sensed.get("body", [])) >= 9:
                             fatigue = sensed["body"][8]
                             try:
-                                capacity = float((embodied / "conditioning.txt").read_text())
+                                fitness = embodied / "conditioning-v2.txt"
+                                capacity = float((fitness if fitness.is_file() else embodied / "conditioning.txt").read_text())
                                 if isfinite(capacity) and capacity > 0:
                                     stamina = {"capacity": capacity, "remaining": capacity * (1 - fatigue)}
                             except (OSError, ValueError):
@@ -141,8 +142,12 @@ def handler(services, access, runs):
                             learning = json.loads(learner.read_text())
                         except (OSError, json.JSONDecodeError):
                             learning = None
+                        try:
+                            review = json.loads((minecraft / "review.json").read_text())
+                        except (OSError, json.JSONDecodeError):
+                            review = None
                         self.json({"state":world,"atlas":atlas,"senses":sensed,"capture":capture,"learner":learning,
-                                   "vocal": (minecraft / "vocal.wav").is_file(), "stamina": stamina})
+                                   "vocal": (minecraft / "vocal.wav").is_file(), "stamina": stamina, "review": review})
                     except (OSError, json.JSONDecodeError):
                         self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "The Hearth Minecraft observer is offline")
             elif self.path == "/api/minecraft/view":
