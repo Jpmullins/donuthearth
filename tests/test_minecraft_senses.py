@@ -421,6 +421,9 @@ class MinecraftSensesTest(TestCase):
         result = decision(model, mara, current, town, (), (), {})
         self.assertEqual(result["outing"], "stop")
         self.assertEqual(model.destinations, [""])
+        hungry = {**current, "felt": {"hunger": 0.8}}
+        decision(model, mara, hungry, town, (), (), {})
+        self.assertEqual(model.food, ["get a meal"])
         current = {"plan": {}, "ember_in_view": True, "recent_ended_outing": "Market", "position": [5, 65, 5]}
         decision(model, mara, current, town, (), (), {})
         self.assertEqual(model.destinations, ["", "Pottery"])

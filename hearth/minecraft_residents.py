@@ -622,7 +622,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "or choose 'bring Ember a snack' to get a portion and return. Give her a chance to handle it; she "
                 "doesn't need to eat it. If you are apart, find her before planning another walk."
             )
-            if (ember_reachable and not (props or named_displays or ember_hand or cupboard_choices or counter or activity)
+            if ("Ember" in nearby and not current.get("ember_in_arms")
+                    and not (props or named_displays or ember_hand or cupboard_choices or counter or activity)
                     and hunger < 0.65 and current.get("can_walk", True) and "bring Ember a snack" in food):
                 # The adult needs something to share before another round of invitations.
                 properties["food"]["enum"] = ["bring Ember a snack"]
@@ -630,9 +631,16 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 properties["outing"]["enum"] = [""]
                 properties["carry"]["enum"] = [""]
                 instruction += (
-                    " You're beside Ember and neither of you has anything to handle here. Go get a portion and "
+                    " Ember is close and neither of you has anything to handle here. Go get a portion and "
                     "bring it back to share. Leave carry, visit, and outing empty for this errand."
                 )
+        if hunger >= 0.72 and not meal and (held or ("get a meal" in food and current.get("can_walk", True))):
+            properties["food"]["enum"] = ["eat" if held else "get a meal"]
+            properties["visit"]["enum"] = [""]
+            properties["outing"]["enum"] = ["stop" if shared_outing else ""]
+            properties["seek"]["enum"] = [False]
+            properties["carry"]["enum"] = ["set down" if current.get("ember_in_arms") else ""]
+            instruction += " Pause your plans to eat. You can let Ember know what you're doing."
         if hunger >= 0.65 and not meal and not failed_meal:
             instruction += (
                 " Eat while you can still get to food. Use 'eat' if carrying food or 'get a meal' otherwise. "
