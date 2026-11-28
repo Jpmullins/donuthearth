@@ -510,9 +510,12 @@ public final class HearthMod implements ModInitializer {
     }
 
     private static boolean inside(HearthResident resident, Place place) {
+        return inside(resident.getX(), resident.getZ(), place);
+    }
+
+    private static boolean inside(double x, double z, Place place) {
         int[] bounds = place.bounds();
-        return resident.getX() >= bounds[0] && resident.getX() < bounds[2] + 1
-            && resident.getZ() >= bounds[1] && resident.getZ() < bounds[3] + 1;
+        return x >= bounds[0] && x < bounds[2] + 1 && z >= bounds[1] && z < bounds[3] + 1;
     }
 
     private boolean startLeg(HearthResident resident, Place place, double speed) {
@@ -527,7 +530,7 @@ public final class HearthMod implements ModInitializer {
     private boolean startPartialLeg(HearthResident resident, BlockPos destination, double speed) {
         var navigation = resident.getNavigation();
         for (Place room : places.values()) {
-            if (!room.rooms() || !inside(resident, room)) continue;
+            if (!room.rooms() || !inside(resident, room) || inside(destination.getX(), destination.getZ(), room)) continue;
             // The reachable way out can be on the side opposite the eventual destination.
             if (leaveRoom(resident, room, speed)) return true;
         }
@@ -541,6 +544,9 @@ public final class HearthMod implements ModInitializer {
             Vec3d point = intermediate.add(side.multiply(offset));
             BlockPos next = BlockPos.ofFloored(point.x, destination.getY(), point.z);
             if (next.getSquaredDistance(destination) >= remaining * remaining) continue;
+            // A short leg must not strand us inside a room we need to pass.
+            if (places.values().stream().anyMatch(room -> room.rooms() && inside(next.getX(), next.getZ(), room)
+                    && !inside(destination.getX(), destination.getZ(), room))) continue;
             var leg = navigation.findPathTo(next, 1);
             if (leg != null && leg.reachesTarget() && navigation.startMovingAlong(leg, speed)) return true;
         }
