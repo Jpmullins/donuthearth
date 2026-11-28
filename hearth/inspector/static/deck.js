@@ -615,6 +615,9 @@ function showReview(panel, review) {
   if (review.mara.named_handoffs != null) {
     measure(panel,"Mara acknowledged a handoff after Ember took the object",review.mara.named_handoffs.toLocaleString());
   }
+  if (review.mara.heard_replies != null) {
+    measure(panel,"Mara’s replies to Ember that reached her ears",review.mara.heard_replies.toLocaleString());
+  }
   if (review.comparisons) {
     measure(panel,"Comparisons with both objects in view",review.comparisons.heard.toLocaleString());
     if (review.comparisons.missed != null) {
@@ -696,6 +699,11 @@ function showReview(panel, review) {
     const cue = exchange.cue === "hand reference" ? `${exchange.speaker || "Mara"} named Ember’s` :
       `${exchange.speaker || "Mara"} ${cues[exchange.cue]}`;
     measure(panel,`Tick ${exchange.tick.toLocaleString()} · ${cue} ${exchange.object}`,`“${exchange.said}”`);
+  }
+  const bids = {vocal:"Ember’s sound", "held attention":"Ember’s steady look", gesture:"Ember reaching toward her"};
+  for (const reply of [...(review.mara.replies ?? [])].reverse()) {
+    const seconds = ((reply.tick - reply.bidTick) / 20).toFixed(1);
+    measure(panel,`Mara answered ${bids[reply.bidKind]} after ${seconds} world seconds while ${reply.during}`,`“${reply.said}”`);
   }
   const detected = review.flags.length ? review.flags : [review.paused ? "World paused." : "No stalls flagged in this window."];
   for (const finding of detected) panel.append(text("p",finding));

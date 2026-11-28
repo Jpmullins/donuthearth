@@ -139,21 +139,25 @@ public final class HearthMod implements ModInitializer {
     private final java.util.List<String> mealPlaces = new java.util.ArrayList<>();
     private final Map<String, DeferredSpeech> deferredSpeech = new LinkedHashMap<>();
     private long emberConversationUntil;
+    private PendingCareReply maraReply;
+    private long lastMaraReplyTo = -1;
 
     record Place(String name, int[] bounds, int[] door, int[] notice, boolean rooms, int[][] containers,
                  String[] original_stock) {}
     record Goal(String intent, String destination) {}
+    private static final int MARA_REPLY_WINDOW = 180;
     record PropMaterial(Item original, Item replacement) {}
     record ReadingDesk(BlockPos pos, String title, String page) {}
     record ReadingLabel(BlockPos pos, String text) {}
     record Tally(String item, int count, String author, String date) {}
     record ReferenceTrial(long askedAt, String requested, String targetSide, String first, String second,
                           String lookedAt, String reachedFor, String outcome, int visibleChecks) {}
+    record CareReply(long bidTick, String bidKind, String during) {}
     record Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
-                 String voice, ReferenceTrial referenceTrial) {
+                 String voice, ReferenceTrial referenceTrial, CareReply careReply) {
         Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
               String voice) {
-            this(tick, who, kind, content, origin, audience, ear, voice, null);
+            this(tick, who, kind, content, origin, audience, ear, voice, null, null);
         }
     }
     record Order(String resident, String goal, String visit, String say, String carry, String lookAt, String note,
@@ -161,13 +165,14 @@ public final class HearthMod implements ModInitializer {
                  String prop, String reference_hand, String compare_with, int speech_ticks, boolean guide_comparison,
                  String comparison_invitation, String show_display, String tally_item, int tally_count, String outing,
                  boolean offer_prop, String invitation_audio, int invitation_ticks, String ask_for,
-                 String received_say, String received_audio, int received_ticks) {}
+                 String received_say, String received_audio, int received_ticks, Long reply_to, String reply_kind) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
                     boolean welcome, String audio, String prop, String handReference, DisplayPair comparison, int speechTicks,
                     ViewPreparation preparation, DisplayEntity.ItemDisplayEntity display, boolean withEmber,
                     boolean offerProp, ReadingLabel label) {}
     record VoiceLine(String line, String audio, int ticks) {}
     record DeferredSpeech(VoiceLine voice, long deadline) {}
+    record PendingCareReply(Event bid, VoiceLine voice) {}
     record PropOffer(String name, long until, boolean received, VoiceLine reply) {}
     static final class Journey {
         final Place destination;
@@ -454,7 +459,7 @@ public final class HearthMod implements ModInitializer {
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
                                 "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
                                 false, false, null, null, null, null, 0, false, "", "", "", -1, "", false, null, 0, "",
-                                "", null, 0)) ? 1 : 0))))));
+                                "", null, 0, null, null)) ? 1 : 0))))));
     }
 
     private boolean hearthBody(LivingEntity entity) {
@@ -609,8 +614,9 @@ public final class HearthMod implements ModInitializer {
                         if (actor != null) continueMeal(world, actor, ember, present, plan.getValue());
                     }
                 }
-                continueDialogues(world, ember);
                 watchOffers(world, ember);
+                continueMaraReply(world, ember);
+                continueDialogues(world, ember);
                 continueDeferredSpeech(world, ember);
                 observeComparisonGaze(world, ember);
                 continueJourneys(world, ember);
@@ -1183,7 +1189,7 @@ public final class HearthMod implements ModInitializer {
         var trial = new ReferenceTrial(choice.askedAt, choice.requested, choice.targetSide,
             choice.firstName, choice.secondName, choice.lookedAt, reachedFor, outcome, choice.visibleChecks);
         keep(new Event(world.getTime(), choice.speaker.getName().getString(), "reference trial", outcome,
-            position(choice.speaker.getPos()), new String[0], null, null, trial));
+            position(choice.speaker.getPos()), new String[0], null, null, trial, null));
     }
 
     private void observeComparisonReach(ServerPlayerEntity ember, BlockPos support) {
@@ -1867,6 +1873,10 @@ public final class HearthMod implements ModInitializer {
         var cast = residents(world);
         HearthResident resident = cast.get(order.resident());
         if (resident == null) return false;
+        if (order.reply_to() != null) {
+            if (order.resident().equals("Mara")) queueMaraReply(world, order);
+            return true;
+        }
         if (resident.isUsingItem()) return true;
         deferredSpeech.remove(order.resident());
         Dialogue activeTurn = dialogues.get(order.resident());
@@ -2766,6 +2776,48 @@ public final class HearthMod implements ModInitializer {
         return !isSpeaking(speaker.getName().getString(), now) && (now >= emberConversationUntil || !canHear(speaker, ember));
     }
 
+    private void queueMaraReply(ServerWorld world, Order order) {
+        long when = order.reply_to();
+        String line = shortText(order.say(), 44);
+        if (when <= lastMaraReplyTo || world.getTime() - when >= MARA_REPLY_WINDOW || line.isEmpty()
+                || !"Ember".equals(order.address()) || order.audio() == null || order.audio().isBlank()) return;
+        var recent = events.descendingIterator();
+        while (recent.hasNext()) {
+            Event bid = recent.next();
+            if (bid.tick() < when) break;
+            if (bid.tick() == when && bid.who().equals("Ember") && bid.kind().equals(order.reply_kind())
+                    && (bid.kind().equals("vocal") || bid.kind().equals("held attention")
+                        || (bid.kind().equals("gesture") && bid.content().equals("Reached toward Mara.")))
+                    && java.util.Arrays.asList(bid.audience()).contains("Mara")) {
+                lastMaraReplyTo = when;
+                maraReply = new PendingCareReply(bid, new VoiceLine(line, order.audio(), speechDuration(order.speech_ticks())));
+                return;
+            }
+        }
+    }
+
+    private void continueMaraReply(ServerWorld world, ServerPlayerEntity ember) {
+        if (maraReply == null) return;
+        long now = world.getTime();
+        var pending = maraReply;
+        var mara = residents(world).get("Mara");
+        if (now - pending.bid().tick() >= MARA_REPLY_WINDOW || mara == null || !canHear(mara, ember)) {
+            maraReply = null;
+            return;
+        }
+        if (mara.isUsingItem() || comparisonChoice != null || now < vocalReadyTick
+                || !canTakeSpeechTurn(mara, ember, now)) return;
+        var offer = propOffers.get("Mara");
+        var turn = dialogues.get("Mara");
+        String during = offer != null && !offer.received() ? "offering an object"
+            : turn != null && (turn.prop() != null || turn.display() != null) ? "showing an object"
+            : "spending time together";
+        var voice = pending.voice();
+        speak(world, mara, voice.line(), voice.audio(), voice.ticks(),
+            new CareReply(pending.bid().tick(), pending.bid().kind(), during));
+        maraReply = null;
+    }
+
     private void continueDeferredSpeech(ServerWorld world, ServerPlayerEntity ember) {
         if (deferredSpeech.isEmpty()) return;
         var cast = residents(world);
@@ -2791,11 +2843,19 @@ public final class HearthMod implements ModInitializer {
     }
 
     private void speak(ServerWorld world, HearthResident source, String words, String audio, int duration) {
+        speak(world, source, words, audio, duration, null);
+    }
+
+    private void speak(ServerWorld world, HearthResident source, String words, String audio, int duration, CareReply careReply) {
         speakingUntil.put(source.getName().getString(), world.getTime() + duration);
-        event(world, source, "speech", words, audio);
+        event(world, source, "speech", words, audio, careReply);
     }
 
     private void event(ServerWorld world, HearthResident source, String kind, String content, String audio) {
+        event(world, source, kind, content, audio, null);
+    }
+
+    private void event(ServerWorld world, HearthResident source, String kind, String content, String audio, CareReply careReply) {
         var players = world.getPlayers().stream().filter(listener -> source.squaredDistanceTo(listener) <= 49
             && source.canSee(listener)).map(this::publicName);
         var people = residents(world).values().stream().filter(listener -> listener != source
@@ -2805,7 +2865,8 @@ public final class HearthMod implements ModInitializer {
         double[] ear = kind.equals("speech") && canHear(source,ember) ?
             new double[] {ember.getX(),ember.getEyeY(),ember.getZ(),ember.getYaw()} : null;
         if (ear != null) emberConversationUntil = speakingUntil.get(source.getName().getString()) + 20;
-        keep(new Event(world.getTime(), source.getName().getString(), kind, content, position(source.getEyePos()), hearers, ear, audio));
+        keep(new Event(world.getTime(), source.getName().getString(), kind, content,
+            position(source.getEyePos()), hearers, ear, audio, null, careReply));
     }
 
     private void vocalize(ServerPlayerEntity source, VocalPulse pulse) {

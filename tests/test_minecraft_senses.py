@@ -26,8 +26,9 @@ from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, HAN
                                   PRINT_BYTES, SHORT_PRINT_BYTES, Senses, VISION_SIZE, hand_policy, native_resolution,
                                   policy_choices, policy_statistics)
 from hearth.minecraft_residents import (
-    audible_speech_ticks, decision, interpretation, last_meal, local_hearing, named_encounters, notices_for, prepare_turn,
-    remember_servings, shared_activity, spatial_audio, witnessed_name, witnessed_pickup,
+    audible_speech_ticks, decision, interpretation, last_meal, local_hearing, mara_reply_due, named_encounters,
+    notice_mara_bid, notices_for, prepare_turn, remember_servings, reply_to_ember, shared_activity, spatial_audio,
+    witnessed_name, witnessed_pickup,
 )
 from hearth.minecraft_review import most_recent_meal, review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, LISTENING_LIMIT, LISTENING_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
@@ -642,6 +643,37 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(model.options, ["stay near Ember while she handles the object"])
         self.assertFalse(turn["say"] or turn["reference_hand"])
 
+    def test_mara_can_answer_a_witnessed_sound_during_an_offer(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.evidence = json.loads(evidence)
+                return {"say": "I heard that little sound."}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        resident = {"nearby_people": ["Ember"], "offering_object": "Apple"}
+        bid = {"tick": 220, "kind": "vocal", "content": "Ember made a sound.", "audience": ["Mara"],
+               "perceived": "May be repeating something just heard: Apple."}
+        self.assertTrue(mara_reply_due(bid, 260, 20, resident))
+        self.assertFalse(mara_reply_due(bid, 260, 200, resident))
+        self.assertFalse(mara_reply_due(bid, 360, 20, resident))
+        self.assertFalse(mara_reply_due({**bid, "audience": ["Nell"]}, 260, 20, resident))
+        self.assertFalse(mara_reply_due({**bid, "kind": "gesture", "content": "Reached toward Nell."},
+                                        260, 20, resident))
+        self.assertFalse(mara_reply_due(bid, 260, 20, {**resident, "waiting_for_comparison_response": True}))
+        model = ResidentModel()
+        self.assertEqual(reply_to_ember(model, mara, bid, resident, None), {
+            "resident": "Mara", "address": "Ember", "say": "I heard that little sound.",
+            "reply_to": 220, "reply_kind": "vocal",
+        })
+        self.assertEqual(model.evidence["what_ember_just_did"], bid["perceived"])
+        self.assertEqual(model.evidence["what_you_are_still_holding_out"], "Apple")
+        reach = {**bid, "tick": 240, "kind": "gesture", "content": "Reached toward Mara."}
+        self.assertEqual(notice_mara_bid(bid, reach, reach["content"], 20), bid)
+        self.assertEqual(notice_mara_bid(reach, bid, bid["perceived"], 20), bid)
+        reply_to_ember(model, mara, {**reach, "perceived": reach["content"]}, resident, {"object": "Apple"})
+        self.assertEqual(model.evidence["what_ember_just_did"], "Reached toward Mara.")
+        self.assertNotIn("Apple", str(model.evidence))
+
     def test_mara_finds_something_to_share_when_reassurance_has_become_repetitive(self):
         class ResidentModel:
             def respond(self, instruction, evidence, schema):
@@ -1103,6 +1135,20 @@ class MinecraftSensesTest(TestCase):
         result = review(previous, current, events, [])
         self.assertEqual(result["market_checks"], {"heard": 1, "missed": 1})
         self.assertEqual(result["mara"]["exchanges"][0]["said"], "Count the apples.")
+
+    def test_review_counts_replies_that_were_delivered_to_embers_ears(self):
+        before = {"world": {"tick": 100}, "learner": {}}
+        now = {"world": {"tick": 200, "ember": [1, 2, 3]}, "learner": {}, "sense": {}, "observer_age": 0}
+        response = {"bidTick": 115, "bidKind": "vocal", "during": "offering an object"}
+        speech = {"tick": 150, "who": "Mara", "kind": "speech", "content": "I heard you.",
+                  "voice": "reply", "ear": [0, 0, 0], "careReply": response}
+        unrelated = {**speech, "tick": 160, "voice": "other", "careReply": None}
+        self.assertEqual(review(before, now, [speech], [], delivered_speech=set())["mara"]["heard_replies"], 0)
+        result = review(before, now, [speech, unrelated], [], delivered_speech={"reply", "other"})["mara"]
+        self.assertEqual(result["heard_replies"], 1)
+        self.assertEqual(result["replies"], [{"tick": 150, "said": "I heard you.", **response}])
+        self.assertEqual(review(before, {**now, "diagnostics": [[110, 118]]}, [speech], [],
+                                delivered_speech={"reply"})["mara"]["heard_replies"], 0)
 
     def test_shared_objects_count_distinct_residents_ember_could_see_and_hear(self):
         previous = {"world": {"tick": 0}, "learner": {}}

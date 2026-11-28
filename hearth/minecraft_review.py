@@ -77,7 +77,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     kinds = Counter((event.get("who"), event.get("kind")) for event in events)
     audible_residents = Counter(event["who"] for event in events
                                 if event["kind"] == "speech" and event.get("voice") in (delivered_speech or ()))
-    attempts = Counter(turn.get("resident") for turn in turns)
+    attempts = Counter(turn.get("resident") for turn in turns if "reply_to" not in turn)
     audible = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "speech"
                and event.get("ear") is not None}
     pointed = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "point"}
@@ -111,6 +111,13 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                    and event["kind"] == "offered object" and ("Mara", event["tick"]) in offered}
     object_cues = {"showed", "showed display", "hand reference", "offered object", "named handoff"}
     teaching_history = events if recent is None else recent
+    mara_replies = [
+        {"tick": event["tick"], "said": event["content"], **event["careReply"]}
+        for event in teaching_history
+        if event["who"] == "Mara" and event["kind"] == "speech" and event.get("careReply")
+        and event.get("voice") in (delivered_speech or ())
+        and outside_diagnostics({"tick": event["careReply"]["bidTick"]}, diagnostics)
+    ]
     cues = {(event["who"], event["tick"]): event for event in teaching_history
             if event.get("kind") in object_cues | {"compared", "counter view", "servings view", "read label"} or (event.get("who") == "Mara"
                and event.get("kind") in ("point", "put down"))}
@@ -215,7 +222,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "named_handoffs": len(named_handoffs),
                      "referred_to_ember_hand": len(referred_to_hand & audible),
                      "missed_hand_references": kinds["Mara", "hand reference missed"],
-                     "reassurance": warmth, "exchanges": exchanges[-4:]},
+                     "reassurance": warmth, "exchanges": exchanges[-4:],
+                     "heard_replies": sum(reply["tick"] > prior_tick for reply in mara_replies),
+                     "replies": mara_replies[-4:]},
             "shared_objects": {"offers_heard": dict(Counter(name for name, _ in offered)),
                                "objects_ember_took": kinds["Ember", "received object"],
                                "ember_cupboard_takes": ember_cupboard_takes,
@@ -271,7 +280,7 @@ def main() -> None:
             previous = current
             after = 0
         recent = entries_since(home / "events.jsonl", max(0, after - 3600) if completed else 0)
-        receipts = entries_since(home / "speech-audio.jsonl", after)
+        receipts = entries_since(home / "speech-audio.jsonl", max(0, after - 3600))
         windows = review(previous, current, [event for event in recent if event["tick"] > after],
                          entries_since(args.resident_log, after),
                          recent=[event for event in recent if event["tick"] > after - 3600],

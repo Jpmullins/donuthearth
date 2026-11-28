@@ -34,6 +34,9 @@ from .town_people import PEOPLE
 
 
 PROP_PLACEMENTS = {"put down", "put on market counter", "put on serving tray"}
+MARA_BID_PRIORITY = {"vocal": 3, "held attention": 2, "gesture": 1}
+MARA_REPLY_WINDOW = 180
+MARA_REPLY_SPACING = 150
 
 
 def recognize_vocalization(path: Path, program: Path, model: Path) -> str:
@@ -385,6 +388,59 @@ def local_hearing(heard, tick, *, caregiver):
     """An older sound from Ember may be context, but it is no longer her current turn."""
     return tuple((speaker, content) for when, speaker, content in heard
                  if not caregiver or speaker != "Ember" or tick - when <= 180)
+
+
+def mara_reply_due(bid, tick, last_reply, resident):
+    return (bid is not None and bid["tick"] > last_reply
+            and tick - bid["tick"] < MARA_REPLY_WINDOW - 45
+            and tick - last_reply >= MARA_REPLY_SPACING
+            and bid["kind"] in MARA_BID_PRIORITY and "Mara" in bid["audience"]
+            and (bid["kind"] != "gesture" or bid["content"] == "Reached toward Mara.")
+            and "Ember" in resident.get("nearby_people", ())
+            and not resident.get("eating") and not resident.get("waiting_for_comparison_response"))
+
+
+def notice_mara_bid(previous, event, perceived, last_reply):
+    kind = event["kind"]
+    if (event["tick"] <= last_reply or kind not in MARA_BID_PRIORITY
+            or (kind == "gesture" and event["content"] != "Reached toward Mara.")):
+        return previous
+    if previous and previous["tick"] > last_reply:
+        gap = event["tick"] - previous["tick"]
+        if abs(gap) <= 45:
+            if (MARA_BID_PRIORITY[kind], event["tick"]) < (MARA_BID_PRIORITY[previous["kind"]], previous["tick"]):
+                return previous
+        elif gap < 0:
+            return previous
+    return {**event, "perceived": perceived}
+
+
+def reply_to_ember(giver, actor, bid, resident, activity, recent_replies=()):
+    schema = {
+        "type": "object", "properties": {"say": {"type": "string", "maxLength": 44}},
+        "required": ["say"], "additionalProperties": False,
+    }
+    prompt = (
+        f"You are {actor.name} in Hearth. {actor.personality} Ember just took a turn with you. "
+        "Use at most six words in a natural reply, then give her room for another turn. Respond to the sound, "
+        "look, or reach she actually made. If she may be echoing you, enjoy the attempt without claiming "
+        "you understood words. If she reached toward you, answer her reaching toward you. Do not guess "
+        "that she wanted an object, or what she was trying to do. Don't claim she took or understood "
+        "anything. Don't give a new task, ask a new question, or announce an outing. Avoid repeating "
+        "the same reply. An empty line means you give her a quiet moment."
+    )
+    evidence = {
+        "what_ember_just_did": bid["perceived"],
+        "what_you_are_still_holding_out": resident.get("offering_object"),
+        "what_you_are_showing": resident.get("presenting_object") or resident.get("presenting_display"),
+        "what_you_just_did_together": activity,
+        "what_you_recently_said_in_reply": recent_replies,
+    }
+    if bid["kind"] == "gesture":
+        evidence = {"what_ember_just_did": bid["perceived"], "what_you_recently_said_in_reply": recent_replies}
+    line = giver.respond(prompt, json.dumps(evidence, ensure_ascii=False), schema)["say"].strip()
+    return {"resident": actor.name, "address": "Ember", "say": line,
+            "reply_to": bid["tick"], "reply_kind": bid["kind"]}
 
 
 def remember_servings(sightings, changes, visible, tick):
@@ -1321,6 +1377,9 @@ def main():
     urgent = set()
     responses = {}
     answered = {}
+    mara_bid = None
+    mara_reply = None
+    last_mara_reply = -MARA_REPLY_SPACING
     runtime = (args.ear_runtime or args.server.parent / "hearth-audio-runtime").resolve()
     ear_program, ear_model = runtime / "whisper-cli", runtime / "ggml-base.en.bin"
     can_recognize = ear_program.is_file() and ear_model.is_file()
@@ -1349,10 +1408,16 @@ def main():
         turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity, eaten)
         return prepare_turn(voice, prepared, turn, speakers)
 
+    def prepare_mara_reply(bid, resident, events, tick):
+        activity = shared_activity(events, "Mara", tick)
+        lines = [e["content"] for e in events if e["who"] == "Mara" and e.get("careReply")]
+        return prepare_turn(voice, prepared, reply_to_ember(giver, roles["Mara"], bid, resident, activity, lines[-3:]))
+
     witnessed_actions = ("handoff", "food placement", "counter item", "tray item", "windfall pickup", "self meal", "eating", "tally posted", "cupboard item",
                          "received object", "snack ready")
 
     def remember(event, content, *, from_memory=False, words="", events=()):
+        nonlocal mara_bid
         witnesses = set(event["audience"])
         if event["kind"] in witnessed_actions:
             witnesses.add(event["who"])
@@ -1374,6 +1439,8 @@ def main():
                     urgent.add(listener)
                 if ember_attempt:
                     responses[listener] = max(responses.get(listener, -1), event["tick"])
+                    if listener == "Mara":
+                        mara_bid = notice_mara_bid(mara_bid, event, perceived, last_mara_reply)
 
     event_log = home / "events.jsonl"
     recent_history = [event for event in entries_since(event_log, max(0, initial["tick"] - 7 * DAY_TICKS))
@@ -1402,7 +1469,7 @@ def main():
             remember(event, event["content"], from_memory=True)
 
     with (ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-voice") as speakers,
-          ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-resident") as pool,
+          ThreadPoolExecutor(max_workers=len(roles) + 1, thread_name_prefix="minecraft-resident") as pool,
           ThreadPoolExecutor(max_workers=1, thread_name_prefix="minecraft-ear") as recognizer):
         air = HearthAir(home, args.microphone, voice, speakers)
         cleared = 0.0
@@ -1471,6 +1538,8 @@ def main():
                 name = resident["name"]
                 if name not in roles:
                     continue
+                caregiver = roles[name].caregiver
+                heard_here = local_hearing(heard[name], tick, caregiver=caregiver)
                 label = resident.get("label_ember_is_looking_at")
                 if label and seen_labels.get(name) != label:
                     urgent.add(name)
@@ -1485,6 +1554,25 @@ def main():
                     if last_hand_prompt.get(name, -1000) < since:
                         last_hand_prompt[name] = tick
                         urgent.add(name)
+                if caregiver and not state["paused"]:
+                    if mara_reply is not None and mara_reply.done():
+                        try:
+                            reply = mara_reply.result()
+                            if reply.get("audio") and tick - reply["reply_to"] < MARA_REPLY_WINDOW:
+                                submit(home, reply)
+                                print(json.dumps({"tick": tick, **reply}, ensure_ascii=False), flush=True)
+                                completed += 1
+                        except (OSError, RuntimeError, KeyError, ValueError) as error:
+                            print(f"Mara response: {type(error).__name__}", flush=True)
+                        finally:
+                            mara_reply = None
+                    if (mara_reply is None and (args.turns is None or completed + len(pending) < args.turns)
+                            and mara_reply_due(mara_bid, tick, last_mara_reply, resident)
+                            and not possible_requests(heard_here, (*place_names, *resident.get("reachable_objects", ())))):
+                        mara_reply = pool.submit(prepare_mara_reply, mara_bid, resident, local_events, tick)
+                        last_mara_reply = tick
+                        answered[name] = max(answered.get(name, -1), mara_bid["tick"])
+                        urgent.discard(name)
                 if name in pending:
                     if state["paused"] or not pending[name].done():
                         continue
@@ -1506,15 +1594,14 @@ def main():
                         print(f"{name}: {type(error).__name__}", flush=True)
                     finally:
                         del pending[name]
-                if state["paused"] or (args.turns is not None and completed + len(pending) >= args.turns):
+                if (state["paused"] or (caregiver and mara_reply is not None)
+                        or (args.turns is not None and completed + len(pending) + (mara_reply is not None) >= args.turns)):
                     continue
                 together = "Ember" in resident.get("nearby_people", [])
-                caregiver = roles[name].caregiver
                 if any(resident.get(stage) for stage in ("presenting_counter", "speaking", "eating", "presenting_object",
                                                           "presenting_display", "presenting_comparison", "reading_label",
                                                           "waiting_for_comparison_response")):
                     continue
-                heard_here = local_hearing(heard[name], tick, caregiver=caregiver)
                 if ((offered := resident.get("offering_object"))
                         and resident["felt"]["hunger"] < 0.9
                         and not possible_requests(heard_here, (*place_names, offered))):
