@@ -793,7 +793,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     # Reserve short, hands-on turns when there is actually something to share.
     # Mara still chooses which thing to use, how to present it, and what to say.
     if (actor.caregiver and current.get("ember_in_view") and "Ember" in nearby and not meal and not recent_words
-            and not current.get("ember_in_arms") and hunger < 0.65 and not waiting_for_choice
+            and not current.get("ember_in_arms") and hunger < 0.72 and not waiting_for_choice
             and not (offering and not recent_response)):
         choices = {}
         if ember_hand and (activity is None or activity["object"] != ember_hand or recent_response):
