@@ -747,7 +747,7 @@ def main():
         turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity, eaten)
         return prepare_turn(voice, prepared, turn)
 
-    witnessed_actions = ("handoff", "food placement", "counter item", "tray item", "ate food", "tally posted", "cupboard item",
+    witnessed_actions = ("handoff", "food placement", "counter item", "tray item", "self meal", "tally posted", "cupboard item",
                          "received object", "snack ready")
 
     def remember(event, content, *, from_memory=False, words="", events=()):

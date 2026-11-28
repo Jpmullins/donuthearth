@@ -374,10 +374,11 @@ class MinecraftSensesTest(TestCase):
     def test_review_counts_completed_native_eating_separately_from_care(self):
         previous = {"world": {"tick": 0}, "learner": {}}
         current = {"world": {"tick": 50, "ember": [0, 0, 0]}, "learner": {}, "observer_age": 1}
-        events = [{"tick": 10, "who": "Mara", "kind": "food", "content": "Fed Ember Bread."},
+        events = [{"tick": 10, "who": "Mara", "kind": "feeding", "content": "Fed Ember Bread."},
+                  {"tick": 10, "who": "Ember", "kind": "ate food", "content": "Ate Bread."},
                   {"tick": 20, "who": "Ember", "kind": "tray item", "content": "Took Apple from a serving tray."},
                   {"tick": 30, "who": "Ember", "kind": "tray item", "content": "Put Apple on a serving tray."},
-                  {"tick": 40, "who": "Ember", "kind": "ate food", "content": "Ate Carrot."}]
+                  {"tick": 40, "who": "Ember", "kind": "self meal", "content": "Ate Carrot."}]
         food = review(previous, current, events, [])["food"]
         self.assertEqual(food["ember_servings"], 1)
         self.assertEqual(food["ember_meals"], ["Ate Carrot."])

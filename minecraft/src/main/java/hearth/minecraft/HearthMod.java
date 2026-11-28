@@ -1770,7 +1770,7 @@ public final class HearthMod implements ModInitializer {
         var mod = active;
         if (mod == null || mod.atlas == null || !player.getWorld().getRegistryKey().equals(World.OVERWORLD)
                 || !mod.learner.equalsIgnoreCase(player.getName().getString())) return;
-        mod.keep(new Event(player.getWorld().getTime(), "Ember", "ate food", "Ate " + food.getName().getString() + ".",
+        mod.keep(new Event(player.getWorld().getTime(), "Ember", "self meal", "Ate " + food.getName().getString() + ".",
             position(player.getEyePos()), mod.learnerWitnesses(player), null, null));
     }
 

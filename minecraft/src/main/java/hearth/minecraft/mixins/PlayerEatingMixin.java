@@ -17,6 +17,8 @@ abstract class PlayerEatingMixin {
         target = "Lnet/minecraft/entity/player/HungerManager;eat(Lnet/minecraft/component/type/FoodComponent;)V",
         shift = At.Shift.AFTER))
     private void recordMeal(World world, ItemStack food, FoodComponent component, CallbackInfoReturnable<ItemStack> result) {
-        if ((Object) this instanceof ServerPlayerEntity player) HearthMod.observeEating(player, food);
+        if ((Object) this instanceof ServerPlayerEntity player && player.isUsingItem() && player.getActiveItem() == food) {
+            HearthMod.observeEating(player, food);
+        }
     }
 }

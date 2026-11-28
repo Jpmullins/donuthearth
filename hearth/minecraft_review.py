@@ -113,7 +113,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     meals_eaten = sum(event.get("kind") == "food" and event.get("content", "").startswith("Ate ") for event in events)
     ember_servings = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "tray item"
                       and event.get("content", "").startswith("Took ")]
-    ember_meals = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "ate food"]
+    ember_meals = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "self meal"]
     stalled_paths = Counter(event.get("who") for event in events if event.get("kind") == "walk"
                             and event.get("content", "").startswith("Route unavailable"))
     residents = {actor["name"]: {"place": actor.get("place"), "can_walk": actor.get("can_walk"),
