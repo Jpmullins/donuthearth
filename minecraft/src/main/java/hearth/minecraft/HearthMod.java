@@ -35,6 +35,7 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
+import net.minecraft.util.Arm;
 import net.minecraft.util.Hand;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.hit.HitResult;
@@ -487,7 +488,7 @@ public final class HearthMod implements ModInitializer {
         if (ember == null || !ember.isAlive() || ember.getVehicle() == viewer || viewer.squaredDistanceTo(ember) > 12.25
                 || ember.getMainHandStack().isEmpty() || !viewer.canSee(ember)) return "";
         Vec3d forward = Vec3d.fromPolar(0, ember.getBodyYaw());
-        double side = ember.getMainArm() == net.minecraft.util.Arm.RIGHT ? 0.28 : -0.28;
+        double side = ember.getMainArm() == Arm.RIGHT ? 0.28 : -0.28;
         Vec3d hand = ember.getEyePos().add(0, -0.68, 0).add(forward.multiply(0.36))
             .add(new Vec3d(-forward.z, 0, forward.x).multiply(side));
         var ray = world.raycast(new RaycastContext(viewer.getEyePos(), hand, RaycastContext.ShapeType.COLLIDER,
@@ -834,7 +835,7 @@ public final class HearthMod implements ModInitializer {
         }
         Dialogue previousTurn = dialogues.get(order.resident());
         if (previousTurn != null && previousTurn.leaveAfter() == 0 && previousTurn.prop() != null
-                && !onErrand && (prop.isEmpty() || previousTurn.prop().equals(prop))) return true;
+                && !onErrand && handReference.isEmpty() && (prop.isEmpty() || previousTurn.prop().equals(prop))) return true;
         if (previousTurn != null && previousTurn.leaveAfter() == 0 && previousTurn.prop() != null) {
             event(world, resident, "show missed", "Set aside the presentation of " + previousTurn.prop() + ".");
             dialogues.remove(order.resident());

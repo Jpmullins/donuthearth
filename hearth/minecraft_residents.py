@@ -48,12 +48,12 @@ def submit(home, message, prefix="turn"):
 def prepare_turn(teacher, folder, turn):
     line = turn["say"].strip()
     if not line:
-        return turn
+        return {**turn, "reference_hand": ""}
     try:
         spoken = teacher(turn["resident"], line)
     except (OSError, RuntimeError, ValueError, WebSocketException) as failure:
         print(f"Resident voice {turn['resident']}: {type(failure).__name__}", flush=True)
-        return {**turn, "say": ""}
+        return {**turn, "say": "", "reference_hand": ""}
     ticket = uuid4().hex
     (folder / f"{ticket}.wav").write_bytes(spoken)
     return {**turn, "say": line, "audio": ticket}
