@@ -288,7 +288,7 @@ def last_meal(events, name, tick):
 def decision(giver, actor, current, town, heard, prior, weather, recent_response=False, activity=None, eaten=None):
     recent_route_failure = current.get("recent_route_failure", "")
     blocked_visit = recent_route_failure.removeprefix("Route unavailable to ")
-    known = sorted({place["name"] for place in town["places"]} - {blocked_visit})
+    known = {place["name"] for place in town["places"]} - {blocked_visit}
     objects = current.get("nearby_objects", [])[:18]
     books = current.get("nearby_print", {})
     counter = current.get("counter_contents")
@@ -305,6 +305,10 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
     ember_reachable = current.get("ember_within_reach", "Ember" in nearby)
     recent_words = any(speaker == "Ember" and line.startswith("May have said: ") for speaker, line in heard)
+    ended_outing = current.get("recent_ended_outing")
+    if actor.caregiver and not recent_words:
+        known.discard(ended_outing)
+    known = sorted(known)
     can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     meal = current.get("meal_errand")
@@ -566,7 +570,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if waiting_for_choice:
         instruction += " You have offered a comparison. Let any move finish and give Ember time to look before another question."
     if actor.caregiver:
-        stalled = current.get("outing_pauses", 0) >= 2
+        stalled = shared_outing and (
+            current.get("outing_pauses", 0) >= 2 or current.get("waited_for_ember_seconds", 0) >= 6
+        )
         instruction += (
             " You live with Ember at Mara's Home. Help her join you in doing something she can see and try. "
             "She is just beginning to connect words with things. Use one real object and its ordinary short name. "
@@ -596,14 +602,19 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 " You have already given her time to walk. If she isn't going your way, stay and do something here, "
                 "or pick her up to get to a nearby place together. Don't keep calling her along the same route."
             )
-        if stalled and not meal and not current.get("ember_in_arms"):
+        if stalled and not meal and not current.get("ember_in_arms") and not recent_words:
             properties["outing"]["enum"] = ["stop"]
+            properties["visit"]["enum"] = ["", *cupboard_choices]
             instruction += (
-                " This walk has stalled more than once. Stop the outing. If Ember is near something you can "
+                " This walk has stalled. Stop the outing. If Ember is near something you can "
                 "show or offer, spend time on it together. Otherwise choose 'bring Ember a snack' to bring a real "
-                "portion back to her, or get an object from a nearby cupboard and return with it. You can look "
-                "for her using seek if you need to get closer. Honor a new request from Ember, and avoid another "
-                "invitation to follow the same route."
+                "portion back to her, fetch a nearby toy, or look for her using seek if you need to get closer. Stay nearby with her "
+                "before choosing a new outing. Honor a new request from Ember."
+            )
+        if ended_outing and not recent_words:
+            instruction += (
+                " You just ended an outing. When you are with Ember, stay and use what you have together. "
+                "If you are apart, find her before planning another walk."
             )
         if hunger >= 0.65 and not meal and not failed_meal:
             instruction += (
@@ -735,6 +746,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         evidence.update(ember_visible=ember_visible, ember_in_your_arms=current.get("ember_in_arms", False),
                         nearby_play_cupboards=cupboard_choices,
                         shared_outing=shared_outing, waiting_for_ember=current.get("waiting_for_ember", False),
+                        outing_you_recently_ended=ended_outing,
                         waited_for_ember_seconds=current.get("waited_for_ember_seconds", 0),
                         paused_on_this_walk=current.get("outing_pauses", 0),
                         ember_within_arm_reach=ember_reachable,
@@ -761,14 +773,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         choices = {}
         if ember_hand and (activity is None or activity["object"] != ember_hand or recent_response):
             choices[f"name what Ember is holding ({ember_hand})"] = {"reference_hand": ember_hand}
-        if (not activity or activity.get("times_on_this_object") or recent_response
-                or current.get("recent_presentation", "").startswith("Could not")):
+        if not activity or activity["seconds_ago"] >= 5 or recent_response:
             available = (reachable_props | pocketed) - {"put down", "put on market counter"}
             if offering:
                 available &= {offering}
             blocked = current.get("recent_presentation", "")
             for prop in sorted(available):
-                if blocked == f"Could not bring {prop} into view.":
+                if blocked == f"Could not bring {prop} into view." and (available - {prop} or named_displays):
                     continue
                 choices[f"show {prop} in your hand"] = {"prop": prop}
                 if can_offer:
@@ -781,11 +792,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         if choices:
             prompt = (
                 f"You are {actor.name}, Ember's caregiver in Hearth. {actor.personality} "
-                "You are together. Choose a real thing from the available actions and say its everyday name in a short line. "
-                "A single word is enough. If Ember just tried something with the thing, briefly acknowledge what you saw "
-                "or heard and keep the thing in the conversation. The action is performed in the world, then you give "
-                "her room to look, make a sound, or reach. If possible, offer a thing she can take or name what she is "
-                "already handling. A sound or reach alone does not mean she knows a word. "
+                "You are together. Choose a real thing from the available actions. Say the whole object name, in "
+                "one or two words if possible. If Ember just tried something with the thing, you can add a few words "
+                "about what you actually saw. Keep using the same thing while she is trying it. Offer it for her to "
+                "take, or name it while she handles it. Give her room to look, make a sound, or reach. "
+                "A sound or reach alone does not mean she knows a word. "
                 "If you've already held something out, keep it available and respond to what just happened. "
                 "For something you're showing or offering, include a short phrase to draw her attention if she is "
                 "looking elsewhere, such as 'Look over here.' You'll say the object's name separately."
@@ -801,9 +812,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                                    "invite": {"type": "string", "maxLength": 28}}}
             turn = giver.respond(prompt, json.dumps(evidence, ensure_ascii=False), step)
             actions = choices[turn["action"]]
+            target = next(actions[key] for key in ("reference_hand", "prop", "show_display") if key in actions)
+            said = " " + " ".join(re.findall(r"\w+", turn["say"].casefold())) + " "
+            name = " " + " ".join(re.findall(r"\w+", target.casefold())) + " "
+            line = turn["say"] if name in said else f"{target[0].upper()}{target[1:]}."
             return {
                 "resident": actor.name, "goal": turn["action"], "visit": "",
-                "outing": "stop" if properties["outing"]["enum"] == ["stop"] else "", "say": turn["say"],
+                "outing": "stop" if properties["outing"]["enum"] == ["stop"] else "", "say": line,
                 "address": "Ember", "seek": False, "lookAt": "", "note": "", "carry": "", "food": "",
                 "encourage": recent_response, "welcome": True, "prop": "", "offer_prop": False,
                 "show_display": "", "tally_item": "", "tally_count": -1, "reference_hand": "", "compare_with": "", "ask_for": "",

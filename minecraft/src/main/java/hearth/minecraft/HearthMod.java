@@ -694,6 +694,9 @@ public final class HearthMod implements ModInitializer {
                 dialogues.remove(name);
             } else if (turn.leaveAfter() == 0 && turn.prop() != null && !heldName(speaker).equals(turn.prop())) {
                 if (!errands.containsKey(name)) approachProp(world, speaker, turn.prop());
+            } else if (turn.leaveAfter() == 0 && turn.prop() != null && !canHear(speaker, ember)
+                    && canSeeEmber(speaker, ember) && speaker.getNavigation().isIdle()) {
+                approachPosition(speaker, ember.getPos(), 0.55);
             } else if (turn.leaveAfter() == 0 && (canHear(speaker, ember)
                     || (turn.preparation() != null && turn.preparation().guide
                         && ember != null && ember.getVehicle() == speaker))) {
@@ -717,7 +720,6 @@ public final class HearthMod implements ModInitializer {
                 }
                 if (turn.prop() != null) {
                     if (name.equals("Mara")) maraSearchingUntil = 0;
-                    if (turn.offerProp() && (ember.hasVehicle() || !ember.getMainHandStack().isEmpty())) continue;
                     if (!presentInView(world, speaker, ember, turn.prop())) {
                         inviteToView(world, speaker, ember, turn.preparation(), ember.getEyePos());
                         continue;
@@ -760,9 +762,10 @@ public final class HearthMod implements ModInitializer {
                     event(world, speaker, "counter view", marketViewRecord(world, turn.referent()));
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 speak(world, speaker, turn.line(), turn.audio(), turn.speechTicks());
-                long afterSpeech = now + turn.speechTicks() + 20;
+                // Keep the raised prop visible while the buffered speech actually reaches Ember.
+                long afterSpeech = now + turn.speechTicks() + (turn.prop() == null ? 20 : 40);
                 if (turn.prop() != null) speaker.showHeldObject(afterSpeech);
-                if (turn.offerProp()) {
+                if (turn.offerProp() && !ember.hasVehicle() && ember.getMainHandStack().isEmpty()) {
                     long until = afterSpeech + 340;
                     propOffers.put(name, new PropOffer(turn.prop(), now + Math.min(25, turn.speechTicks()), until, false));
                     speaker.showHeldObject(until);
@@ -2638,6 +2641,7 @@ public final class HearthMod implements ModInitializer {
             if (comparisonChoice != null && comparisonChoice.speaker == actor && tick < comparisonChoice.until) {
                 person.addProperty("waiting_for_comparison_response", true);
             }
+            String endedOuting = "Ended the outing to ";
             var recentEvents = events.descendingIterator();
             while (recentEvents.hasNext()) {
                 Event occurrence = recentEvents.next();
@@ -2647,6 +2651,11 @@ public final class HearthMod implements ModInitializer {
                 if (!person.has("recent_route_failure") && occurrence.kind().equals("walk")
                         && occurrence.content().startsWith("Route unavailable to ")) {
                     person.addProperty("recent_route_failure", occurrence.content());
+                }
+                if (name.equals("Mara") && !person.has("recent_ended_outing") && occurrence.kind().equals("walk")
+                        && occurrence.content().startsWith(endedOuting)) {
+                    person.addProperty("recent_ended_outing", occurrence.content()
+                        .substring(endedOuting.length(), occurrence.content().length() - 1));
                 }
                 if (age <= 400 && occurrence.kind().equals("care")
                         && occurrence.content().equals("Could not find food in the reachable pantries.")) {

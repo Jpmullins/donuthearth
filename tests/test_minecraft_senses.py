@@ -342,6 +342,19 @@ class MinecraftSensesTest(TestCase):
         request = (("Ember", "May have said: Let's go to the market."),)
         self.assertEqual(decision(model, mara, current, {"places": []}, request, (), {})["visit"], "Market")
 
+    def test_mara_can_recover_a_missed_show_when_it_is_her_only_object(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.options = schema["properties"]["action"]["enum"]
+                return {"action": self.options[0], "say": "Oak pl.,", "invite": "Here."}
+
+        model = ResidentModel()
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
+                   "object_in_hand": "Oak Planks", "recent_presentation": "Could not bring Oak Planks into view."}
+        result = decision(model, mara, current, {"places": []}, (), (), {})
+        self.assertEqual((result["prop"], result["say"]), ("Oak Planks", "Oak Planks."))
+
     def test_mara_only_selects_displays_she_can_plausibly_show_ember(self):
         class ResidentModel:
             def respond(self, instruction, evidence, schema):
@@ -390,6 +403,28 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(model.evidence["shared_outing"], "Market")
         self.assertTrue(model.evidence["waiting_for_ember"])
         self.assertEqual(decision(model, mara, {"plan": {}}, town, (), (), {})["outing"], "")
+
+    def test_mara_cannot_keep_restarting_a_stalled_walk_but_can_follow_a_request(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                properties = schema["properties"]
+                self.destinations = properties["visit"]["enum"]
+                return {"outing": properties["outing"]["enum"][-1]}
+
+        model = ResidentModel()
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        town = {"places": [{"name": "Market"}, {"name": "Workshop"}]}
+        current = {"plan": {}, "ember_in_view": True, "shared_outing": "Market",
+                   "waiting_for_ember": True, "waited_for_ember_seconds": 7}
+        result = decision(model, mara, current, town, (), (), {})
+        self.assertEqual(result["outing"], "stop")
+        self.assertEqual(model.destinations, [""])
+        current = {"plan": {}, "ember_in_view": True, "recent_ended_outing": "Market"}
+        decision(model, mara, current, town, (), (), {})
+        self.assertEqual(model.destinations, ["", "Workshop"])
+        request = (("Ember", "May have said: I want to go to the Market."),)
+        decision(model, mara, current, town, request, (), {})
+        self.assertIn("Market", model.destinations)
 
     def test_old_body_observations_remain_usable_without_replaying_their_control_credit(self):
         with TemporaryDirectory() as folder:
