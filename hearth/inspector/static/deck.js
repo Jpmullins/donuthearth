@@ -571,6 +571,11 @@ function showReview(panel, review) {
     for (const delivery of review.food.recent_handoffs) measure(panel,delivery.who,delivery.content);
   }
   measure(panel,"Mara’s speech Ember could hear",review.mara.heard_by_ember.toLocaleString());
+  if (review.heard_residents) {
+    for (const [name, turns] of Object.entries(review.heard_residents)) {
+      measure(panel,`Recorded in Ember’s hearing from ${name}`,turns.toLocaleString());
+    }
+  }
   if (review.mara.grounded_turns != null) {
     measure(panel,"Mara’s turns with something Ember could see or hold",review.mara.grounded_turns.toLocaleString());
   }

@@ -52,6 +52,9 @@ EAST_SHELTER = {"name": "East shelter", "bounds": [210, -10, 224, -3], "door": [
 EAST_CUPBOARD = tuple(EAST_SHELTER["containers"][0])
 HALL_TABLE = "Town Hall table"
 HALL_NORTH_TRAYS = "Town Hall north trays"
+HALL_LAWN_TABLE = "Hall lawn table"
+EAST_PATH_TABLE = "East path table"
+EAST_VISIT_TABLES = (HALL_LAWN_TABLE, EAST_PATH_TABLE)
 HALL_CUPBOARD = (229, 65, 52)
 SCHOOL_SNACK_CUPBOARD = (60, 65, 50)
 COMMUNITY_PANTRIES = {
@@ -96,7 +99,16 @@ SERVING_TABLES = {
     "East shelter table": ((211, -7), ("carrot", "bread", "apple")),
     HALL_TABLE: ((225, 49), ("apple", "apple", "bread", "carrot")),
     HALL_NORTH_TRAYS: ((234, 39), ("bread", "apple")),
+    HALL_LAWN_TABLE: ((243, 54), ("apple", "apple", "carrot", "bread")),
+    EAST_PATH_TABLE: ((253, 37), ("apple", "bread")),
 }
+
+
+def tray_columns(table):
+    (start, _), foods = SERVING_TABLES[table]
+    if table == HALL_LAWN_TABLE:
+        return (start, start + 1, start + 3, start + 4)
+    return range(start, start + len(foods))
 
 
 def key(title):
@@ -407,13 +419,14 @@ def community_pantries():
         yield f"execute if block {x} {y} {z} minecraft:air run {setblock(x, y, z, barrel)}"
 
 
-def serving_trays():
+def serving_trays(tables=SERVING_TABLES):
     """Set small public tables with real portions in reach of a hand."""
     y = FLOOR + 1
-    for name, ((start, z), foods) in SERVING_TABLES.items():
+    for name in tables:
+        (start, z), foods = SERVING_TABLES[name]
         yield f"execute if block {start-1} {y} {z} minecraft:air run {sign(start-1, z, name, 'Help yourself')}"
-        for x, food in enumerate(foods, start=start):
-            if name != HALL_NORTH_TRAYS:
+        for x, food in zip(tray_columns(name), foods, strict=True):
+            if name not in (HALL_NORTH_TRAYS, *EAST_VISIT_TABLES):
                 label = sign(x, z-1, food.replace("_", " ").title(), two_sided=True)
                 yield (f"execute if block {x} {y} {z-1} minecraft:air positioned {x+.5} {y} {z-.5} "
                        f"unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] run {label}")
@@ -612,7 +625,7 @@ def export(root):
     overview["places"].append(POTTERY_PANTRY)
     overview["places"].append(EAST_SHELTER)
     for name, ((x, z), foods) in SERVING_TABLES.items():
-        overview["places"].append({"name": name, "bounds": [x-1, z-1, x+len(foods)-1, z+1], "door": [x, 65, z+1],
+        overview["places"].append({"name": name, "bounds": [x-1, z-1, max(tray_columns(name)), z+1], "door": [x, 65, z+1],
                                     "notice": [x-1, 65, z], "rooms": False, "containers": [], "original_stock": list(foods)})
     overview["places"].extend(PLAY_CUPBOARDS)
     (functions / "market_counter.mcfunction").write_text("\n".join(market_counter())+"\n")

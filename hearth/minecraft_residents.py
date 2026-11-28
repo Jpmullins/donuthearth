@@ -27,7 +27,7 @@ from .english.speak import hear_caregiver
 from .english.voice import RATE
 from .minecraft_review import diagnostic_windows, entries_since, outside_diagnostics
 from .minecraft_voice import EAR_BLOCK, render_effort
-from .minecraft_world import EAST_SHELTER, HALL_TABLE, PLAY_CUPBOARDS, PORTABLE_SUPPLIES, SERVING_TABLES
+from .minecraft_world import EAST_SHELTER, EAST_VISIT_TABLES, HALL_TABLE, PLAY_CUPBOARDS, PORTABLE_SUPPLIES, SERVING_TABLES
 from .resident_voice import ResidentVoice
 from .town_content import DAY_TICKS, notices
 from .town_people import PEOPLE
@@ -247,7 +247,7 @@ class HearthAir:
         if not voice and event.get("voice") and (bounds := audible_speech_ticks(heard_wave)) is not None:
             try:
                 with (self.home / "speech-audio.jsonl").open("a", encoding="utf-8") as observer:
-                    observer.write(json.dumps({"voice": event["voice"], "audible_ticks": bounds}) + "\n")
+                    observer.write(json.dumps({"tick": event["tick"], "voice": event["voice"], "audible_ticks": bounds}) + "\n")
             except OSError as failure:
                 print(f"Speech observer: {type(failure).__name__}", flush=True)
         if self.audio > 40:
@@ -321,6 +321,24 @@ def witnessed_pickup(events, name, tick, held):
         if event["who"] == "Ember" and event["kind"] in ("received object", "self meal"):
             return ""
     return ""
+
+
+def witnessed_name(events, name, tick):
+    """Recall a neighbor naming something in an encounter the resident witnessed."""
+    heard = {}
+    for event in reversed(events):
+        if tick - event["tick"] > 240:
+            break
+        speaker = event["who"]
+        if speaker == name or name not in event.get("audience", ()):
+            continue
+        key = (speaker, event["tick"])
+        if event["kind"] == "speech" and event.get("ear") is not None:
+            heard[key] = event["content"]
+        elif event["kind"] in ("showed", "showed display", "hand reference", "named handoff") and key in heard:
+            if words_in(event["content"], heard[key]):
+                return {"speaker": speaker, "object": event["content"]}
+    return None
 
 
 def full_event_history(path, diagnostics):
@@ -550,12 +568,30 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                         or any(words_in(place["name"], line) for line in requests)}
         properties["visit"]["enum"] = ["", *(name for name in known if name in local_visits)]
     public_site = weather.get("community_table")
+    east_host = weather.get("east_visit_host")
+    east_site = weather.get("east_visit_site")
+    already_walking = current.get("destination_on_foot")
+    if already_walking in EAST_VISIT_TABLES and already_walking in known:
+        east_site = already_walking
+    elif east_host != actor.name or east_site not in known:
+        east_site = None
+    eastern_visit = bool(east_site and not actor.caregiver)
+    if actor.caregiver and weather.get("east_visit_host") and position:
+        local_tables = [place for place in town["places"] if place["name"] in (public_site, weather["east_visit_site"])
+                        and place.get("door") and place["name"] in known]
+        if local_tables:
+            public_site = min(local_tables, key=lambda place: math.dist(position, place["door"]))["name"]
     hosting = weather.get("community_host") == actor.name
     invited = weather.get("community_guest") == actor.name
-    gathering_site = public_site if hosting or invited else None
+    gathering_site = east_site if eastern_visit else public_site if hosting or invited else None
     gathering = next((place for place in town["places"] if place["name"] == gathering_site), {})
     at_gathering = bool(gathering_site and (current.get("place") == gathering_site or (
         position and gathering.get("door") and math.dist(position, gathering["door"]) <= 7)))
+    at_east_table = current.get("place") in EAST_VISIT_TABLES
+    can_greet_ember = (not actor.caregiver and (at_east_table or eastern_visit) and ember_visible and "Ember" not in nearby
+                       and not (meal or current.get("moving")) and hunger < 0.72 and current.get("can_walk", True))
+    if can_greet_ember:
+        properties["seek"]["enum"] = [False, True]
     familiar_talk = len(prior) >= 4 and all(
         not any(turn.get(action) for action in ("visit", "prop", "food", "show_display", "compare_with", "note"))
         for turn in prior[-4:]
@@ -581,7 +617,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             properties["visit"]["enum"] = next_places
         else:
             another_stop = False
-    if (gathering_site in known and not (actor.caregiver or at_gathering or nearby or meal or requests)
+    if (gathering_site in known and not (actor.caregiver or at_gathering or meal or requests
+                                        or can_greet_ember or "Ember" in nearby)
+            and (eastern_visit or not nearby)
             and hunger < 0.72 and current.get("can_walk", True)
             and current.get("destination_on_foot") != gathering_site):
         properties["visit"]["enum"] = [gathering_site]
@@ -619,7 +657,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         )
     if gathering_site in known:
         instruction += (
-            f" You are {'hosting' if hosting else 'the invited guest'} at {gathering_site}. Go there when free. "
+            f" You are {'hosting' if hosting or eastern_visit else 'the invited guest'} at {gathering_site}. Go there when free. "
             "If your walk is underway, leave visit empty and let it finish. Attend to whoever arrives. "
             "Offer a portion or something to hold, compare what is actually there, or read some visible writing together. "
             "If you make a claim about what is here now, use what you actually see. "
@@ -627,8 +665,18 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         )
         if gathering_site == EAST_SHELTER["name"]:
             instruction += " You can also ask someone to check the servings against the opening count in the Shelter Ledger."
+        if eastern_visit:
+            instruction += (
+                " It's your eastern visit. Work near your current stop. Put something down to share, "
+                "check what is left, or greet and help a neighbor. Come back after a needed meal or delivery."
+            )
     elif actor.caregiver and public_site in known:
         instruction += f" If you and Ember are near the public gathering at {public_site} and she's interested, stop together."
+    if can_greet_ember:
+        instruction += (
+            " You can see Ember and she is beyond easy speaking distance. "
+            "If you want to include her, use seek with an empty visit and wait until you are closer to speak."
+        )
     if another_stop:
         instruction += (
             " You've had several turns of conversation here without trying anything new. Choose one of the "
@@ -1021,11 +1069,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "label_ember_appears_to_be_looking_at": seen_label,
                 "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand, "what_you_saw_ember_pick_up": pickup,
+                "last_name_you_heard_someone_share_with_ember": current.get("witnessed_name"),
                 "cupboard_objects": sorted(cupboard_objects),
                 "last_shared_activity": activity, "holding_out_to_ember": offering,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
                 "visible_serving_counts": serving_counts,
                 "earlier_serving_counts": current.get("earlier_serving_counts", {}),
+                "counts_you_remember_from_the_other_east_table": current.get("other_east_table_counts", {}),
                 "counter_contents": counter, "counter_open_slots": current.get("counter_open_slots"), "readable_tally": written_tally,
                 "tally_within_reach": tally_in_reach,
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
@@ -1072,7 +1122,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     # Reserve short, hands-on turns when there is actually something to share.
     # Mara still chooses which thing to use, how to present it, and what to say.
-    focused_play = current.get("ember_in_view") if actor.caregiver else ember_visible and (at_gathering or "Mara" in nearby)
+    focused_play = (current.get("ember_in_view") if actor.caregiver else
+                    ember_visible and (at_gathering or at_east_table or "Mara" in nearby))
     if (focused_play and "Ember" in nearby and not meal and not requests
             and not current.get("ember_in_arms") and hunger < 0.72 and not waiting_for_choice and not shared_meal_due
             and not (offering and not recent_response)):
@@ -1147,6 +1198,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "seen over naming the same thing again. If Ember is handling something, name that thing. "
                 "When what_you_saw_ember_pick_up describes her own action, say something brief about what she did, "
                 "using the object's name. This is her turn. Respond to it before inviting her to do something else. "
+                "If you heard someone name an object and Ember is still interested, you can name the same actual object "
+                "in your own voice as you take a turn handling it together. "
                 "Use the short name by itself when you show or offer something. Let her look or reach in her own time. "
                 "Let her turn away from an offer. A sound or reach alone does not mean she knows a word. "
                 "When there is nothing more to do with the same object, choose a fresh thing, a close place to go "
@@ -1178,7 +1231,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     " For a count, use the counts you can see in visible_serving_counts. Say a short example "
                     "such as 'One, two apples.' or ask a simple question and let Ember check the real row. "
                     "If earlier_serving_counts shows a change you noticed, you can tell Ember what you saw before "
-                    "and invite her to check what is here now."
+                    "and invite her to check what is here now. If you counted at the other east table, talk about "
+                    "that observation in the past tense. Ask whether the row you are showing now has more or fewer."
                 )
             if "put on serving tray" in reachable_props:
                 prompt += " You can put something down on the tray and let Ember look or reach."
@@ -1474,11 +1528,16 @@ def main():
                     last_response = responses.get(name, -1000)
                     response = tick - last_response <= 100 and last_response > answered.get(name, -1000)
                     activity = shared_activity(local_events, name, tick)
-                    previous_servings = remember_servings(serving_sightings[name], serving_changes[name],
-                                                         resident.get("visible_serving_counts", {}), tick)
+                    visible_servings = resident.get("visible_serving_counts", {})
+                    previous_servings = remember_servings(serving_sightings[name], serving_changes[name], visible_servings, tick)
+                    other_tables = {table: serving_sightings[name][table] for site in EAST_VISIT_TABLES
+                                    if (table := f"Servings at {site}") in serving_sightings[name]
+                                    and table not in visible_servings}
                     resident = {**resident, "names_you_shared": sorted(names_shared[name]),
                                 "earlier_serving_counts": previous_servings,
-                                "ember_pickup": witnessed_pickup(local_events, name, tick, hand)}
+                                "other_east_table_counts": other_tables,
+                                "ember_pickup": witnessed_pickup(local_events, name, tick, hand),
+                                "witnessed_name": witnessed_name(local_events, name, tick)}
                     if caregiver and (destination := resident.get("shared_outing")):
                         walk_events = [event for event in local_events if event["who"] == name
                                        and event["kind"] == "walk" and tick - event["tick"] <= 900]
@@ -1504,17 +1563,25 @@ def main():
 def notices_for(state):
     date = {"dayIndex":state["day_index"], "day":state["day"], "season":state["season"], "phase":state["phase"]}
     public = [notice for _, notice in notices(date)]
+    hosts = ("Idris", "Nell", "Iona")
+    rounds, day_in_round = divmod(date["dayIndex"], 6)
+    activity = {"public_events": public}
+    if day_in_round < 5:
+        host = hosts[rounds % len(hosts)]
+        site = EAST_VISIT_TABLES[int(date["phase"] in ("Midday", "Evening"))]
+        activity.update(east_visit_host=host, east_visit_site=site)
+        public.append(f"{host} is tending the {site} on the eastern rounds. The table is open to neighbors.")
     turn, day = divmod(date["dayIndex"], 3)
     if day == 2:
-        return {"public_events": public}
+        return activity
     sites = ("Bakery lane table", "Music Room table", EAST_SHELTER["name"], "Orchard table", HALL_TABLE, "Kitchen lane table")
-    neighbors = ("Idris", "Nell", "Iona")
+    neighbors = tuple(name for name in hosts if name != activity.get("east_visit_host"))
     host_index = (turn + turn // len(sites)) % len(neighbors)
     host = neighbors[host_index]
-    guest = neighbors[(host_index + 1 + turn % 2) % len(neighbors)]
+    guest = neighbors[(host_index + 1 + turn % (len(neighbors) - 1)) % len(neighbors)]
     table = sites[turn % len(sites)]
     public.append(f"{host} is hosting at {table} with {guest}. Stop to share a portion or compare what's on the table.")
-    return {"public_events": public, "community_host": host, "community_guest": guest, "community_table": table}
+    return {**activity, "community_host": host, "community_guest": guest, "community_table": table}
 
 
 if __name__ == "__main__":

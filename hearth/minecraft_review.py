@@ -57,7 +57,8 @@ def sample(runs: Path) -> dict:
             "observer_age": age, "diagnostics": diagnostic_windows(observer.parent)}
 
 
-def review(previous: dict, current: dict, events: list[dict], turns: list[dict], *, recent: list[dict] | None = None) -> dict:
+def review(previous: dict, current: dict, events: list[dict], turns: list[dict], *,
+           recent: list[dict] | None = None, delivered_speech: set[str] | None = None) -> dict:
     world = current["world"]
     tick = world.get("tick", 0)
     prior_tick = previous["world"].get("tick", tick)
@@ -74,6 +75,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     if "perceived" in voice:
         delta["perceived"] = max(0, voice["perceived"] - baseline.get("voice", {}).get("perceived", 0))
     kinds = Counter((event.get("who"), event.get("kind")) for event in events)
+    audible_residents = Counter(event["who"] for event in events
+                                if event["kind"] == "speech" and event.get("voice") in (delivered_speech or ()))
     attempts = Counter(turn.get("resident") for turn in turns)
     audible = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "speech"
                and event.get("ear") is not None}
@@ -193,6 +196,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                     flags.append(f"No new decision from {name} was recorded.")
     return {"at": datetime.now(timezone.utc).isoformat(), "from_tick": prior_tick, "tick": tick,
             "paused": world.get("paused"), "learner": delta, "residents": residents, "flags": flags,
+            "heard_residents": dict(audible_residents) if delivered_speech is not None else None,
             "food": {"handoffs": len(handoffs), "meals_eaten": meals_eaten,
                      "ember_servings": len(ember_servings), "ember_meals": [event["content"] for event in ember_meals],
                      "ember_assisted_meals": assisted_meals,
@@ -267,9 +271,11 @@ def main() -> None:
             previous = current
             after = 0
         recent = entries_since(home / "events.jsonl", max(0, after - 3600) if completed else 0)
+        receipts = entries_since(home / "speech-audio.jsonl", after)
         windows = review(previous, current, [event for event in recent if event["tick"] > after],
                          entries_since(args.resident_log, after),
-                         recent=[event for event in recent if event["tick"] > after - 3600])
+                         recent=[event for event in recent if event["tick"] > after - 3600],
+                         delivered_speech={receipt["voice"] for receipt in receipts if receipt.get("voice")})
         last_meal = most_recent_meal(recent, last_meal, windows["tick"], current.get("diagnostics", []))
         windows["food"]["latest_ember_meal"] = last_meal
         report = json.dumps(windows)

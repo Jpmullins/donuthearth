@@ -1946,6 +1946,13 @@ public final class HearthMod implements ModInitializer {
             }
             if (order.seek()) place = null;
         }
+        if (!mara && order.seek() && !onErrand && canSeeEmber(resident, ember)) {
+            if (approachPosition(resident, ember.getPos(), 0.55)) {
+                journeys.remove(order.resident());
+                event(world, resident, "walk", "Walked closer to greet Ember.");
+                place = null;
+            }
+        }
         goals.put(order.resident(), new Goal(shortText(order.goal(), 100), destination));
         boolean wantsPickup = mara && !onErrand && "pick up".equals(order.carry());
         boolean pickedUp = wantsPickup && pickUpEmber(world, resident, ember);
@@ -3032,10 +3039,10 @@ public final class HearthMod implements ModInitializer {
             var offer = propOffers.get(name);
             if (offer != null && !offer.received()) person.addProperty("offering_object", offer.name());
             if (ember != null && canHear(actor, ember)) person.addProperty("ember_is_being_carried", ember.hasVehicle());
+            boolean emberVisible = canSeeEmber(actor, ember);
+            person.addProperty("ember_in_view", emberVisible);
             if (name.equals("Mara")) {
-                boolean visible = canSeeEmber(actor, ember);
-                if (visible) rememberEmber(ember, tick);
-                person.addProperty("ember_in_view", visible);
+                if (emberVisible) rememberEmber(ember, tick);
                 person.addProperty("remembers_where_ember_was", maraLastSawEmber != null);
                 if (maraLastFedEmber >= 0) person.addProperty("since_mara_fed_ember", tick - maraLastFedEmber);
                 long sharedMeal = Math.max(0, Math.max(maraLastFedEmber, maraLastSawEmberEat));
@@ -3043,7 +3050,7 @@ public final class HearthMod implements ModInitializer {
                 if (maraLastDeclinedFood >= 0) person.addProperty("since_ember_declined_food", tick - maraLastDeclinedFood);
                 person.addProperty("ember_within_reach", withinFeedingReach(actor, ember));
                 person.addProperty("approaching_ember", tick < maraSearchingUntil && !withinFeedingReach(actor, ember));
-                if (visible) person.addProperty("ember_in_arms", ember.getVehicle() == actor);
+                if (emberVisible) person.addProperty("ember_in_arms", ember.getVehicle() == actor);
             }
             var visibleObjects = exhibits(world, actor);
             person.addProperty("food_on_table", visibleObjects.stream().anyMatch(slot -> servingFoodWithinReach(actor, slot)));

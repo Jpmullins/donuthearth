@@ -25,12 +25,13 @@ from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SID
                                   VISION_SIZE, hand_policy, native_resolution, policy_choices, policy_statistics)
 from hearth.minecraft_residents import (
     audible_speech_ticks, decision, interpretation, last_meal, local_hearing, named_encounters, notices_for, prepare_turn,
-    remember_servings, shared_activity, spatial_audio, witnessed_pickup,
+    remember_servings, shared_activity, spatial_audio, witnessed_name, witnessed_pickup,
 )
 from hearth.minecraft_review import most_recent_meal, review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, LISTENING_LIMIT, LISTENING_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     listening_pressure, save, voice_effort)
-from hearth.minecraft_world import EAST_SHELTER, HALL_CUPBOARD, HALL_NORTH_TRAYS, HALL_TABLE, SCHOOL_SNACK_CUPBOARD, export
+from hearth.minecraft_world import (EAST_PATH_TABLE, EAST_SHELTER, HALL_CUPBOARD, HALL_LAWN_TABLE, HALL_NORTH_TRAYS,
+                                    HALL_TABLE, SCHOOL_SNACK_CUPBOARD, export)
 from hearth.town_people import PEOPLE
 
 
@@ -92,6 +93,7 @@ class MinecraftSensesTest(TestCase):
             def respond(self, instruction, evidence, schema):
                 current = json.loads(evidence)
                 self.counts = current["visible_serving_counts"]
+                self.earlier_counts = current["counts_you_remember_from_the_other_east_table"]
                 options = schema["properties"]
                 if "action" in options:
                     return {"action": next(choice for choice in options["action"]["enum"] if choice.startswith("count ")),
@@ -102,11 +104,14 @@ class MinecraftSensesTest(TestCase):
         model = ResidentModel()
         mara = next(actor for actor in PEOPLE if actor.name == "Mara")
         row = f"Servings at {HALL_TABLE}"
+        earlier = {f"Servings at {EAST_PATH_TABLE}": {"Apple": 1, "Bread": 1}}
         current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
-                   "visible_serving_counts": {row: {"Apple": 2, "Bread": 1}}}
+                   "visible_serving_counts": {row: {"Apple": 2, "Bread": 1}},
+                   "other_east_table_counts": earlier}
         turn = decision(model, mara, current, {"places": []}, (), (), {})
         self.assertEqual((turn["lookAt"], turn["say"], turn["address"]), (row, "One apple, two apples. See?", "Ember"))
         self.assertEqual(model.counts[row]["Apple"], 2)
+        self.assertEqual(model.earlier_counts, earlier)
         decision(model, mara, {**current, "nearby_people": []}, {"places": []}, (), (), {})
         self.assertNotIn(row, model.targets)
 
@@ -910,6 +915,54 @@ class MinecraftSensesTest(TestCase):
         self.assertIn("", decision(model, nell, current, town, (), repeated, hosting)["visit"])
         together = {**current, "nearby_people": ["Iona", "Ember"]}
         self.assertIn("", decision(model, nell, together, town, (), repeated, {})["visit"])
+
+    def test_lawn_visit_has_real_portions_and_does_not_double_book_the_host(self):
+        with TemporaryDirectory() as folder:
+            atlas = export(Path(folder))
+            lawn = next(place for place in atlas["places"] if place["name"] == HALL_LAWN_TABLE)
+            self.assertEqual(lawn["original_stock"], ["apple", "apple", "carrot", "bread"])
+            self.assertIn(HALL_LAWN_TABLE, atlas["serving_tables"])
+            delivery = (Path(folder) / "world/datapacks/hearth/data/hearth/function/pantry_deliveries.mcfunction").read_text()
+            self.assertIn("setblock 247 65 54 minecraft:smooth_stone_slab", delivery)
+            self.assertNotIn("setblock 245 65 54 minecraft:smooth_stone_slab", delivery)
+        state = {"day_index": 4, "day": 5, "season": "Spring", "phase": "Morning"}
+        notices = notices_for(state)
+        self.assertNotIn(notices["east_visit_host"], (notices["community_host"], notices["community_guest"]))
+        self.assertNotIn("east_visit_host", notices_for({**state, "day_index": 5}))
+        self.assertNotEqual(notices["east_visit_host"], notices_for({**state, "day_index": 6})["east_visit_host"])
+        midday = notices_for({**state, "phase": "Midday"})
+        self.assertEqual(midday["east_visit_host"], notices["east_visit_host"])
+        self.assertEqual(midday["east_visit_site"], EAST_PATH_TABLE)
+
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                return {"visit": schema["properties"]["visit"]["enum"], "seek": schema["properties"]["seek"]["enum"]}
+
+        actor = next(person for person in PEOPLE if person.name == notices["east_visit_host"])
+        current = {"plan": {}, "position": [200, 65, 50], "nearby_people": ["Mara"]}
+        result = decision(ResidentModel(), actor, current, {"places": [lawn]}, (), (), notices)
+        self.assertEqual(result["visit"], [HALL_LAWN_TABLE])
+        visiting = {**current, "place": HALL_LAWN_TABLE, "position": lawn["door"], "ember_in_view": True}
+        optional = decision(ResidentModel(), actor, visiting, {"places": [lawn]}, (), (), {})
+        self.assertEqual(optional["seek"], [False, True])
+        outside_view = decision(ResidentModel(), actor, {**visiting, "ember_in_view": False},
+                                {"places": [lawn]}, (), (), {})
+        self.assertEqual(outside_view["seek"], [False])
+
+    def test_witnessed_names_and_heard_voice_counts_require_their_own_evidence(self):
+        records = [
+            {"tick": 100, "who": "Mara", "kind": "showed", "content": "Apple", "audience": ["Nell", "Ember"]},
+            {"tick": 100, "who": "Mara", "kind": "speech", "content": "Apple.", "audience": ["Nell", "Ember"],
+             "ear": [0, 0, 0, 0], "voice": "one"},
+            {"tick": 120, "who": "Iona", "kind": "speech", "content": "These are from the orchard.",
+             "audience": ["Ember"], "ear": [0, 0, 0, 0], "voice": "two"},
+        ]
+        self.assertEqual(witnessed_name(records, "Nell", 130), {"speaker": "Mara", "object": "Apple"})
+        self.assertIsNone(witnessed_name(records, "Idris", 130))
+        self.assertIsNone(witnessed_name(records, "Nell", 400))
+        sample = {"world": {"tick": 140}, "learner": {}, "observer_age": 0}
+        result = review(sample, sample, records, [], delivered_speech={"one"})
+        self.assertEqual(result["heard_residents"], {"Mara": 1})
 
     def test_old_body_observations_remain_usable_without_replaying_their_control_credit(self):
         with TemporaryDirectory() as folder:
