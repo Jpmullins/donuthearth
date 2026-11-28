@@ -508,6 +508,8 @@ function showReview(panel, review) {
   if (review.food) {
     measure(panel,"Portions handed to residents",review.food.handoffs.toLocaleString());
     measure(panel,"Portions residents ate",review.food.meals_eaten.toLocaleString());
+    if (review.food.ember_servings != null) measure(panel,"Portions Ember took from trays",review.food.ember_servings.toLocaleString());
+    if (review.food.ember_meals) measure(panel,"Ember’s own meals",review.food.ember_meals.join(" ") || "None in this window");
     for (const delivery of review.food.recent_handoffs) measure(panel,delivery.who,delivery.content);
   }
   measure(panel,"Mara’s speech Ember could hear",review.mara.heard_by_ember.toLocaleString());

@@ -61,6 +61,11 @@ ORCHARD_STANDS = {"name": "Orchard stands", "bounds": [78, 19, 83, 22], "door": 
                   "notice": [81, 65, 22], "rooms": False, "containers": [], "original_stock": []}
 RIVER_LANDING = {"name": "Riverbank landing", "bounds": [75, 87, 77, 89], "door": [76, 65, 88],
                  "notice": [75, 65, 88], "rooms": False, "containers": [], "original_stock": []}
+SERVING_TABLES = {
+    "Orchard table": ((79, 11), ("apple", "bread")),
+    "Kitchen lane table": ((37, 31), ("bread", "carrot")),
+    "North meadow table": ((92, -8), ("apple", "baked_potato")),
+}
 
 
 def key(title):
@@ -320,10 +325,30 @@ def community_pantries():
         yield f"execute if block {x} {y} {z} minecraft:air run {setblock(x, y, z, barrel)}"
 
 
+def serving_trays():
+    """Set small public tables with real portions in reach of a hand."""
+    y = FLOOR + 1
+    for name, ((start, z), foods) in SERVING_TABLES.items():
+        yield f"execute if block {start-1} {y} {z} minecraft:air run {sign(start-1, z, name, 'Help yourself')}"
+        for x, food in enumerate(foods, start=start):
+            center = f"positioned {x+.5} {y} {z+.5}"
+            yield (f"execute {center} if block {x} {y} {z} minecraft:air "
+                   "unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] "
+                   f"run {setblock(x, y, z, 'minecraft:smooth_stone_slab')}")
+            stand = f"execute if block {x} {y} {z} minecraft:smooth_stone_slab positioned {x+.5} {y+.75} {z+.5}"
+            marker = "@e[type=minecraft:item_display,tag=hearth_serving_slot,distance=..0.35,limit=1,sort=nearest]"
+            tags = json.dumps(["hearth_display", "hearth_serving_slot", f"hearth_at_{key(name)}"], separators=(",", ":"))
+            yield f"{stand} unless entity {marker} run summon minecraft:item_display ~ ~ ~ {{Tags:{tags}}}"
+            portion = f'{{item:{{id:"minecraft:{food}",count:1}}}}'
+            yield f"{stand} as {marker} unless data entity @s item.id run data merge entity @s {portion}"
+            yield f'{stand} as {marker} if data entity @s {{item:{{id:"minecraft:air"}}}} run data merge entity @s {portion}'
+
+
 def pantry_deliveries():
     """Restock empty pantry slots with food and small portable objects each Hearth day."""
     x, y, z = RIVER_LANDING["notice"]
     yield f"execute if block {x} {y} {z} minecraft:air run {sign(x, z, 'Riverbank landing', 'Keep to the shore')}"
+    yield from serving_trays()
     cupboards = (*COMMUNITY_PANTRIES.values(), (24, 65, 6), (28, 65, 20), (45, 65, 4), (5, 65, 24))
     for x, y, z in cupboards:
         at = f"{x} {y} {z}"
@@ -416,7 +441,7 @@ def export(root):
     width, height = [value * SCALE for value in WIDE_SIZE]
     overview = {"width":width,"depth":height,"level":FLOOR,"verge":VERGE,"places":[],"residents":RESIDENTS,
                 "agenda":{name:[asdict(agenda) for agenda in schedule] for name,schedule in AGENDAS.items()},
-                "kinds":len(KINDS)}
+                "kinds":len(KINDS),"serving_tables":list(SERVING_TABLES)}
     blocks = terrain(width,height)
     legacy = [(location, True, ROOM_STOCK[location.name]) for location in PLACES]
     next_districts = [(location,location.enclosed,location.stocks) for location in DISTRICTS]
@@ -444,6 +469,9 @@ def export(root):
     overview["places"].append(MARKET_COUNTER)
     overview["places"].append(ORCHARD_STANDS)
     overview["places"].append(RIVER_LANDING)
+    for name, ((x, z), foods) in SERVING_TABLES.items():
+        overview["places"].append({"name": name, "bounds": [x-1, z-1, x+len(foods)-1, z+1], "door": [x, 65, z+1],
+                                    "notice": [x-1, 65, z], "rooms": False, "containers": [], "original_stock": list(foods)})
     overview["places"].extend(PLAY_CUPBOARDS)
     (functions / "market_counter.mcfunction").write_text("\n".join(market_counter())+"\n")
     overview["places"].append({"name":HOME,"bounds":[23,3,31,12],"door":[28,65,12],"notice":[30,65,11],

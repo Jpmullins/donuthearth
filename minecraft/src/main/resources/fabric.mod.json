@@ -10,6 +10,7 @@
     "client": ["hearth.minecraft.HearthClient"]
   },
   "mixins": [
+    "hearth.mixins.json",
     {"config":"hearth.client.mixins.json","environment":"client"}
   ],
   "depends": {

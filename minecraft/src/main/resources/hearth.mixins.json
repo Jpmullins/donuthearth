@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "hearth.minecraft.mixins",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["PlayerEatingMixin"],
+  "injectors": {"defaultRequire": 1}
+}

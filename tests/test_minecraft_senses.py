@@ -371,6 +371,17 @@ class MinecraftSensesTest(TestCase):
             "seen_with_multiple_speakers": {"apple": ["Mara", "Nell"]},
         })
 
+    def test_review_counts_completed_native_eating_separately_from_care(self):
+        previous = {"world": {"tick": 0}, "learner": {}}
+        current = {"world": {"tick": 50, "ember": [0, 0, 0]}, "learner": {}, "observer_age": 1}
+        events = [{"tick": 10, "who": "Mara", "kind": "food", "content": "Fed Ember Bread."},
+                  {"tick": 20, "who": "Ember", "kind": "tray item", "content": "Took Apple from a serving tray."},
+                  {"tick": 30, "who": "Ember", "kind": "tray item", "content": "Put Apple on a serving tray."},
+                  {"tick": 40, "who": "Ember", "kind": "ate food", "content": "Ate Carrot."}]
+        food = review(previous, current, events, [])["food"]
+        self.assertEqual(food["ember_servings"], 1)
+        self.assertEqual(food["ember_meals"], ["Ate Carrot."])
+
     def test_hand_efforts_are_relative_and_old_motion_weights_keep_their_values(self):
         drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
         drive[-3:] = [1, 1, 2]

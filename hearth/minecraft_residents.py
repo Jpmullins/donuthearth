@@ -27,7 +27,7 @@ from .english.speak import hear_caregiver
 from .english.voice import RATE
 from .minecraft_review import diagnostic_windows, entries_since, outside_diagnostics
 from .minecraft_voice import render_effort
-from .minecraft_world import PLAY_CUPBOARDS, PORTABLE_SUPPLIES
+from .minecraft_world import PLAY_CUPBOARDS, PORTABLE_SUPPLIES, SERVING_TABLES
 from .resident_voice import ResidentVoice
 from .town_content import DAY_TICKS, notices
 from .town_people import PEOPLE
@@ -554,6 +554,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         )
         if can_offer and shared_outing:
             instruction += " If you have asked Ember to walk several times, pause to offer a real thing when you are close."
+        if any(name in known for name in SERVING_TABLES):
+            instruction += (
+                " The shared serving tables are places to stop and handle food. If you want to try a snack together, "
+                "bring Ember to a table you know. Show her an existing portion and give her room to reach for it herself."
+            )
         if cupboard_choices and not meal:
             instruction += (
                 " You're empty-handed and there is a play cupboard near here. On a pause or before a new outing, "
@@ -579,7 +584,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "and do something else together. If she is catching up, give her a quiet moment. If she walked away, "
                 "look where you last saw her using seek. When she is near, answer a request or talk about something real along the way."
             )
-            if current.get("waiting_for_ember") and "Ember" in nearby:
+            if current.get("waited_for_ember_seconds", 0) >= 5 and can_seek and not ember_reachable:
+                instruction += (
+                    " You've already waited for Ember. If she's still a way off, use seek and leave visit empty "
+                    "to walk back to her. You can offer to carry her part of the way once you're close, "
+                    "or stop the outing and spend time together where she is."
+                )
+            elif current.get("waiting_for_ember") and "Ember" in nearby:
                 instruction += (
                     " You can make a short invitation to come closer and choose welcome. Give her time to try. "
                     "When you actually see her come closer, recognize the effort. Use encourage to give a reassuring touch "
@@ -666,6 +677,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         evidence.update(ember_visible=ember_visible, ember_in_your_arms=current.get("ember_in_arms", False),
                         nearby_play_cupboards=cupboard_choices,
                         shared_outing=shared_outing, waiting_for_ember=current.get("waiting_for_ember", False),
+                        waited_for_ember_seconds=current.get("waited_for_ember_seconds", 0),
                         ember_within_arm_reach=ember_reachable,
                         approaching_ember=current.get("approaching_ember", False),
                         remember_where_ember_was=current.get("remembers_where_ember_was", False),
@@ -735,7 +747,8 @@ def main():
         turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity, eaten)
         return prepare_turn(voice, prepared, turn)
 
-    witnessed_actions = ("handoff", "food placement", "counter item", "tally posted", "cupboard item", "received object", "snack ready")
+    witnessed_actions = ("handoff", "food placement", "counter item", "tray item", "ate food", "tally posted", "cupboard item",
+                         "received object", "snack ready")
 
     def remember(event, content, *, from_memory=False, words="", events=()):
         witnesses = set(event["audience"])

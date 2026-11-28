@@ -111,6 +111,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                            for event in events)
     handoffs = [event for event in events if event.get("kind") == "handoff"]
     meals_eaten = sum(event.get("kind") == "food" and event.get("content", "").startswith("Ate ") for event in events)
+    ember_servings = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "tray item"
+                      and event.get("content", "").startswith("Took ")]
+    ember_meals = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "ate food"]
     stalled_paths = Counter(event.get("who") for event in events if event.get("kind") == "walk"
                             and event.get("content", "").startswith("Route unavailable"))
     residents = {actor["name"]: {"place": actor.get("place"), "can_walk": actor.get("can_walk"),
@@ -149,6 +152,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     return {"at": datetime.now(timezone.utc).isoformat(), "from_tick": prior_tick, "tick": tick,
             "paused": world.get("paused"), "learner": delta, "residents": residents, "flags": flags,
             "food": {"handoffs": len(handoffs), "meals_eaten": meals_eaten,
+                     "ember_servings": len(ember_servings), "ember_meals": [event["content"] for event in ember_meals],
                      "recent_handoffs": [{"who": event["who"], "content": event["content"]} for event in handoffs[-3:]]},
             "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible),
                      "display_in_view": len(shown_displays & audible),
