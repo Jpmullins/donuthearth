@@ -529,7 +529,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if waiting_for_choice:
         instruction += " You have offered a comparison. Let any move finish and give Ember time to look before another question."
     if actor.caregiver:
-        stalled = current.get("outing_pauses", 0) >= 2 and current.get("waiting_for_ember")
+        stalled = current.get("outing_pauses", 0) >= 2
         instruction += (
             " You live with Ember at Mara's Home. Help her join you in doing something she can see and try. "
             "She is just beginning to connect words with things. Use one real object and its ordinary short name. "
@@ -559,13 +559,14 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 " You have already given her time to walk. If she isn't going your way, stay and do something here, "
                 "or pick her up to get to a nearby place together. Don't keep calling her along the same route."
             )
-        if stalled and not meal and not recent_words and not current.get("ember_in_arms"):
+        if stalled and not meal and not current.get("ember_in_arms"):
             properties["outing"]["enum"] = ["stop"]
             instruction += (
                 " This walk has stalled more than once. Stop the outing. If Ember is near something you can "
                 "show or offer, spend time on it together. Otherwise choose 'bring Ember a snack' to bring a real "
                 "portion back to her, or get an object from a nearby cupboard and return with it. You can look "
-                "for her using seek if you need to get closer. Avoid another invitation to follow the same route."
+                "for her using seek if you need to get closer. Honor a new request from Ember, and avoid another "
+                "invitation to follow the same route."
             )
         if hunger >= 0.65 and not meal and not failed_meal:
             instruction += (
