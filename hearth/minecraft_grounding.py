@@ -135,9 +135,11 @@ class VocalGrounding:
                     finished = onset + ceil(frames * HOP * 20 / RATE) + 4
                 listening = record.get("listening_view")
                 if listening is None and remembered:
-                    first, last = np.searchsorted(remembered_ticks, (onset, int(finished) + 1))
+                    began = int(record.get("physical_onset", onset))
+                    ended = int(record.get("physical_end", finished))
+                    first, last = np.searchsorted(remembered_ticks, (began, ended + 1))
                     recovered = scene_while_listening(((int(t), remembered[t]) for t in remembered_ticks[first:last]),
-                                                     onset, int(finished))
+                                                     began, ended)
                     if recovered is not None:
                         listening = recovered[1]
                 self.history.append(Encounter(native_resolution(record["view"]), record["sound"], full, onset,
@@ -158,13 +160,14 @@ class VocalGrounding:
         self.phrasing = GroundedPhrases(directory, eye, mouth, width, LOOKS, device)
 
     def observe(self, tick: int, view: np.ndarray, arrivals: list[Path], completed: list[Path], *,
-                clocks: dict[Path, int] | None = None, vision: Iterable[tuple[int, np.ndarray]] = ()) -> None:
+                clocks: dict[Path, int] | None = None, vision: Iterable[tuple[int, np.ndarray]] = (),
+                endings: dict[Path, int] | None = None) -> None:
         vision = tuple(vision)
         for clip in arrivals:
             heard_at = clocks.get(clip) if clocks else None
             timed = scene_at(vision, heard_at) if heard_at is not None and heard_at <= tick else None
             self.opened[clip] = ((tick, timed[1], timed[0], heard_at) if timed is not None
-                                 else (tick, view.copy(), None, None))
+                                 else (tick, view.copy(), None, heard_at))
         for clip in completed:
             episode = self.opened.pop(clip, None)
             if episode is None:
@@ -174,7 +177,9 @@ class VocalGrounding:
             except (OSError, ValueError, wave.Error):
                 continue
             onset, original_view, scene_tick, heard_at = episode
-            listening = scene_while_listening(vision, onset, tick)
+            physical_end = (endings or {}).get(clip)
+            listening = scene_while_listening(vision, onset if heard_at is None else heard_at,
+                                              tick if physical_end is None else physical_end)
             heard = full_sound[:, -MOTOR_STEPS:]
             target = F.pad(heard, (0, MOTOR_STEPS - heard.size(-1))).numpy().astype(np.float16)
             full = full_sound.numpy().astype(np.float16)
@@ -183,7 +188,8 @@ class VocalGrounding:
                 continue
             stage = name.with_suffix(".tmp")
             with stage.open("wb") as stream:
-                timing = {} if scene_tick is None else {"scene_tick": scene_tick, "physical_onset": heard_at}
+                timing = {key: value for key, value in (("scene_tick", scene_tick), ("physical_onset", heard_at),
+                                                        ("physical_end", physical_end)) if value is not None}
                 if listening is not None:
                     timing.update(listening_ticks=listening[0], listening_view=listening[1])
                 np.savez_compressed(stream, view=original_view, sound=target, full_sound=full, finished=tick, **timing)

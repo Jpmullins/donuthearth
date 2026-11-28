@@ -856,7 +856,7 @@ def main():
                         answered[name] = last_response
                     recent[name] = tick
                     urgent.discard(name)
-            sleep(0.5)
+            sleep(0.1)
 
 
 def notices_for(state):

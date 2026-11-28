@@ -425,6 +425,11 @@ function showLearner(panel, learner) {
     if (learner.voice.directional != null) {
       measure(panel,"Sounds recovered during Ember’s vocal efforts",learner.voice.directional.toLocaleString());
     }
+    const timing = learner.voice.hearing_timing;
+    if (timing?.packets != null) {
+      measure(panel,"Sound packets late since learner startup",`${timing.late} / ${timing.packets}`);
+      if (timing.expired) measure(panel,"Sound packets missed entirely",timing.expired.toLocaleString());
+    }
     measure(panel,"Own sounds heard",learner.heard_self.toLocaleString());
     if (learner.voice.imitations != null) {
       measure(panel,"Imitation attempts",learner.voice.imitations.toLocaleString());
@@ -557,7 +562,7 @@ const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bod
     title:"Hearing", shape:`2 × 24 × 32 → ${width}`,
     description:"The learner mixes nearby sound that reaches her ears. Each channel keeps its own energy so differences between left and right survive the encoding.",
     pipeline:[["Stereo PCM","16 kHz per ear"],["Time and frequency","2 × 24 × 32"],["Two convolutions","24, 48 channels"],["Pool and project", `288 → ${width}`]],
-    details:[["Local audio","An observation takes the stereo samples since its previous observation. Short overlapping windows become 24 time slices and 32 frequency groups per ear."],
+    details:[["Local audio","A short buffer plays nearby sounds in world-time order, mixing them only where they overlap. Each observation converts the resulting stereo pressure into 24 time slices and 32 frequency groups per ear."],
              ["Acoustic features","Two stride-2 convolutions use 5 × 5 and 3 × 3 kernels. Pooling gives 48 × 2 × 3. A linear layer and layer normalization produce the hearing token."]],
   },
   body: {

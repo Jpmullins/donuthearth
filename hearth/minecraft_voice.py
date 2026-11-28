@@ -53,17 +53,26 @@ class AudibleEvents:
         self.arrivals: list[Path] = []
         self.arrival_ticks: dict[Path, int] = {}
         self.completed: list[Path] = []
+        self.completed_onsets: dict[Path, int] = {}
+        self.completed_ends: dict[Path, int] = {}
+        self.onset_tick: int | None = None
+        self.active_end: int | None = None
         self.after_vocal_effort: list[Path] = []
         self.effort_blocks = np.empty(0, dtype=np.bool_)
         self.other: Path | None = None
         self.mixed = len(list(directory.glob("*.wav")))
 
-    def hear(self, span: np.ndarray, tick: int, recent_effort: bool, clock: np.ndarray | None = None) -> None:
+    def hear(self, span: np.ndarray, tick: int, recent_effort: bool | np.ndarray,
+             clock: np.ndarray | None = None) -> None:
         self.arrivals.clear()
         self.arrival_ticks.clear()
         self.completed.clear()
+        self.completed_onsets.clear()
+        self.completed_ends.clear()
         self.after_vocal_effort.clear()
         blocks = span.reshape(-1, EAR_BLOCK, 2)
+        efforts = np.broadcast_to(recent_effort, len(blocks))
+        times = clock.reshape(-1, EAR_BLOCK) if clock is not None else None
         self.effort_blocks = np.zeros(len(blocks), dtype=np.bool_)
         if self.path is None and not span.any():
             return
@@ -74,14 +83,20 @@ class AudibleEvents:
                     continue
                 self.serial += 1
                 self.path = self.directory / f"{tick:012d}-{self.serial:06d}{self.suffix}.wav"
-                self.after_effort = recent_effort
-                if not recent_effort:
+                self.after_effort = bool(efforts[index])
+                self.onset_tick = None
+                self.active_end = None
+                if times is not None:
+                    block_clock = times[index]
+                    if block_clock[0] >= 0 and np.all(np.diff(block_clock) == 1):
+                        self.onset_tick = int(block_clock[0]) // (RATE // 20)
+                if not self.after_effort:
                     self.arrivals.append(self.path)
-                    if clock is not None:
-                        block_clock = clock[index * EAR_BLOCK:(index + 1) * EAR_BLOCK]
-                        if block_clock[0] >= 0 and np.all(np.diff(block_clock) == 1):
-                            self.arrival_ticks[self.path] = int(block_clock[0]) // (RATE // 20)
-            self.effort_blocks[index] = self.after_effort
+                    if self.onset_tick is not None:
+                        self.arrival_ticks[self.path] = self.onset_tick
+            if active and times is not None and times[index, -1] >= 0:
+                self.active_end = int(times[index, -1]) // (RATE // 20)
+            self.effort_blocks[index] = self.after_effort or efforts[index]
             self.blocks.append(block)
             self.quiet = 0 if active else self.quiet + 1
             self.active += int(active)
@@ -100,6 +115,10 @@ class AudibleEvents:
                 recording.writeframes(samples.tobytes())
             stage.replace(path)
             self.mixed += 1
+            if self.onset_tick is not None:
+                self.completed_onsets[path] = self.onset_tick
+            if self.active_end is not None:
+                self.completed_ends[path] = self.active_end
             if self.after_effort:
                 self.after_vocal_effort.append(path)
             else:
@@ -393,12 +412,12 @@ class VocalPractice:
         # Keep both choices available while their actual acoustic consequences are being learned.
         return 0.15 + 0.7 * self.echo(event).sigmoid()
 
-    def hear_attempt(self, clips: list[Path]) -> None:
+    def hear_attempt(self, clips: list[Path], onsets: dict[Path, int] | None = None) -> None:
         trial = self.trial
         if trial is None or trial.judged or trial.heard_before is None:
             return
         for clip in clips:
-            onset = int(clip.name.split("-", 1)[0])
+            onset = (onsets or {}).get(clip, int(clip.name.split("-", 1)[0]))
             if not 0 <= onset - trial.tick <= 30:
                 continue
             try:

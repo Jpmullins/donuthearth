@@ -12,7 +12,7 @@ import torch
 
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
-from hearth.minecraft_ember import Ears, action_examples, append_channels, effort, experiences
+from hearth.minecraft_ember import HEARING_DELAY, Ears, action_examples, append_channels, effort, experiences
 from hearth.minecraft_grounding import Encounter, VocalGrounding, scene_while_listening
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
@@ -374,17 +374,17 @@ class MinecraftSensesTest(TestCase):
                 with wave.open(str(clip), "wb") as audio:
                     audio.setparams((2, 2, 16_000, 0, "NONE", "not compressed"))
                     audio.writeframes(np.tile(levels, (3200, 1)).astype("<i2").tobytes())
-                clip.with_suffix(".tick").write_text(str(index))
+                clip.with_suffix(".tick").write_text("1")
             clip.with_suffix(".self").touch()
             ears = Ears(body, 0)
             heard = AudibleEvents(body / "perceived")
-            ears.receive(2, 5)
+            ears.receive(2, HEARING_DELAY + 1, HEARING_DELAY + 6)
             heard.hear(ears.span, 5, False, ears.span_clock)
             recording, = heard.arrivals
             self.assertFalse(recording.exists())
             self.assertFalse(heard.completed)
-            self.assertEqual(heard.arrival_ticks, {})
-            ears.receive(2, 5)
+            self.assertEqual(heard.arrival_ticks, {recording: 1})
+            ears.receive(2, HEARING_DELAY + 6, HEARING_DELAY + 11)
             heard.hear(ears.span, 10, False)
             self.assertEqual(heard.other, recording)
             self.assertEqual(heard.completed, [recording])
@@ -394,6 +394,36 @@ class MinecraftSensesTest(TestCase):
             self.assertFalse(captured[3200:].any())
             self.assertEqual(ears.clips, 1)
             self.assertEqual(ears.own_clips, 1)
+
+    def test_ear_mixes_only_physical_overlap_between_packets_from_the_same_poll(self):
+        with TemporaryDirectory() as folder:
+            body = Path(folder)
+            (body / "hearing").mkdir()
+            for index, (onset, level) in enumerate(((40, 2000), (42, 1500), (36, 700)), 1):
+                clip = body / f"hearing/{index:09d}.wav"
+                with wave.open(str(clip), "wb") as recording:
+                    recording.setparams((2, 2, 16_000, 0, "NONE", "not compressed"))
+                    recording.writeframes(np.full((2400, 2), level, dtype="<i2").tobytes())
+                clip.with_suffix(".tick").write_text(str(onset))
+            ears = Ears(body, 0)
+            ears.receive(3, HEARING_DELAY + 40, HEARING_DELAY + 45)
+            levels = (ears.span[:, 0] * 32768).reshape(-1, 800)
+            np.testing.assert_array_equal(levels, np.repeat([[2000], [2000], [3500], [1500], [1500]], 800, axis=1))
+            self.assertEqual(ears.span_clock[1600], 42 * 800)
+            self.assertEqual((ears.late, ears.expired), (1, 1))
+
+    def test_vocal_effort_applies_at_the_sample_clock_instead_of_the_render_frame(self):
+        with TemporaryDirectory() as folder:
+            heard = AudibleEvents(Path(folder))
+            span = np.full((1600, 2), 0.08, dtype=np.float32)
+            clock = np.arange(40 * 800, 42 * 800, dtype=np.int64)
+            effort_blocks = np.r_[np.zeros(5, dtype=bool), np.ones(5, dtype=bool)]
+            heard.hear(span, 66, effort_blocks, clock)
+            recording, = heard.arrivals
+            self.assertEqual(heard.arrival_ticks[recording], 40)
+            np.testing.assert_array_equal(heard.effort_blocks, effort_blocks)
+            heard.hear(np.zeros((3200, 2), dtype=np.float32), 70, False)
+            self.assertEqual(heard.completed_ends[recording], 41)
 
     def test_an_event_after_a_vocal_command_is_still_heard_but_does_not_prompt_an_echo(self):
         with TemporaryDirectory() as folder:
@@ -529,12 +559,12 @@ class MinecraftSensesTest(TestCase):
             grounding = VocalGrounding(body, torch.nn.Identity(), Mouth(), 4, torch.device("cpu"))
             vision = [(tick, np.full((3, 45, 80), tick, dtype=np.uint8)) for tick in (30, 35, 40, 45, 55)]
             late = np.stack([view for _, view in vision[-3:]])
-            ears.receive(1, 5)
+            ears.receive(1, HEARING_DELAY + 40, HEARING_DELAY + 45)
             heard.hear(ears.span, 55, False, ears.span_clock)
             recording, = heard.arrivals
             self.assertEqual(heard.arrival_ticks[recording], 42)
             grounding.observe(55, late, heard.arrivals, heard.completed, clocks=heard.arrival_ticks, vision=vision)
-            ears.receive(1, 5)
+            ears.receive(1, HEARING_DELAY + 45, HEARING_DELAY + 50)
             heard.hear(ears.span, 60, False, ears.span_clock)
             grounding.observe(60, late, heard.arrivals, heard.completed, clocks=heard.arrival_ticks, vision=vision)
             self.assertEqual(grounding.timed_views, 1)
