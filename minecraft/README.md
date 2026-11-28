@@ -48,6 +48,8 @@ The learner reads `config/hearth-agent/sense.json` for first-person pixels, sens
 
 Learning uses the camera's full 160 × 90 RGB frame. Older 80 × 45 recordings remain readable by repeating their existing pixels, so only new observations have the added detail.
 
+The body can cycle to the previous or next quick slot and put down one copy from its current grip. The camera shows its own hand and any held object without the inventory HUD. These efforts start with a strong bias toward doing nothing. Older trajectories still teach sensory prediction, but their probabilities are skipped in training the enlarged action policy.
+
 ## Train Ember in this world
 
 ```bash

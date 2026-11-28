@@ -22,7 +22,7 @@ from torch.nn import functional as F
 
 from .english.model import BEGIN, END, PAD
 from .minecraft_grounding import LOOKS, VocalGrounding
-from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES,
+from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
                              PRINT_BYTES, VISION_SIZE, Ember, attention_heads, native_resolution, policy_statistics)
 from .minecraft_voice import VocalPractice
 
@@ -40,10 +40,11 @@ def publish(path: Path, content: dict) -> None:
 
 
 def effort(drive: np.ndarray, sequence: int) -> dict:
-    yaw, pitch, stride, side, jump, crouch, reach, touch = map(int, drive)
+    yaw, pitch, stride, side, jump, crouch, reach, touch, cycle, release = map(int, drive)
     return {"sequence": sequence, "yaw": (0, -6, 6)[yaw], "pitch": (0, -5, 5)[pitch],
             "forward": stride == 1, "backward": stride == 2, "left": side == 1, "right": side == 2,
-            "jump": bool(jump), "crouch": bool(crouch), "reach": bool(reach), "touch": bool(touch), "ticks": 5}
+            "jump": bool(jump), "crouch": bool(crouch), "reach": bool(reach), "touch": bool(touch),
+            "cycle": (0, -1, 1)[cycle], "release": bool(release), "ticks": 5}
 
 
 class Ears:
@@ -140,6 +141,12 @@ def experiences(directory: Path, through: int | None = None):
             columns = {key: data[key] for key in data.files}
         columns["light"] = native_resolution(columns["light"])
         consequence = columns.get("consequence", np.zeros(len(columns["tick"]), dtype=bool))
+        missing = len(MOTOR_SIZES) - columns["drive"].shape[-1]
+        if missing > 0:
+            for key in ("drive", "previous"):
+                columns[key] = np.pad(columns[key], ((0, 0), (0, missing)))
+            # The old policy did not sample the added muscle decisions, so its joint log probability differs.
+            consequence = np.zeros_like(consequence)
         body = columns["body"]
         if body.shape[-1] < BODY_CHANNELS:
             columns["body"] = np.pad(body, ((0, 0), (0, BODY_CHANNELS - body.shape[-1])))
@@ -160,6 +167,19 @@ def tensors(batch: list[list[Moment]], device: torch.device) -> dict[str, Tensor
                         ("printed", torch.bool), ("reward", torch.float32), ("consequence", torch.bool)):
         values[name] = put([[getattr(moment, name) for moment in window] for window in batch], dtype)
     return values
+
+
+EXPANDED_PARAMETERS = {"senses.body.0.weight": 1, "efference.weight": 1, "motor.weight": 0,
+                       "motor.bias": 0, "expected.0.weight": 1}
+
+
+def append_channels(tensor: Tensor, full_shape: torch.Size, axis: int) -> Tensor:
+    missing = full_shape[axis] - tensor.size(axis)
+    if missing <= 0:
+        return tensor
+    shape = list(tensor.shape)
+    shape[axis] = missing
+    return torch.cat((tensor, tensor.new_zeros(shape)), dim=axis)
 
 
 class Learner:
@@ -192,18 +212,21 @@ class Learner:
         if saved:
             if saved["format"] != "ember-minecraft-v1":
                 raise ValueError("Expected a Minecraft Ember checkpoint")
-            for weights, key in ((saved["weights"], "senses.body.0.weight"), (saved["target"], "body.0.weight")):
-                columns = weights[key].size(1)
-                if columns < BODY_CHANNELS:
-                    weights[key] = F.pad(weights[key], (0, BODY_CHANNELS - columns))
-            self.mind.load_state_dict(saved["weights"])
-            self.target.load_state_dict(saved["target"])
+            parameters = dict(self.mind.named_parameters())
+            weights = saved["weights"]
+            for name, axis in EXPANDED_PARAMETERS.items():
+                weights[name] = append_channels(weights[name], parameters[name].shape, axis)
+            target_weights = saved["target"]
+            target_weights["body.0.weight"] = append_channels(target_weights["body.0.weight"], self.target.body[0].weight.shape, 1)
+            self.mind.load_state_dict(weights)
+            self.target.load_state_dict(target_weights)
             self.optimizer.load_state_dict(saved["optimizer"])
-            body_parameter = self.mind.senses.body[0].weight
-            body_optimizer = self.optimizer.state.get(body_parameter, {})
-            for field in ("exp_avg", "exp_avg_sq"):
-                if field in body_optimizer and body_optimizer[field].size(1) < BODY_CHANNELS:
-                    body_optimizer[field] = F.pad(body_optimizer[field], (0, BODY_CHANNELS - body_optimizer[field].size(1)))
+            for name, axis in EXPANDED_PARAMETERS.items():
+                parameter = parameters[name]
+                moments = self.optimizer.state.get(parameter, {})
+                for field in ("exp_avg", "exp_avg_sq"):
+                    if field in moments:
+                        moments[field] = append_channels(moments[field], parameter.shape, axis)
             self.frames = saved["frames"]
             self.updates = saved["updates"]
             self.pages = saved["pages"]
@@ -353,6 +376,7 @@ class Learner:
         state = {"frames": self.frames, "updates": self.updates, "pages": self.pages, "heard": self.heard,
                  "moving": self.moving, "heard_self": self.heard_self,
                  "vision_size": VISION_SIZE,
+                 "motor_sizes": MOTOR_SIZES,
                  "parameters": sum(parameter.numel() for parameter in self.mind.parameters()),
                  "segment": self.segment, "metrics": self.metrics, "replayed": self.replayed,
                  "architecture": {"width": self.mind.width, "depth": self.mind.depth, "context": self.mind.context},
@@ -385,7 +409,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
     self_at_start = learner.heard_self
     last_packet = first["frame"], first["world_tick"]
     pending = None
-    previous_drive = np.zeros(8, dtype=np.int64)
+    previous_drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
     previous_ink = b""
     last_advance = monotonic()
     try:
@@ -411,7 +435,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
                 previous_drive = pending.drive
             else:
                 learner.separate()
-                previous_drive = np.zeros(8, dtype=np.int64)
+                previous_drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
                 previous_ink = b""
             pending = Moment(sense, previous_drive, previous_drive, 0, learner.segment, tick, bool(ink and ink != previous_ink))
             previous_ink = ink
@@ -434,7 +458,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        publish(effort_path, effort(np.zeros(8, dtype=np.int64), sequence + 1))
+        publish(effort_path, effort(np.zeros(len(MOTOR_SIZES), dtype=np.int64), sequence + 1))
         learner.save()
 
 

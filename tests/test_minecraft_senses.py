@@ -8,14 +8,37 @@ import numpy as np
 import torch
 
 from hearth.english.voice import pcm
-from hearth.minecraft_ember import Ears
+from hearth.minecraft_ember import Ears, append_channels, effort, experiences
 from hearth.minecraft_grounding import VocalGrounding
-from hearth.minecraft_mind import Ember, MODALITIES, PRINT_BYTES, VISION_SIZE, native_resolution
+from hearth.minecraft_mind import Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, VISION_SIZE, native_resolution
 from hearth.minecraft_residents import spatial_audio
 from hearth.minecraft_voice import Mouth
 
 
 class MinecraftSensesTest(TestCase):
+    def test_hand_efforts_are_relative_and_old_motion_weights_keep_their_values(self):
+        drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
+        drive[-2:] = [1, 1]
+        self.assertEqual(effort(drive, 4)["cycle"], -1)
+        self.assertTrue(effort(drive, 4)["release"])
+        weights = torch.randn(20, 12)
+        extended = append_channels(weights, torch.Size([25, 12]), 0)
+        torch.testing.assert_close(extended[:20], weights)
+        self.assertEqual(int(extended[20:].count_nonzero()), 0)
+
+    def test_old_efforts_remain_predictive_examples_without_training_the_new_policy(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            shape = (1, 8)
+            np.savez(path / "experience-000000000001.npz", tick=[10], segment=[0], light=np.zeros((1, 3, 45, 80)),
+                     body=np.zeros((1, 9)), air=np.zeros((1, 2, 24, 32)), ink=np.zeros((1, 98)),
+                     previous=np.ones(shape, dtype=np.int64), drive=np.ones(shape, dtype=np.int64), logp=[-3.0],
+                     printed=[False], reward=[0.1], consequence=[True])
+            converted, = experiences(path)
+            np.testing.assert_array_equal(converted.drive, [1] * 8 + [0, 0])
+            np.testing.assert_array_equal(converted.previous, converted.drive)
+            self.assertFalse(converted.consequence)
+
     def test_old_frames_keep_their_pixels_when_restored_at_native_shape(self):
         before = np.random.default_rng(12).integers(0, 256, (3, 3, 45, 80), dtype=np.uint8)
         restored = native_resolution(before)
@@ -79,7 +102,7 @@ class MinecraftSensesTest(TestCase):
         model = Ember(width=32, depth=1).eval()
         with torch.inference_mode():
             sensed = torch.randn((1, 6, len(MODALITIES), model.width))
-            motor = torch.zeros((1, 6, 8), dtype=torch.long)
+            motor = torch.zeros((1, 6, len(MOTOR_SIZES)), dtype=torch.long)
             conceal = torch.tensor([[False, False, True, False, False, False]])
             memory = model.remember(model.events(sensed, motor, conceal))
             changed = sensed.clone()

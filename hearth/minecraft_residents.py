@@ -262,6 +262,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " If you lose sight of Ember, you are separated, even if your previous plan involved her. Search where "
             "you last saw her using seek when available, or visit a likely place to look. If Ember is visible but "
             "out of speaking or offering distance, approach with seek before trying to continue an outing with her. "
+            "If you're already approaching her, keep moving instead of repeating that you're coming. "
             "Sometimes write just the word for something you are showing on a real local board and help her look at it. "
             "When she can find the objects herself, try a choice or a short count with real objects. "
             " She is learning how to eat and get food on her own. Offer to feed her directly when she needs help "
@@ -300,6 +301,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         declined = current.get("since_ember_declined_food")
         evidence.update(ember_visible=ember_visible, ember_in_your_arms=current.get("ember_in_arms", False),
                         ember_within_arm_reach=ember_reachable,
+                        approaching_ember=current.get("approaching_ember", False),
                         remember_where_ember_was=current.get("remembers_where_ember_was", False),
                         recent_offer_left_untouched=declined is not None and declined < 1350
                         and (last_meal is None or declined < last_meal),

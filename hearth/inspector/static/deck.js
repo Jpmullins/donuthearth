@@ -18,7 +18,7 @@ let hearingUrl;
 let liveAudio;
 let mindStage = "fusion";
 let mindCheckpoint = "";
-const defaultMindArchitecture = {width:128, depth:3, context:24, heads:4};
+const defaultMindArchitecture = {width:128, depth:3, context:24, heads:4, motorGroups:8, motorScores:20};
 let mindArchitecture = defaultMindArchitecture;
 
 function text(tag, content, name) {
@@ -408,7 +408,7 @@ function showReview(panel, review) {
   for (const finding of detected) panel.append(text("p",finding));
 }
 
-const mindLayers = ({width, depth, context, heads}) => ({
+const mindLayers = ({width, depth, context, heads, motorGroups, motorScores}) => ({
   vision: {
     title:"Vision", shape:`3 × 90 × 160 → ${width}`,
     description:"Ember receives a first-person color frame. Its pixels give her access to the visible scene, including whatever her movement or an obstruction brings into view.",
@@ -438,9 +438,9 @@ const mindLayers = ({width, depth, context, heads}) => ({
              ["Sensor access","The sign enters this input only through the client’s gaze check. The expected continuation of text is learned separately by the print prediction head."]],
   },
   effort: {
-    title:"Previous effort", shape:`8 choices → 20 bits → ${width}`,
+    title:"Previous effort", shape:`${motorGroups} choices → ${motorScores} bits → ${width}`,
     description:"A copy of the last acknowledged command enters the next encounter alongside the resulting senses. This lets the model learn which changes followed its own effort.",
-    pipeline:[["Prior decision","8 groups"],["One-hot encode","4 × 3 + 4 × 2"],["Linear projection", `${width} features`]],
+    pipeline:[["Prior decision",`${motorGroups} groups`],["One-hot encode",`${motorScores} bits`],["Linear projection", `${width} features`]],
     details:[["What is copied","Each group has one active slot. This records the command the learner issued, which can differ from what the body could carry out."],
              ["Where it goes","The projection becomes the sixth fusion token, after the summary and four sensed tokens. The original leg choices also bias the next movement decision."]],
   },
@@ -459,9 +459,9 @@ const mindLayers = ({width, depth, context, heads}) => ({
              ["What is carried forward","The model uses the latest state to act. During training the same stack computes a state at each position, so prediction and control losses can look back through a window."]],
   },
   move: {
-    title:"Movement", shape:`${width} → 20 scores across 8 groups`,
+    title:"Movement", shape:`${width} → ${motorScores} scores across ${motorGroups} groups`,
     description:"A linear policy gives a separate distribution for each control group. The learner samples one choice per group, then sends relative efforts to the Minecraft body.",
-    pipeline:[["Latest state", `${width} features`],["Linear policy","20 scores"],["Group softmax","3, 3, 3, 3, 2, 2, 2, 2"],["Sample efforts","5 game ticks per command"]],
+    pipeline:[["Latest state", `${width} features`],["Linear policy",`${motorScores} scores`],["Group softmax",`${motorGroups} distributions`],["Sample efforts","5 game ticks per command"]],
     details:[["Neutral and continuation","Neutral has a fixed score bias in each group. The previous forward/back and sideways choices get an extra continuation bias. The learned scores can outweigh either bias."],
              ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. Minecraft resolves locomotion and contact, so attempted movement can be blocked. A separate linear value head predicts expected return for training."]],
   },
@@ -474,9 +474,9 @@ const mindLayers = ({width, depth, context, heads}) => ({
              ["Sounds recalled from a scene","A separate head pairs the view at a sound’s onset with its completed waveform. Scene-to-voice recall becomes an option once the head outperforms shuffled views and a generic sound on held-out encounters."]],
   },
   forecast: {
-    title:"World prediction", shape:`${width + 20} → ${2 * width} → 2 × 4 × ${width}`,
+    title:"World prediction", shape:`${width + motorScores} → ${2 * width} → 2 × 4 × ${width}`,
     description:"The forecast learns how sensory representations may change after an issued effort. It works at two time horizons and uses a slowly updated sensory encoder as its target.",
-    pipeline:[["State and issued effort", `${width} + 20`],["Linear and GELU", `${2 * width} features`],["Predict sensory features", `2 horizons × 4 channels × ${width}`]],
+    pipeline:[["State and issued effort", `${width} + ${motorScores}`],["Linear and GELU", `${2 * width} features`],["Predict sensory features", `2 horizons × 4 channels × ${width}`]],
     details:[["Near and farther targets","The near head compares with the mean encoding 1–3 encounters later. The farther head compares with the mean at offsets 5–8."],
              ["Learning signal","Cosine error brings the forecast toward the actual later encoding. A margin separates it from shuffled alternatives. A variation penalty discourages constant visual and body forecasts."]],
   },
@@ -548,12 +548,13 @@ function mindAttention(context) {
   return panel;
 }
 
-function mindControls() {
+function mindControls(groups) {
   const controls = text("div",null,"mind-controls");
   const choices = [["Head turn","Neutral","Left","Right"],["Head tilt","Neutral","Up","Down"],
     ["Stride","Neutral","Forward","Back"],["Sidestep","Neutral","Left","Right"],
-    ["Jump","Neutral","Jump"],["Crouch","Neutral","Crouch"],["Reach","Neutral","Use"],["Touch","Neutral","Touch"]];
-  for (const [label,neutral,...options] of choices) {
+    ["Jump","Neutral","Jump"],["Crouch","Neutral","Crouch"],["Reach","Neutral","Use"],["Touch","Neutral","Touch"],
+    ["Hand selection","Neutral","Previous","Next"],["Grip","Hold","Release"]];
+  for (const [label,neutral,...options] of choices.slice(0,groups)) {
     const row = text("div",null,"mind-control");
     row.append(text("strong",label),text("span",neutral,"mind-neutral"),...options.map(option=>text("span",option)));
     controls.append(row);
@@ -589,7 +590,7 @@ function paintMindStage(stage) {
   const diagram = $("mind-diagram");
   diagram.replaceChildren(mindPipeline(selected.pipeline));
   if (stage === "timeline") diagram.append(mindAttention(mindArchitecture.context));
-  if (stage === "move") diagram.append(mindControls());
+  if (stage === "move") diagram.append(mindControls(mindArchitecture.motorGroups));
   if (stage === "vision") {
     const label = text("figcaption","Waiting for the observer camera preview.","mind-diagram-label");
     label.id = "mind-image-label";
@@ -723,7 +724,9 @@ async function paintMindHearing(sequence) {
 
 function paintMindObservation({state,senses,capture,learner,vocal}) {
   const config = learner?.architecture;
-  const fields = {...config, heads:learner?.attention_heads};
+  const sizes = learner?.motor_sizes;
+  const fields = {...config, heads:learner?.attention_heads,
+    motorGroups:sizes?.length, motorScores:sizes?.reduce((sum,size)=>sum+size,0)};
   const architecture = {...defaultMindArchitecture};
   for (const field of Object.keys(architecture)) {
     if (Number.isSafeInteger(fields[field]) && fields[field] > 0) architecture[field] = fields[field];

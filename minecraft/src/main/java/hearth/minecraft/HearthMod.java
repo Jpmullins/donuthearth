@@ -355,12 +355,17 @@ public final class HearthMod implements ModInitializer {
             && resident.getZ() >= bounds[1] && resident.getZ() < bounds[3] + 1;
     }
 
-    private static boolean startLeg(HearthResident resident, Place place) {
+    private boolean startLeg(HearthResident resident, Place place) {
         var navigation = resident.getNavigation();
         int[] door = place.door();
         BlockPos destination = new BlockPos(door[0], door[1], door[2]);
         var path = navigation.findPathTo(destination, 0);
         if (path != null && path.reachesTarget() && navigation.startMovingAlong(path, 0.68)) return true;
+        for (Place room : places.values()) {
+            if (!room.rooms() || !inside(resident, room)) continue;
+            // The reachable way out can be on the side opposite the eventual destination.
+            if (leaveRoom(resident, room)) return true;
+        }
         Vec3d toward = Vec3d.ofCenter(destination).subtract(resident.getPos()).multiply(1, 0, 1);
         double remaining = toward.length();
         if (remaining < 6) return false;
@@ -375,6 +380,23 @@ public final class HearthMod implements ModInitializer {
             if (leg != null && leg.reachesTarget() && navigation.startMovingAlong(leg, 0.68)) return true;
         }
         return false;
+    }
+
+    private static boolean leaveRoom(HearthResident resident, Place room) {
+        int[] entry = room.door();
+        int[] bounds = room.bounds();
+        Direction outside;
+        if (entry[0] == bounds[0]) outside = Direction.WEST;
+        else if (entry[0] == bounds[2]) outside = Direction.EAST;
+        else if (entry[2] == bounds[1]) outside = Direction.NORTH;
+        else if (entry[2] == bounds[3]) outside = Direction.SOUTH;
+        else return false;
+        BlockPos exit = new BlockPos(entry[0], entry[1], entry[2]).offset(outside, 2);
+        Direction sideways = outside.rotateYClockwise();
+        var options = java.util.stream.Stream.of(exit, exit.offset(sideways), exit.offset(sideways.getOpposite()));
+        var route = resident.getNavigation();
+        var path = route.findPathToAny(options, 0);
+        return path != null && path.reachesTarget() && route.startMovingAlong(path, 0.68);
     }
 
     private void routeUnavailable(ServerWorld world, HearthResident resident, Place place) {
@@ -418,7 +440,9 @@ public final class HearthMod implements ModInitializer {
                     if (name.equals("Mara")) maraSearchingUntil = 0;
                     if (!presentInView(world, speaker, ember, turn.prop())) continue;
                 }
-                if (!errands.containsKey(name)) speaker.getNavigation().stop();
+                if (!errands.containsKey(name) && !(name.equals("Mara") && now < maraSearchingUntil)) {
+                    speaker.getNavigation().stop();
+                }
                 if (turn.encourage()) encourage(world, speaker, ember);
                 if (turn.welcome() && name.equals("Mara")) maraWelcomesUntil = now + 100;
                 if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
@@ -552,10 +576,19 @@ public final class HearthMod implements ModInitializer {
         if (mara.squaredDistanceTo(seen) <= 5.5) {
             route.stop();
             maraSearchTarget = null;
-        } else if (maraSearchTarget == null || seen.squaredDistanceTo(maraSearchTarget) > 2) {
-            if (route.startMovingTo(seen.x, seen.y, seen.z, 0.78)) maraSearchTarget = seen;
+        } else if (route.isIdle() || maraSearchTarget == null || seen.squaredDistanceTo(maraSearchTarget) > 2) {
+            if (approachPosition(mara, seen, 0.78)) maraSearchTarget = seen;
             else if (!visible && route.isIdle()) maraSearchStep = 1;
         }
+    }
+
+    private static boolean approachPosition(HearthResident actor, Vec3d seen, double speed) {
+        BlockPos center = BlockPos.ofFloored(seen);
+        var nearby = java.util.stream.Stream.concat(java.util.stream.Stream.of(center),
+            Direction.Type.HORIZONTAL.stream().map(center::offset));
+        var route = actor.getNavigation();
+        var path = route.findPathToAny(nearby, 0);
+        return path != null && path.reachesTarget() && route.startMovingAlong(path, speed);
     }
 
     private void beginMeal(ServerWorld world, HearthResident actor, boolean forEmber) {
@@ -639,7 +672,7 @@ public final class HearthMod implements ModInitializer {
             }
         }
         if (navigation.isIdle() || errand.following == null || errand.following.squaredDistanceTo(remembered) > 1) {
-            navigation.startMovingTo(remembered.x, remembered.y, remembered.z, 1, 0.8);
+            approachPosition(mara, remembered, 0.8);
             errand.following = remembered;
         }
     }
@@ -741,17 +774,25 @@ public final class HearthMod implements ModInitializer {
         }
         boolean onErrand = errands.containsKey(order.resident());
         if (onErrand) place = null;
-        boolean seeking = mara && !onErrand && (order.seek() || (addressed && !canHear(resident, ember)))
+        long now = world.getTime();
+        boolean wasSeeking = mara && now < maraSearchingUntil && !withinFeedingReach(resident, ember);
+        boolean seeking = mara && !onErrand && (order.seek() || (place == null && wasSeeking)
+            || (addressed && !canHear(resident, ember)))
             && (canSeeEmber(resident, ember) || maraLastSawEmber != null) && (ember == null || ember.getVehicle() != resident);
         if (mara) {
-            if (seeking && world.getTime() >= maraSearchingUntil) maraSearchStep = 0;
-            maraSearchingUntil = seeking ? world.getTime() + 440 : 0;
-            maraSearchTarget = null;
+            if (!seeking || !wasSeeking) {
+                maraSearchStep = 0;
+                maraSearchTarget = null;
+            }
+            maraSearchingUntil = seeking ? now + 440 : 0;
         }
         if (seeking) {
             journeys.remove(order.resident());
             followEmber(world, ember);
-            event(world, resident, "walk", "Looking for Ember where she was last seen.");
+            if (!wasSeeking && !withinFeedingReach(resident, ember)) {
+                event(world, resident, "walk", canSeeEmber(resident, ember)
+                    ? "Walked toward Ember." : "Looking for Ember where she was last seen.");
+            }
             if (order.seek()) place = null;
         } else if (place != null && !addressed) walk(world,resident,place);
         goals.put(order.resident(), new Goal(shortText(order.goal(), 100), destination));
@@ -786,7 +827,7 @@ public final class HearthMod implements ModInitializer {
         if (addressed) {
             dialogues.put(order.resident(), new Dialogue(spoken, place, world.getTime() + (prop.isEmpty() ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop));
-            if (canHear(resident,ember) && !onErrand) resident.getNavigation().stop();
+            if (!seeking && !onErrand && canHear(resident, ember)) resident.getNavigation().stop();
             else if (!seeking && !onErrand) {
                 var recalled = events.descendingIterator();
                 while (recalled.hasNext()) {
@@ -1168,6 +1209,7 @@ public final class HearthMod implements ModInitializer {
                 if (maraLastFedEmber >= 0) person.addProperty("since_mara_fed_ember", tick - maraLastFedEmber);
                 if (maraLastDeclinedFood >= 0) person.addProperty("since_ember_declined_food", tick - maraLastDeclinedFood);
                 person.addProperty("ember_within_reach", withinFeedingReach(actor, ember));
+                person.addProperty("approaching_ember", tick < maraSearchingUntil && !withinFeedingReach(actor, ember));
                 if (visible) person.addProperty("ember_in_arms", ember.getVehicle() == actor);
             }
             var visibleObjects = exhibits(world, actor);

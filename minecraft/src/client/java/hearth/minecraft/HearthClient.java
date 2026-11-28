@@ -18,6 +18,7 @@ import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.option.Perspective;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.block.entity.SignBlockEntity;
+import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.MathHelper;
@@ -44,7 +45,7 @@ public final class HearthClient implements ClientModInitializer {
     private static HearthClient enabled;
 
     record Effort(float yaw, float pitch, boolean forward, boolean backward, boolean left, boolean right,
-                  boolean jump, boolean crouch, boolean reach, boolean touch, int ticks) {}
+                  boolean jump, boolean crouch, boolean reach, boolean touch, int cycle, boolean release, int ticks) {}
 
     private Path home;
     private int age;
@@ -136,6 +137,10 @@ public final class HearthClient implements ClientModInitializer {
         return enabled != null && enabled.fasterClock;
     }
 
+    public static boolean rendersOwnHand() {
+        return enabled != null;
+    }
+
     public static void rendered(MinecraftClient client, float fraction) {
         if (enabled == null || client.player == null || client.world == null) return;
         enabled.observe(client,fraction);
@@ -175,6 +180,14 @@ public final class HearthClient implements ClientModInitializer {
         var options = client.options;
         client.player.setYaw(client.player.getYaw() + MathHelper.clamp(effort.yaw(), -18, 18));
         client.player.setPitch(MathHelper.clamp(client.player.getPitch() + MathHelper.clamp(effort.pitch(), -14, 14), -80, 80));
+        if (client.currentScreen == null && effort.cycle() != 0) {
+            var inventory = client.player.getInventory();
+            inventory.scrollInHotbar(-MathHelper.clamp(effort.cycle(), -1, 1));
+            client.player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(inventory.selectedSlot));
+        }
+        if (client.currentScreen == null && effort.release() && !client.player.getMainHandStack().isEmpty()) {
+            client.player.dropSelectedItem(false);
+        }
         boolean canMove = client.player.getHungerManager().getFoodLevel() > 0 && stamina.canMove();
         options.forwardKey.setPressed(canMove && effort.forward());
         options.backKey.setPressed(canMove && effort.backward());
