@@ -76,6 +76,7 @@ public final class HearthMod implements ModInitializer {
     private static final String FIXED_DISPLAY = "hearth_comparison";
     private static final String COUNTER_SLOT = "hearth_market_slot";
     private static final String SERVING_SLOT = "hearth_serving_slot";
+    public static final String WINDFALL = "hearth_windfall";
     private static final String MARKET_COUNTER = "Market counter";
     private static final String MARKET_CHECK = "Market tally and counter";
     private static final String MARKET_TALLY = "Market tally";
@@ -211,6 +212,7 @@ public final class HearthMod implements ModInitializer {
         final String recipient;
         final boolean keepForOffering;
         Pantry goingTo;
+        double pantryDistance = Double.POSITIVE_INFINITY;
         Vec3d lastSawRecipient;
         Vec3d following;
         long review;
@@ -290,7 +292,7 @@ public final class HearthMod implements ModInitializer {
                 observeComparisonReach(ember, hit.getBlockPos());
                 var slots = world.getEntitiesByClass(DisplayEntity.ItemDisplayEntity.class, new Box(hit.getBlockPos()),
                     item -> isServingSurface(item) && item.getBlockPos().equals(hit.getBlockPos()));
-                if (slots.isEmpty()) return ActionResult.PASS;
+                if (slots.isEmpty()) return reachForWindfall(ember, hit.getBlockPos()) ? ActionResult.SUCCESS : ActionResult.PASS;
                 useServingSlot(ember, slots.getFirst());
                 return ActionResult.SUCCESS;
             }
@@ -565,7 +567,8 @@ public final class HearthMod implements ModInitializer {
             Journey journey = entry.getValue();
             HearthResident actor = cast.get(name);
             Dialogue turn = dialogues.get(name);
-            if (actor == null || errands.containsKey(name) || (turn != null && turn.prop() != null)
+            if (actor == null || errands.containsKey(name) || (turn != null && (turn.prop() != null
+                    || turn.display() != null || turn.comparison() != null || turn.handReference() != null))
                     || propOffers.containsKey(name)) continue;
             Place destination = journey.destination;
             boolean carrying = journey.withEmber && ember != null && ember.getVehicle() == actor;
@@ -1131,7 +1134,7 @@ public final class HearthMod implements ModInitializer {
         var options = new java.util.ArrayList<Pantry>();
         boolean stock = MARKET_COUNTER.equals(recipient);
         var sites = stock ? java.util.List.of("Market", "Orchard", "Garden", "Bakery")
-            : java.util.List.of("Mara's Home", "Square", "Kitchen", "Market", "Bakery", "Orchard",
+            : java.util.List.of("Mara's Home", "Square", "Kitchen", "Market", "Bakery", "Orchard", "Pottery pantry",
                                 "School", "Library", "Garden", "Workshop");
         for (String site : sites) {
             Place place = places.get(site);
@@ -1218,6 +1221,11 @@ public final class HearthMod implements ModInitializer {
             return;
         }
         if (errand.goingTo != null && !actor.getNavigation().isIdle()) return;
+        if (errand.goingTo != null) {
+            double remaining = actor.getPos().squaredDistanceTo(Vec3d.ofCenter(errand.goingTo.cupboard()));
+            if (remaining + 4 < errand.pantryDistance) errand.options.addFirst(errand.goingTo);
+            errand.goingTo = null;
+        }
         errand.review = tick + 20;
         var navigation = actor.getNavigation();
         while (!errand.options.isEmpty()) {
@@ -1225,8 +1233,11 @@ public final class HearthMod implements ModInitializer {
             if (withinCupboardReach(world, actor, pantry.cupboard())
                     && takeFood(world, actor, pantry.cupboard(), pantry.place())) return;
             var path = navigation.findPathToAny(Direction.Type.HORIZONTAL.stream().map(pantry.cupboard()::offset), 0);
-            if (path != null && path.reachesTarget() && navigation.startMovingAlong(path, 0.75)) {
+            Place site = places.get(pantry.place());
+            boolean direct = path != null && path.reachesTarget() && navigation.startMovingAlong(path, 0.75);
+            if (direct || (site != null && !inside(actor, site) && startLeg(actor, site, 0.75))) {
                 errand.goingTo = pantry;
+                errand.pantryDistance = actor.getPos().squaredDistanceTo(Vec3d.ofCenter(pantry.cupboard()));
                 event(world, actor, "care", (stock ? "Looked for market stock at " : "Looked for food at ") + pantry.place() + ".");
                 return;
             }
@@ -1423,7 +1434,8 @@ public final class HearthMod implements ModInitializer {
             resident.getNavigation().stop();
             event(world, resident, "walk", "Ended the outing to " + outing.destination.name() + ".");
         }
-        boolean withEmber = mara && !stopOuting && (addressed || "together".equals(order.outing())
+        boolean withEmber = mara && !stopOuting && ("together".equals(order.outing())
+            || (outing != null && outing.withEmber && outing.destination == place)
             || (ember != null && ember.getVehicle() == resident) || "pick up".equals(order.carry()));
         if (mara && "get Ember a meal".equals(order.food())) beginMeal(world, resident, "Ember", maraLastSawEmber);
         if (mara && "bring Ember a snack".equals(order.food())) beginMeal(world, resident, "Ember", maraLastSawEmber, true);
@@ -1586,7 +1598,8 @@ public final class HearthMod implements ModInitializer {
             }
             if (marketView(order.lookAt())) point(world, resident, order.lookAt(), null);
             if (!seeking && !onErrand && canHear(resident, ember)) {
-                if (comparison != null || display != null || !prop.isEmpty() || !journeys.containsKey(order.resident())) {
+                if (comparison != null || display != null || !prop.isEmpty() || !handReference.isEmpty()
+                        || !journeys.containsKey(order.resident())) {
                     resident.getNavigation().stop();
                 }
             } else if (!seeking && !onErrand && !journeys.containsKey(order.resident())) {
@@ -1772,6 +1785,35 @@ public final class HearthMod implements ModInitializer {
                 || !mod.learner.equalsIgnoreCase(player.getName().getString())) return;
         mod.keep(new Event(player.getWorld().getTime(), "Ember", "self meal", "Ate " + food.getName().getString() + ".",
             position(player.getEyePos()), mod.learnerWitnesses(player), null, null));
+    }
+
+    private boolean reachForWindfall(ServerPlayerEntity ember, BlockPos surface) {
+        if (!ember.getMainHandStack().isEmpty()) return false;
+        var world = ember.getServerWorld();
+        var withinReach = world.getEntitiesByClass(ItemEntity.class, new Box(surface.up()).expand(0.15, 0.5, 0.15),
+            item -> item.getCommandTags().contains(WINDFALL) && !item.getStack().isEmpty()
+                && ember.squaredDistanceTo(item) <= 6.25 && ember.canSee(item));
+        var item = withinReach.stream().min(Comparator.comparingDouble(ember::squaredDistanceTo)).orElse(null);
+        if (item == null) return false;
+        ItemStack remaining = item.getStack().copy();
+        ItemStack fruit = remaining.split(1);
+        if (remaining.isEmpty()) item.discard();
+        else item.setStack(remaining);
+        ember.setStackInHand(Hand.MAIN_HAND, fruit);
+        recordWindfall(ember, "Reached for and took " + fruit.getName().getString() + ".");
+        return true;
+    }
+
+    public static void observeWindfallPickup(ServerPlayerEntity player, String fruit) {
+        var mod = active;
+        if (mod == null || mod.atlas == null || !player.getWorld().getRegistryKey().equals(World.OVERWORLD)
+                || !mod.learner.equalsIgnoreCase(player.getName().getString())) return;
+        mod.recordWindfall(player, "Picked up " + fruit + " from the ground.");
+    }
+
+    private void recordWindfall(ServerPlayerEntity player, String action) {
+        keep(new Event(player.getWorld().getTime(), "Ember", "windfall pickup", action,
+            position(player.getEyePos()), learnerWitnesses(player), null, null));
     }
 
     private static Map<String, Integer> marketCounts(java.util.List<DisplayEntity.ItemDisplayEntity> slots) {
@@ -2214,6 +2256,15 @@ public final class HearthMod implements ModInitializer {
                 if (!trays.isEmpty()) tables.add(table.name(), JSON.toJsonTree(marketCounts(trays)));
             }
             state.add("serving_tables", tables);
+        }
+        Place orchard = places.get("Orchard");
+        if (orchard != null) {
+            int[] bounds = orchard.bounds();
+            int floor = orchard.door()[1];
+            var fruit = world.getEntitiesByClass(ItemEntity.class,
+                new Box(bounds[0], floor - 1, bounds[1], bounds[2] + 6, floor + 3, bounds[3] + 1),
+                item -> item.getCommandTags().contains(WINDFALL));
+            state.addProperty("orchard_windfalls", fruit.stream().mapToInt(item -> item.getStack().getCount()).sum());
         }
         for (var entry : localCast.entrySet()) {
             String name = entry.getKey();

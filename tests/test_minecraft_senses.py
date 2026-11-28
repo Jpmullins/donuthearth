@@ -295,6 +295,25 @@ class MinecraftSensesTest(TestCase):
         self.assertIsNone(last_meal(events, "Idris", 130))
         self.assertIsNone(last_meal(events, "Mara", 831))
 
+    def test_mara_can_take_a_grounded_turn_during_an_outing(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                actions = schema["properties"]
+                if "action" in actions:
+                    self.options = actions["action"]["enum"]
+                    return {"action": "offer Apple for Ember to take", "say": "Apple."}
+                return {"visit": "Market", "address": "Ember", "say": "Let's go together."}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
+                   "object_in_hand": "Apple", "shared_outing": "Market"}
+        model = ResidentModel()
+        turn = decision(model, mara, current, {"places": []}, (), (), {})
+        self.assertEqual(model.options, ["show Apple in your hand", "offer Apple for Ember to take"])
+        self.assertEqual((turn["prop"], turn["offer_prop"], turn["say"], turn["visit"]), ("Apple", True, "Apple.", ""))
+        request = (("Ember", "May have said: Let's go to the market."),)
+        self.assertEqual(decision(model, mara, current, {"places": []}, request, (), {})["visit"], "Market")
+
     def test_mara_can_choose_and_end_an_outing_using_the_visible_state(self):
         class ResidentModel:
             def respond(self, instruction, evidence, schema):

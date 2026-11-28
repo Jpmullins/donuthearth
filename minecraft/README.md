@@ -24,11 +24,13 @@ The resident process sees nearby people and objects, what was heard, each adult'
 
 To add the grounded meadow and stone boundary to an existing town, regenerate the data pack and run `reload` in the server console. Run `forceload add -16 -16 261 151`, then `function hearth:surroundings` once the chunks load. This leaves the town's existing buildings, residents, and stock in place.
 
-`function hearth:community_pantries` adds stocked public cupboards at the Workshop, Market, Kitchen, Library, School, and Garden. Run `function hearth:repair_floors` to fill gaps in the walking surface of an older save. Hearth's foundation is protected from learner mining, while actions above ground run through the usual Minecraft mechanics.
+`function hearth:community_pantries` adds stocked public cupboards at the Workshop, Market, Kitchen, Library, School, Garden, and Pottery. Run `function hearth:repair_floors` to fill gaps in the walking surface of an older save. Hearth's foundation is protected from learner mining, while actions above ground run through the usual Minecraft mechanics.
 
 New lives begin beside Mara inside their home, just north of the Square. Their house has beds, a stocked pantry, and familiar objects with short signs nearby. The Square play court remains available for later outings. Residents can open and close wooden doors as they follow paths they choose. After updating an older save's data pack, `function hearth:maras_home` and `function hearth:play_court` build those locations.
 
 Mara can take a reachable object off its display or from the floor, carry it in her hand, and set it down where Ember can reach. A spoken presentation waits until the object in her hand is in front of Ember with a clear line of sight. The observer counts these presentations separately from pointing. Residents can also count the visible exhibits near them, including several items with the same name. Ember gets the ensuing first-person scene and localized speech through her senses.
+
+When Mara has a concrete thing to share and their other needs allow it, Luna chooses a short turn about an object Mara can show, offer, or see Ember handling. Mara gives Ember time to respond while the offer is still available. A tentative request from Ember can change the plan. The Run review counts object-linked turns separately from general conversation.
 
 Residents can compare two objects on nearby stands. The question waits until Ember can see both objects. A resident can give a brief audible invitation while Ember is looking elsewhere. If her position gives her too little room to see both, Mara can choose to carry her to a clear spot and set her down. Ember then decides where to look. The Run review records sustained looks and reaches after the question. The fixed samples stay in place for repeated questions. There are stands by Mara’s home, the Market, the Garden, and the Orchard.
 
@@ -57,6 +59,8 @@ Learning uses the camera's full 160 × 90 RGB frame. Older 80 × 45 recordings r
 The body can cycle to the previous or next quick slot and put down one copy from its current grip. The camera shows its own hand and any held object without the inventory HUD. These efforts start with a strong bias toward doing nothing. Older trajectories still teach sensory prediction, but their probabilities are skipped in training the enlarged action policy.
 
 The orchard, kitchen lane, and north meadow have shared tables with visible servings. Reaching for an occupied tray with an empty hand takes the real item. Empty trays are replenished on the daily delivery. Ember can feel hand contact and whether a held action is underway. Sustained reach can start use of the item she holds, and she can cancel it or switch items. The timed observer review records completed native eating separately from meals provided by Mara.
+
+Apples fall beneath the orchard trees and the trees along the lane. Ember can pick one up by walking to it, or reach down with an empty hand to take it directly. The observer records these two pickups separately from completed eating.
 
 ## Train Ember in this world
 

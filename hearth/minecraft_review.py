@@ -88,6 +88,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                     and event.get("ear") is not None} & counter_views
     referred_to_hand = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
+    mara_grounded = (presented | shown_displays | referred_to_hand
+                     | {when for who, when in heard_comparisons | heard_market if who == "Mara"}) & audible
     heard_here = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
                   and event.get("ear") is not None}
     offered = {(event["who"], event["tick"]) for event in events if event.get("kind") == "offered object"} & heard_here
@@ -114,6 +116,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     ember_servings = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "tray item"
                       and event.get("content", "").startswith("Took ")]
     ember_meals = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "self meal"]
+    windfalls = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "windfall pickup"]
     stalled_paths = Counter(event.get("who") for event in events if event.get("kind") == "walk"
                             and event.get("content", "").startswith("Route unavailable"))
     residents = {actor["name"]: {"place": actor.get("place"), "can_walk": actor.get("can_walk"),
@@ -139,8 +142,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                 flags.append("No new acknowledged learning transitions were saved.")
             if not audible:
                 flags.append("Mara’s speech did not reach Ember in this window.")
-            elif not (presented | shown_displays | referred_to_hand) & audible and not any(
-                    who == "Mara" for who, _ in heard_comparisons | heard_market):
+            elif not mara_grounded:
                 flags.append("Mara spoke within earshot without a confirmed shared view of an object or a reference to Ember’s hand.")
             for name, actor in residents.items():
                 if actor["can_walk"] is False:
@@ -153,8 +155,10 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
             "paused": world.get("paused"), "learner": delta, "residents": residents, "flags": flags,
             "food": {"handoffs": len(handoffs), "meals_eaten": meals_eaten,
                      "ember_servings": len(ember_servings), "ember_meals": [event["content"] for event in ember_meals],
+                     "ember_windfalls": [event["content"] for event in windfalls],
                      "recent_handoffs": [{"who": event["who"], "content": event["content"]} for event in handoffs[-3:]]},
             "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible),
+                     "grounded_turns": len(mara_grounded),
                      "display_in_view": len(shown_displays & audible),
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
                      "referred_to_ember_hand": len(referred_to_hand & audible),

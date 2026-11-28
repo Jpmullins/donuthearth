@@ -509,10 +509,14 @@ function showReview(panel, review) {
     measure(panel,"Portions handed to residents",review.food.handoffs.toLocaleString());
     measure(panel,"Portions residents ate",review.food.meals_eaten.toLocaleString());
     if (review.food.ember_servings != null) measure(panel,"Portions Ember took from trays",review.food.ember_servings.toLocaleString());
+    if (review.food.ember_windfalls) measure(panel,"Ember’s windfall pickups",review.food.ember_windfalls.join(" ") || "None in this window");
     if (review.food.ember_meals) measure(panel,"Ember’s own meals",review.food.ember_meals.join(" ") || "None in this window");
     for (const delivery of review.food.recent_handoffs) measure(panel,delivery.who,delivery.content);
   }
   measure(panel,"Mara’s speech Ember could hear",review.mara.heard_by_ember.toLocaleString());
+  if (review.mara.grounded_turns != null) {
+    measure(panel,"Mara’s turns with something Ember could see or hold",review.mara.grounded_turns.toLocaleString());
+  }
   measure(panel,"Mara pointed and spoke",review.mara.showed_and_spoke.toLocaleString());
   if (review.mara.held_in_view != null) {
     measure(panel,"Mara held an object in view and spoke",review.mara.held_in_view.toLocaleString());
@@ -997,6 +1001,7 @@ function showResources(panel, state, senses, stamina) {
       measure(panel,table,portions.join(" · ") || "Empty trays");
     }
   }
+  if (state.orchard_windfalls != null) measure(panel,"Fallen fruit in the orchard",state.orchard_windfalls.toLocaleString());
 }
 
 function plot(records) {

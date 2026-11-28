@@ -37,9 +37,12 @@ RESIDENTS = {
 }
 MARA_TOYS = ("cloth ball", "toy boat", "wooden fox")
 HOME = "Mara's Home"
+POTTERY_PANTRY = {"name": "Pottery pantry", "bounds": [151, 13, 154, 16], "door": [153, 65, 14],
+                  "notice": [152, 65, 16], "rooms": False, "containers": [[153, 65, 16]],
+                  "original_stock": ["apple", "bread", "carrot", "baked potato"]}
 COMMUNITY_PANTRIES = {
     "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
-    "School": (52, 65, 63), "Garden": (26, 65, 58),
+    "School": (52, 65, 63), "Garden": (26, 65, 58), POTTERY_PANTRY["name"]: tuple(POTTERY_PANTRY["containers"][0]),
 }
 PORTABLE_SUPPLIES = {
     (24, 65, 6): ("cloth ball", "toy boat", "wooden fox"),
@@ -59,6 +62,8 @@ MARKET_COUNTER = {"name": "Market counter", "bounds": [43, 8, 47, 10], "door": [
                   "original_stock": ["red apple", "red apple", "carrot"]}
 ORCHARD_STANDS = {"name": "Orchard stands", "bounds": [78, 19, 83, 22], "door": [81, 65, 20],
                   "notice": [81, 65, 22], "rooms": False, "containers": [], "original_stock": []}
+ORCHARD_TREES = tuple((x, z) for x in (72, 78, 84, 90, 96, 102) for z in (15, 23, 29))
+ORCHARD_LANE_TREES = ((110, 8), (109, 20), (110, 30))
 RIVER_LANDING = {"name": "Riverbank landing", "bounds": [75, 87, 77, 89], "door": [76, 65, 88],
                  "notice": [75, 65, 88], "rooms": False, "containers": [], "original_stock": []}
 SERVING_TABLES = {
@@ -208,11 +213,10 @@ def paths(width,height):
 
 def orchard_and_water():
     commands = []
-    for x in (72,78,84,90,96,102):
-        for z in (15,23,29):
-            commands.append(fill((x,FLOOR+1,z),(x,FLOOR+4,z),"minecraft:oak_log"))
-            commands.append(fill((x-2,FLOOR+4,z-2),(x+2,FLOOR+5,z+2),"minecraft:oak_leaves[persistent=true]"))
-            commands.append(setblock(x,FLOOR+6,z,"minecraft:oak_leaves[persistent=true]"))
+    for x, z in ORCHARD_TREES:
+        commands.append(fill((x,FLOOR+1,z),(x,FLOOR+4,z),"minecraft:oak_log"))
+        commands.append(fill((x-2,FLOOR+4,z-2),(x+2,FLOOR+5,z+2),"minecraft:oak_leaves[persistent=true]"))
+        commands.append(setblock(x,FLOOR+6,z,"minecraft:oak_leaves[persistent=true]"))
     commands.append(fill((59,FLOOR,90),(91,FLOOR,93),"minecraft:water"))
     commands.append(fill((59,FLOOR-1,90),(91,FLOOR-1,93),"minecraft:mud"))
     commands.append(fill((164,FLOOR,123),(203,FLOOR,127),"minecraft:water"))
@@ -348,7 +352,24 @@ def pantry_deliveries():
     """Restock empty pantry slots with food and small portable objects each Hearth day."""
     x, y, z = RIVER_LANDING["notice"]
     yield f"execute if block {x} {y} {z} minecraft:air run {sign(x, z, 'Riverbank landing', 'Keep to the shore')}"
+    x, y, z = POTTERY_PANTRY["notice"]
+    yield f"execute if block {x} {y} {z} minecraft:air run {sign(x, z, POTTERY_PANTRY['name'], 'Help yourself')}"
+    x, y, z = POTTERY_PANTRY["containers"][0]
+    yield f"execute if block {x} {y} {z} minecraft:air run {setblock(x, y, z, 'minecraft:barrel[facing=up]')}"
     yield from serving_trays()
+    for x, z in ORCHARD_LANE_TREES:
+        root = f"{x} {FLOOR+1} {z}"
+        yield (f"execute positioned {x+.5} {FLOOR+1} {z+.5} if block {root} minecraft:air "
+               "unless entity @a[distance=..1] unless entity @e[type=hearth:resident,distance=..1] "
+               f"run {fill((x,FLOOR+1,z),(x,FLOOR+4,z),'minecraft:oak_log keep')}")
+        yield (f"execute if block {root} minecraft:oak_log "
+               f"run {fill((x-2,FLOOR+4,z-2),(x+2,FLOOR+6,z+2),'minecraft:oak_leaves[persistent=true] keep')}")
+    for x, z in (*ORCHARD_TREES, *ORCHARD_LANE_TREES):
+        tag = f"hearth_windfall_{x}_{z}"
+        yield (f"execute if block {x} {FLOOR+1} {z} minecraft:oak_log "
+               f"if block {x+1} {FLOOR+1} {z-1} minecraft:air unless entity @e[type=minecraft:item,tag={tag}] "
+               f'run summon minecraft:item {x+1.5} {FLOOR+2} {z-.5} '
+               f'{{Tags:["hearth_windfall","{tag}"],PickupDelay:12s,Item:{{id:"minecraft:apple",count:1}}}}')
     cupboards = (*COMMUNITY_PANTRIES.values(), (24, 65, 6), (28, 65, 20), (45, 65, 4), (5, 65, 24))
     for x, y, z in cupboards:
         at = f"{x} {y} {z}"
@@ -469,6 +490,7 @@ def export(root):
     overview["places"].append(MARKET_COUNTER)
     overview["places"].append(ORCHARD_STANDS)
     overview["places"].append(RIVER_LANDING)
+    overview["places"].append(POTTERY_PANTRY)
     for name, ((x, z), foods) in SERVING_TABLES.items():
         overview["places"].append({"name": name, "bounds": [x-1, z-1, x+len(foods)-1, z+1], "door": [x, 65, z+1],
                                     "notice": [x-1, 65, z], "rooms": False, "containers": [], "original_stock": list(foods)})
