@@ -65,6 +65,11 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict])
     presented = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "showed"}
     referred_to_hand = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
+    cues = {event["tick"]: event for event in events if event.get("who") == "Mara"
+            and event.get("kind") in ("point", "showed", "hand reference", "put down")}
+    exchanges = [{"tick": event["tick"], "said": event.get("content", ""), "cue": cues[event["tick"]]["kind"],
+                  "object": cues[event["tick"]]["content"]} for event in events if event.get("who") == "Mara"
+                 and event.get("kind") == "speech" and event.get("ear") is not None and event["tick"] in cues]
     warmth = sum(event.get("who") == "Mara" and "reassuring touch" in event.get("content", "") for event in events)
     stalled_paths = Counter(event.get("who") for event in events if event.get("kind") == "walk"
                             and event.get("content", "").startswith("Route unavailable"))
@@ -104,7 +109,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict])
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
                      "referred_to_ember_hand": len(referred_to_hand & audible),
                      "missed_hand_references": kinds["Mara", "hand reference missed"],
-                     "reassurance": warmth},
+                     "reassurance": warmth, "exchanges": exchanges[-4:]},
             "ember_attempts": {kind: kinds["Ember", kind] for kind in ("attention", "gesture", "vocal")}}
 
 

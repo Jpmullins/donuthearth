@@ -408,6 +408,10 @@ function showReview(panel, review) {
     measure(panel,"References missed when Ember’s hand changed or went out of view",review.mara.missed_hand_references.toLocaleString());
   }
   measure(panel,"Reassuring touches",review.mara.reassurance.toLocaleString());
+  const cues = {point:"Mara pointed to", showed:"Mara showed", "hand reference":"Ember held", "put down":"Mara set down"};
+  for (const exchange of [...(review.mara.exchanges ?? [])].reverse()) {
+    measure(panel,`Tick ${exchange.tick.toLocaleString()} · ${cues[exchange.cue]} ${exchange.object}`,`“${exchange.said}”`);
+  }
   const detected = review.flags.length ? review.flags : [review.paused ? "World paused." : "No stalls flagged in this window."];
   for (const finding of detected) panel.append(text("p",finding));
 }
