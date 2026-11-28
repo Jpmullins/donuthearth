@@ -16,7 +16,7 @@ from torch.nn import functional as F
 
 from .minecraft_mind import native_resolution
 from .minecraft_phrases import HOLDOUT_GAP, GroundedPhrases, training_before_holdout
-from .minecraft_voice import HOP, MOTOR_STEPS, PHRASE_STEPS, RATE, STRIDE, Mouth, heard_bands
+from .minecraft_voice import HOP, MOTOR_STEPS, RATE, STRIDE, Mouth, heard_bands
 
 
 LOOKS = 3
@@ -335,7 +335,7 @@ class VocalGrounding:
             if episode is None:
                 continue
             try:
-                full_sound = heard_bands(clip)[:, :PHRASE_STEPS]
+                full_sound = heard_bands(clip)
             except (OSError, ValueError, wave.Error):
                 continue
             onset, original_view, scene_tick, heard_at = episode

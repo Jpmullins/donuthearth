@@ -440,6 +440,9 @@ function showLearner(panel, learner, recognition) {
     if (learner.voice.directional != null) {
       measure(panel,"Sounds recovered during Ember’s vocal efforts",learner.voice.directional.toLocaleString());
     }
+    if (learner.voice.listening != null) {
+      measure(panel,"Listening clips retained for practice",learner.voice.listening.toLocaleString());
+    }
     const timing = learner.voice.hearing_timing;
     if (timing?.packets != null) {
       measure(panel,"Sound packets late since learner startup",`${timing.late} / ${timing.packets}`);
@@ -515,8 +518,13 @@ function showLearner(panel, learner, recognition) {
   if (learner.parameters) measure(panel,"Trainable parameters",learner.parameters.toLocaleString());
   if (learner.replayed > 0) measure(panel,"Warm-up transitions from earlier experience",learner.replayed.toLocaleString());
   const acoustic = recognition?.sensory_transfer?.acoustic_contour;
-  if (acoustic?.tested) {
+  if (recognition?.isolated_complete_names) {
     panel.append(text("h4","Offline name-matching test"));
+    measure(panel,"Held-out recordings of an isolated name that passed the audio check",recognition.name_examples.toLocaleString());
+    if (!acoustic?.tested) measure(panel,"Independent name comparisons","Waiting for comparable recordings");
+  }
+  if (acoustic?.tested) {
+    if (!recognition.isolated_complete_names) panel.append(text("h4","Offline name-matching test"));
     measure(panel,"Repeated names matched by sound alone",`${acoustic.correct} / ${acoustic.tested}`);
     for (const [model, label] of [["utterance_mean", "New recording matched to its scene"],
                                  ["recurring_sound", "New recording matched to its scene after practice with repeated sounds"]]) {

@@ -12,6 +12,7 @@ import torch
 
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
+from hearth.minecraft_alignment_trial import observed_names
 from hearth.minecraft_ember import (HEARING_DELAY, Ears, Moment, action_examples, append_channels, contact_checks, effort,
                                    expand_action_tensor, experiences, heard_then_felt_starts)
 from hearth.minecraft_grounding import (
@@ -26,8 +27,8 @@ from hearth.minecraft_residents import (
     decision, interpretation, last_meal, local_hearing, named_encounters, notices_for, prepare_turn, shared_activity, spatial_audio,
 )
 from hearth.minecraft_review import most_recent_meal, review
-from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
-                                    save, side_pressure, voice_effort)
+from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, LISTENING_LIMIT, LISTENING_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
+                                    listening_pressure, save, voice_effort)
 from hearth.minecraft_world import EAST_SHELTER, HALL_CUPBOARD, HALL_TABLE, export
 from hearth.town_people import PEOPLE
 
@@ -236,6 +237,21 @@ class MinecraftSensesTest(TestCase):
         self.assertTrue(torch.isfinite(fitted.grad).all())
         self.assertLess(float(fitted.grad[0, 1]), 0)
         self.assertEqual(float(fitted.grad[0, 2]), 0)
+
+    def test_name_evaluation_can_require_a_complete_isolated_recording(self):
+        scene = np.zeros((3, 3, 2, 2))
+        sound = np.zeros((48, 60))
+        clips = [Encounter(scene, sound, hearing_window=timing) for timing in ((100, 103), (102, 120), (200, 270))]
+        with TemporaryDirectory() as folder:
+            log = Path(folder) / "events.jsonl"
+            apple = {"tick": 100, "who": "Mara", "kind": "showed", "content": "Apple"}
+            bread = {**apple, "tick": 200, "content": "Bread"}
+            log.write_text("\n".join(json.dumps(event) for event in (
+                apple, {**apple, "kind": "speech", "content": "Apple.", "ear": [0, 0, 0, 0], "voice": "one"},
+                bread, {**bread, "kind": "speech", "content": "Look over here. Bread!", "ear": [0, 0, 0, 0], "voice": "two"},
+            )) + "\n")
+            result = observed_names(log, clips, [0, 1, 2], {"one": 20, "two": 72})
+            self.assertEqual([(index, name) for index, _, name in result], [(1, "apple")])
 
     def test_action_examples_use_acknowledged_efforts_at_the_next_observation(self):
         view = torch.arange(16, dtype=torch.float32).reshape(1, 4, 4)
@@ -1092,7 +1108,8 @@ class MinecraftSensesTest(TestCase):
             heard.hear(span, 66, effort_blocks, clock)
             recording, = heard.arrivals
             self.assertEqual(heard.arrival_ticks[recording], 40)
-            np.testing.assert_array_equal(heard.effort_blocks, effort_blocks)
+            np.testing.assert_array_equal(listening_pressure(span, effort_blocks)[:800], span[:800])
+            self.assertFalse(listening_pressure(span, effort_blocks)[800:].any())
             heard.hear(np.zeros((EAR_PAUSE * EAR_BLOCK, 2), dtype=np.float32), 75, False)
             self.assertEqual(heard.completed_ends[recording], 41)
 
@@ -1112,6 +1129,18 @@ class MinecraftSensesTest(TestCase):
             self.assertFalse(samples[10*EAR_BLOCK:35*EAR_BLOCK].any())
             self.assertTrue((samples[35*EAR_BLOCK:] < 0).all())
 
+    def test_listening_retains_two_clauses_separated_by_a_pause(self):
+        with TemporaryDirectory() as folder:
+            heard = AudibleEvents(Path(folder), pause=LISTENING_PAUSE, limit=LISTENING_LIMIT)
+            voice = np.full((10 * EAR_BLOCK, 2), 0.08, dtype=np.float32)
+            pause = np.zeros((60 * EAR_BLOCK, 2), dtype=np.float32)
+            heard.hear(np.concatenate((voice, pause, -voice)), 16, False, np.arange(80 * EAR_BLOCK))
+            recording, = heard.arrivals
+            self.assertFalse(heard.completed)
+            heard.hear(np.zeros((LISTENING_PAUSE * EAR_BLOCK, 2), dtype=np.float32), 35, False)
+            self.assertEqual(heard.completed, [recording])
+            self.assertEqual(heard.completed_ends[recording], 15)
+
     def test_an_event_after_a_vocal_command_is_still_heard_but_does_not_prompt_an_echo(self):
         with TemporaryDirectory() as folder:
             heard = AudibleEvents(Path(folder))
@@ -1122,30 +1151,40 @@ class MinecraftSensesTest(TestCase):
             self.assertIsNone(heard.other)
             self.assertEqual(len(heard.after_vocal_effort), 1)
 
-    def test_stereo_pressure_can_keep_a_reply_that_overlaps_embers_own_vocal_effort(self):
+    def test_one_listening_clip_keeps_a_reply_across_the_end_of_embers_vocal_effort(self):
         with TemporaryDirectory() as folder:
             raw = AudibleEvents(Path(folder) / "raw")
-            directional = AudibleEvents(Path(folder) / "directional", suffix="-side")
+            listening = AudibleEvents(Path(folder) / "listening")
             own = np.full((3200, 2), 0.18, dtype=np.float32)
-            raw.hear(own, 1, True)
-            directional.hear(side_pressure(own, raw.effort_blocks), 1, False)
-            self.assertFalse(directional.arrivals)
+            blocks = np.ones(3200 // EAR_BLOCK, dtype=bool)
+            raw.hear(own, 20, blocks)
+            listening.hear(listening_pressure(own, blocks), 20, False)
+            self.assertFalse(listening.arrivals)
             outside = (np.sin(np.arange(3200) / 10) * 0.12).astype(np.float32)
-            mixed = own + np.stack([outside, np.zeros_like(outside)], axis=1)
-            raw.hear(mixed, 5, False)
-            directional.hear(side_pressure(mixed, raw.effort_blocks), 5, False)
-            scene, = directional.arrivals
+            first = np.stack((outside, np.zeros_like(outside)), axis=1)
+            raw.hear(own + first, 24, blocks)
+            listening.hear(listening_pressure(own + first, blocks), 24, False,
+                           np.arange(20 * 800, 24 * 800))
+            scene, = listening.arrivals
+            final = np.stack((outside * 0.7, outside * 0.9), axis=1)
+            raw.hear(final, 28, False)
+            listening.hear(listening_pressure(final, ~blocks), 28, False, np.arange(24 * 800, 28 * 800))
+            self.assertFalse(listening.arrivals)
+            self.assertFalse(listening.completed)
             quiet = np.zeros((EAR_PAUSE * EAR_BLOCK, 2), dtype=np.float32)
-            raw.hear(quiet, 13, False)
-            directional.hear(side_pressure(quiet, raw.effort_blocks), 13, False)
+            raw.hear(quiet, 36, False)
+            listening.hear(quiet, 36, False)
             self.assertIsNone(raw.other)
             self.assertEqual(len(raw.after_vocal_effort), 1)
-            self.assertEqual(directional.other, scene)
-            self.assertEqual(directional.completed, [scene])
+            self.assertEqual(listening.other, scene)
+            self.assertEqual(listening.completed, [scene])
+            self.assertEqual(listening.completed_onsets[scene], 20)
+            self.assertEqual(listening.completed_ends[scene], 27)
             with wave.open(str(scene), "rb") as audio:
-                heard = np.frombuffer(audio.readframes(3200), dtype="<i2").reshape(-1, 2) / 32768
-            np.testing.assert_allclose(heard[:, 0], outside * 0.5, atol=1 / 32768)
-            np.testing.assert_array_equal(heard[:, 0], heard[:, 1])
+                heard = np.frombuffer(audio.readframes(6400), dtype="<i2").reshape(-1, 2) / 32768
+            np.testing.assert_allclose(heard[:3200, 0], outside * 0.5, atol=1 / 32768)
+            np.testing.assert_allclose(heard[:3200, 1], -outside * 0.5, atol=1 / 32768)
+            np.testing.assert_allclose(heard[3200:], final, atol=1 / 32768)
 
     def test_vocal_feedback_checks_an_audible_return_against_the_heard_example(self):
         with TemporaryDirectory() as folder:

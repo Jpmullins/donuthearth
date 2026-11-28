@@ -28,22 +28,29 @@ TRAIN_CLIPS = 256
 EAR_BLOCK = RATE // 100
 EAR_PAUSE = 40
 EAR_LIMIT = 400
+LISTENING_PAUSE = 90
+LISTENING_LIMIT = 650
 
 
-def side_pressure(span: np.ndarray, effort_blocks: np.ndarray) -> np.ndarray:
-    """Reduce pressure shared by both ears during a vocal effort."""
-    difference = (span[:, 0] - span[:, 1]) * 0.5
-    difference.reshape(-1, EAR_BLOCK)[~effort_blocks] = 0
-    return np.repeat(difference[:, None], 2, axis=1)
+def listening_pressure(span: np.ndarray, effort_blocks: np.ndarray) -> np.ndarray:
+    """Attenuate centered sound during own vocal effort and keep the rest of the scene."""
+    if not effort_blocks.any():
+        return span
+    retained = span.copy().reshape(-1, EAR_BLOCK, 2)
+    overlap = retained[effort_blocks]
+    retained[effort_blocks] = overlap - overlap.mean(axis=-1, keepdims=True)
+    return retained.reshape(-1, 2)
 
 
 class AudibleEvents:
     """Retain stretches of the actual stereo input using only its energy and Ember's own effort."""
 
-    def __init__(self, directory: Path, *, suffix: str = "", pause: int = EAR_PAUSE, minimum_rms: float = 0.004):
+    def __init__(self, directory: Path, *, suffix: str = "", pause: int = EAR_PAUSE, limit: int = EAR_LIMIT,
+                 minimum_rms: float = 0.004):
         self.directory = directory
         self.suffix = suffix
         self.pause = pause
+        self.limit = limit
         self.minimum_power = minimum_rms ** 2
         directory.mkdir(parents=True, exist_ok=True)
         self.blocks: list[np.ndarray] = []
@@ -58,7 +65,6 @@ class AudibleEvents:
         self.onset_tick: int | None = None
         self.active_end: int | None = None
         self.after_vocal_effort: list[Path] = []
-        self.effort_blocks = np.empty(0, dtype=np.bool_)
         self.other: Path | None = None
         self.mixed = len(list(directory.glob("*.wav")))
 
@@ -73,7 +79,6 @@ class AudibleEvents:
         blocks = span.reshape(-1, EAR_BLOCK, 2)
         efforts = np.broadcast_to(recent_effort, len(blocks))
         times = clock.reshape(-1, EAR_BLOCK) if clock is not None else None
-        self.effort_blocks = np.zeros(len(blocks), dtype=np.bool_)
         if self.path is None and not span.any():
             return
         for index, block in enumerate(blocks):
@@ -96,11 +101,10 @@ class AudibleEvents:
                         self.arrival_ticks[self.path] = self.onset_tick
             if active and times is not None and times[index, -1] >= 0:
                 self.active_end = int(times[index, -1]) // (RATE // 20)
-            self.effort_blocks[index] = self.after_effort or efforts[index]
             self.blocks.append(block)
             self.quiet = 0 if active else self.quiet + 1
             self.active += int(active)
-            if self.quiet >= self.pause or len(self.blocks) >= EAR_LIMIT:
+            if self.quiet >= self.pause or len(self.blocks) >= self.limit:
                 self._finish()
 
     def _finish(self) -> None:

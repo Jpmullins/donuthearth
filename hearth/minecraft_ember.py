@@ -25,7 +25,7 @@ from .minecraft_grounding import VocalGrounding, scene_at
 from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, CUE_SAMPLES, FATIGUE, HAND_EFFORTS, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
                              PRINT_BYTES, SIDE_CONTACT, SUPPORTED, VISION_SIZE, AcousticOutcome, ActionConsequences, Ember, attention_heads,
                              hand_policy, native_resolution, policy_choices, policy_statistics)
-from .minecraft_voice import EAR_BLOCK, EAR_LIMIT, EAR_PAUSE, AudibleEvents, VocalPractice, side_pressure
+from .minecraft_voice import EAR_BLOCK, LISTENING_LIMIT, LISTENING_PAUSE, AudibleEvents, VocalPractice, listening_pressure
 
 
 HISTORY = 8192
@@ -34,7 +34,7 @@ BODY_RATE = 16_000
 SAMPLES_PER_TICK = BODY_RATE // 20
 # Allow the server snapshot, spatial mixer, and client poll to deliver each sound.
 HEARING_DELAY = 24
-VISION_MEMORY_TICKS = HEARING_DELAY + (EAR_LIMIT + EAR_PAUSE) * EAR_BLOCK // SAMPLES_PER_TICK + 20
+VISION_MEMORY_TICKS = HEARING_DELAY + (LISTENING_LIMIT + LISTENING_PAUSE) * EAR_BLOCK // SAMPLES_PER_TICK + 20
 EAR_WINDOW = np.hanning(256).astype(np.float32)
 
 
@@ -297,7 +297,8 @@ class Learner:
         self.replayed = 0
         voice_path = directory / "voice-mixed"
         self.audible = AudibleEvents(voice_path / "perceived")
-        self.side_hearing = AudibleEvents(voice_path / "directional", suffix="-side", minimum_rms=0.0025)
+        self.listening = AudibleEvents(voice_path / "listening", suffix="-listening",
+                                       pause=LISTENING_PAUSE, limit=LISTENING_LIMIT)
         self.voice = VocalPractice(voice_path, device, self.mind.width)
         self.metrics = {}
         if saved:
@@ -656,7 +657,7 @@ class Learner:
                           "last_sequenced_effort": self.voice.last_sequenced_effort,
                           "ear_feedback": self.voice.ear_feedback,
                           "perceived": self.audible.mixed,
-                          "directional": self.side_hearing.mixed,
+                          "listening": self.listening.mixed,
                           "hearing_timing": self.hearing_timing,
                           "grounding": {"pairs": self.grounding.count, "updates": self.grounding.steps,
                                         "rehearsal": sum(len(group) for group in self.grounding.rehearsal),
@@ -751,27 +752,24 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             for start, end in vocal_efforts:
                 own_effort |= (block_ticks >= start) & (block_ticks <= end)
             audible.hear(ears.span, tick, own_effort, ears.span_clock)
-            side = learner.side_hearing
-            side.hear(side_pressure(ears.span, audible.effort_blocks), tick, False, ears.span_clock)
+            listening = learner.listening
+            listening.hear(listening_pressure(ears.span, own_effort), tick, False, ears.span_clock)
             learner.voice.hear_attempt(audible.after_vocal_effort, audible.completed_onsets)
-            arrivals = audible.arrivals + side.arrivals
-            completed = audible.completed + side.completed
-            new_turns = [ear.other for ear in (audible, side) if ear.other is not None and ear.other in ear.completed]
-            if new_turns:
-                heard_turn = max(new_turns, key=lambda clip: clip.name)
+            arrivals, completed = listening.arrivals, listening.completed
+            if listening.other in completed:
+                heard_turn = listening.other
             recall = None
             can_recall = tick - learner.voice.last_heard > 100 and learner.grounding.speech_available(tick)
             if arrivals or completed or can_recall:
                 _, view = scene_at(vision, tick)
                 learner.grounding.observe(tick, view, arrivals, completed,
-                                           clocks=audible.arrival_ticks | side.arrival_ticks, vision=vision,
-                                           ink=visible_print,
-                                           endings=audible.completed_ends | side.completed_ends)
+                                           clocks=listening.arrival_ticks, vision=vision, ink=visible_print,
+                                           endings=listening.completed_ends)
                 if can_recall and not completed:
                     recall = lambda: learner.grounding.speak(view, tick)
             utterance = learner.voice.decide(tick, context, heard_turn, float(sense["body"][HUNGER]),
                                              float(sense["body"][COMFORT]), recall,
-                                             listening=side.path is not None or (audible.path is not None and not audible.after_effort),
+                                             listening=listening.path is not None,
                                              explore=learner.grounding.phrasing.explore)
             if utterance is not None:
                 vocal_efforts.append((tick, learner.voice.own_sound_until))
