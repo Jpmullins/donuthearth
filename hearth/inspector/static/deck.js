@@ -231,6 +231,7 @@ async function loadMinecraft() {
         text("small",actor.plan ? `Plan · ${actor.plan.visit}` : ""));
       if (actor.felt) row.append(text("small",`Felt hunger ${Math.round(100*(actor.felt.hunger ?? actor.felt.discomfort))}% · Effort ${Math.round(100*actor.felt.exertion)}%`));
       if (actor.meal_errand) row.append(text("small",actor.meal_errand));
+      if (actor.eating) row.append(text("small",`Eating ${actor.eating}`));
       if (actor.offering_object) row.append(text("small",`Holding out ${actor.offering_object} for Ember`));
       else if (actor.object_in_hand) row.append(text("small",`Holding ${actor.object_in_hand}`));
       if (actor.seated_in_boat) row.append(text("small",`Seated in ${actor.seated_in_boat}`));
@@ -641,10 +642,10 @@ const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bod
   },
   move: {
     title:"Movement", shape:`${width} → ${motorScores} scores across ${motorGroups} groups`,
-    description:"The learner samples one effort per control group. When its motion forecast passes a recent check, the policy can also use the predicted bodily changes for each choice.",
+    description:"The learner samples body efforts from learned scores. Slot changes, letting go, and sustained use share one hand choice. When the motion forecast passes a recent check, the policy can use the predicted bodily changes as well.",
     pipeline:[["Latest state", `${width} features`],["Learned policy",`${motorScores} scores`],["Group softmax",`${motorGroups} distributions`],["Sample efforts","5-tick decisions, with sustained reach"]],
     details:[["Neutral and continuation","Neutral has a fixed score bias in each group. A previous leg effort gets a continuation bias while Ember actually moves freely. At rest or after side contact, she samples her next effort from the learned scores and the neutral bias."],
-             ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. A sustained reach can use the object in her hand even as she looks elsewhere. She can maintain that action for up to 44 ticks or cancel it. Minecraft resolves the effects."],
+             ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. A sustained reach can use the object in her hand even as she looks elsewhere. While an item is in use, she can let that use continue or choose to stop. Minecraft resolves the effects."],
              ["Forecast feedback","The forecast tries each choice in one control group while holding the others at their previous settings. The current encounter supplies learned weights for those predicted changes."]],
   },
   voice: {

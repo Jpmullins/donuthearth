@@ -50,6 +50,8 @@ Ember's food level, saturation, and exhaustion follow Minecraft's normal rules. 
 
 Hearth residents can take damage down to one health point. A resident carrying a passenger protects them from suffocation against blocks. The learner client pauses its sensory stream while recovering from a death on an older save.
 
+When a resident eats, they bring the real item to their mouth. Their own nourishment changes when native item use finishes, and Ember can see the movement when she is there. Feeding Ember remains a separate caregiver action.
+
 Ember starts with one-tick leg efforts and a small reserve. A few sustained attempts exhaust it, and rest restores it. Coordinated steps gradually increase capacity and allow longer efforts. She feels fatigue and reassuring touch as body sensations. Mara can respond to a nearby turn, reach, or vocal attempt with touch. Ember observes the resulting sensation through the same body stream. The observation deck distinguishes the world clock from learning encounters.
 
 Ember senses how far her head is tilted. Between tilt efforts her head settles gently toward its resting angle. Looking higher or lower takes her own effort. Earlier recordings remain available for learning to predict sensations, and control updates use movement from the current body.
@@ -62,7 +64,7 @@ The learner reads `config/hearth-agent/sense.json` for first-person pixels, sens
 
 Learning uses the camera's full 160 × 90 RGB frame. Older 80 × 45 recordings remain readable by repeating their existing pixels, so only new observations have the added detail.
 
-The body can cycle to the previous or next quick slot and put down one copy from its current grip. The camera shows its own hand and any held object without the inventory HUD. These efforts start with a strong bias toward doing nothing. Older trajectories still teach sensory prediction, but their probabilities are skipped in training the enlarged action policy.
+The body can cycle to the previous or next quick slot and put down one copy from its current grip. The camera shows its own hand and any held object without the inventory HUD. The learned scores for selecting a slot, releasing, and starting or stopping sustained use compete in one hand choice. During active use, the body can continue or make a stop effort. Older trajectories with simultaneous hand efforts still teach sensory prediction, and their hand choices are excluded from the policy update.
 
 The orchard, kitchen lane, and north meadow have shared tables with visible servings. Reaching for an occupied tray with an empty hand takes the real item. Empty trays are replenished on the daily delivery. Ember can feel hand contact and whether a held action is underway. Sustained reach can start use of the item she holds. While using it, she must stop that effort before switching or letting go. The timed observer review records completed native eating separately from meals provided by Mara.
 

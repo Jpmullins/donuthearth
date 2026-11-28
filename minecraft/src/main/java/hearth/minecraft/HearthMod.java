@@ -593,7 +593,7 @@ public final class HearthMod implements ModInitializer {
             Journey journey = entry.getValue();
             HearthResident actor = cast.get(name);
             Dialogue turn = dialogues.get(name);
-            if (actor == null || errands.containsKey(name) || (turn != null && (turn.prop() != null
+            if (actor == null || actor.isUsingItem() || errands.containsKey(name) || (turn != null && (turn.prop() != null
                     || turn.display() != null || turn.comparison() != null || turn.handReference() != null))
                     || propOffers.containsKey(name)) continue;
             Place destination = journey.destination;
@@ -641,6 +641,7 @@ public final class HearthMod implements ModInitializer {
             String name = incoming.getKey();
             Dialogue turn = incoming.getValue();
             HearthResident speaker = cast.get(name);
+            if (speaker != null && speaker.isUsingItem()) continue;
             if (speaker == null || (turn.leaveAfter() == 0 && now >= turn.deadline())) {
                 finishViewGuide(world, speaker, ember, turn.preparation(), true);
                 if (speaker != null && turn.leaveAfter() == 0 && turn.prop() != null) {
@@ -1147,7 +1148,7 @@ public final class HearthMod implements ModInitializer {
 
     private void followEmber(ServerWorld world, ServerPlayerEntity ember) {
         HearthResident mara = residents(world).get("Mara");
-        if (mara == null || (ember != null && ember.getVehicle() == mara)) return;
+        if (mara == null || mara.isUsingItem() || (ember != null && ember.getVehicle() == mara)) return;
         boolean visible = canSeeEmber(mara, ember);
         if (visible) rememberEmber(ember, world.getTime());
         Vec3d seen = maraLastSawEmber;
@@ -1492,6 +1493,7 @@ public final class HearthMod implements ModInitializer {
         var cast = residents(world);
         HearthResident resident = cast.get(order.resident());
         if (resident == null) return false;
+        if (resident.isUsingItem()) return true;
         Place place = places.get(order.visit());
         Goal previous = goals.get(order.resident());
         String destination = place != null ? place.name() : previous == null ? "" : previous.destination();
@@ -2078,11 +2080,14 @@ public final class HearthMod implements ModInitializer {
         if (nutrition == null) return;
         String food = portion.getName().getString();
         if ("eat".equals(option)) {
-            Physiology felt = bodies.computeIfAbsent(resident.getName().getString(), unused -> new Physiology());
-            felt.nourishment = Math.min(20.0, felt.nourishment + nutrition.nutrition());
-            resident.eatFood(world, removeFood(resident, held), nutrition);
-            mobility(resident, felt.nourishment > 0);
-            event(world, resident, "food", "Ate " + food + ".");
+            if (held != resident.getInventory().size()) {
+                resident.getInventory().setStack(held, resident.getMainHandStack());
+                resident.equipStack(EquipmentSlot.MAINHAND, portion);
+            }
+            resident.getNavigation().stop();
+            resident.lowerHand();
+            resident.setCurrentHand(Hand.MAIN_HAND);
+            if (resident.isUsingItem()) event(world, resident, "eating", "Started eating " + food + ".");
         } else if ("feed Ember".equals(option) && "Mara".equals(resident.getName().getString())
                 && withinFeedingReach(resident, learner)) {
             if (learner.canConsume(false)) {
@@ -2098,6 +2103,14 @@ public final class HearthMod implements ModInitializer {
             resident.dropStack(removeFood(resident, held));
             event(world, resident, "food", "Set down " + food + ".");
         }
+    }
+
+    static void observeResidentEating(ServerWorld world, HearthResident resident, String food, FoodComponent nutrition) {
+        if (active == null || active.atlas == null || !active.hearthBody(resident)) return;
+        Physiology body = active.bodies.computeIfAbsent(resident.getName().getString(), unused -> new Physiology());
+        body.nourishment = Math.min(20.0, body.nourishment + nutrition.nutrition());
+        mobility(resident, body.nourishment > 0);
+        active.event(world, resident, "food", "Ate " + food + ".");
     }
 
     private static boolean receiveFood(HearthResident recipient, ItemStack portion) {
@@ -2405,6 +2418,7 @@ public final class HearthMod implements ModInitializer {
             if (actor.getVehicle() instanceof BoatEntity boat) person.addProperty("seated_in_boat", boat.getName().getString());
             int portion = foodSlot(actor);
             if (portion >= 0) person.addProperty("carrying_food",foodStack(actor, portion).getName().getString());
+            if (actor.isUsingItem()) person.addProperty("eating", actor.getActiveItem().getName().getString());
             Meal meal = errands.get(name);
             if (meal != null) {
                 if (meal.recipient != null) person.addProperty("meal_recipient", meal.recipient);

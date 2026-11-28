@@ -13,6 +13,8 @@ from .english.model import BEGIN, END, PAD
 
 
 MOTOR_SIZES = (3, 3, 3, 3, 2, 2, 2, 2, 3, 2, 3)
+# Pocket slot, release, and sustained reach all use the same hand.
+HAND_EFFORTS = ((0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 2))
 CONTEXT = 24
 SHORT_PRINT_BYTES = 96
 PRINT_BYTES = 256
@@ -20,6 +22,7 @@ MODALITIES = ("light", "body", "air", "ink")
 HORIZONS = ((1, 2, 3), (5, 6, 7, 8))
 BODY_CHANNELS = 12
 SIDE_CONTACT, SUPPORTED, HUNGER, COMFORT, FATIGUE = 4, 5, 6, 7, 8
+HAND_ACTIVE = 11
 VISION_SIZE = (160, 90)
 CUE_SAMPLES = 3
 CUE_AFTER = (4, 5, 6)
@@ -256,3 +259,21 @@ def policy_statistics(logits: tuple[Tensor, ...], drive: Tensor) -> tuple[Tensor
     chosen = [head.gather(-1, choice).squeeze(-1) for head, choice in zip(log_probs, choices, strict=True)]
     entropy = [-(head.exp() * head).sum(-1) for head in log_probs]
     return torch.stack(chosen).sum(0), torch.stack(entropy).sum(0)
+
+
+def hand_policy(logits: tuple[Tensor, ...], body: Tensor, hand_efforts: Tensor) -> tuple[tuple[Tensor, ...], Tensor]:
+    """Use the learned scores to choose one physically compatible hand effort."""
+    hand = sum(scores.index_select(-1, hand_efforts[:, axis]) for axis, scores in enumerate(logits[-3:]))
+    using = body[..., HAND_ACTIVE].ge(0.5).unsqueeze(-1)
+    resting = hand_efforts.eq(0).all(-1)
+    can_interrupt = hand_efforts[:, -1].eq(2)
+    allowed = ~using | resting | can_interrupt
+    hand = hand + 2.2 * (using & resting)
+    return (*logits[:-3], hand.masked_fill(~allowed, torch.finfo(hand.dtype).min)), allowed
+
+
+def policy_choices(drive: Tensor, hand_efforts: Tensor, allowed: Tensor) -> tuple[Tensor, Tensor]:
+    """Map recorded efforts to policy choices, identifying older incompatible commands."""
+    match = drive[..., None, -3:].eq(hand_efforts).all(-1) & allowed
+    selected = match.long().argmax(-1, keepdim=True)
+    return torch.cat((drive[..., :-3], selected), dim=-1), match.any(-1)

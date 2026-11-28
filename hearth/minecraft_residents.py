@@ -869,7 +869,7 @@ def main():
         turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity, eaten)
         return prepare_turn(voice, prepared, turn)
 
-    witnessed_actions = ("handoff", "food placement", "counter item", "tray item", "windfall pickup", "self meal", "tally posted", "cupboard item",
+    witnessed_actions = ("handoff", "food placement", "counter item", "tray item", "windfall pickup", "self meal", "eating", "tally posted", "cupboard item",
                          "received object", "snack ready")
 
     def remember(event, content, *, from_memory=False, words="", events=()):
@@ -1000,7 +1000,7 @@ def main():
                     continue
                 together = "Ember" in resident.get("nearby_people", [])
                 caregiver = roles[name].caregiver
-                if any(resident.get(stage) for stage in ("presenting_counter", "speaking", "presenting_object",
+                if any(resident.get(stage) for stage in ("presenting_counter", "speaking", "eating", "presenting_object",
                                                           "presenting_display", "presenting_comparison")):
                     continue
                 if caregiver and resident.get("offering_object") and name not in urgent:

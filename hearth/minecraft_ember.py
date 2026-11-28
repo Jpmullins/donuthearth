@@ -22,9 +22,9 @@ from torch.nn import functional as F
 
 from .english.model import BEGIN, END, PAD
 from .minecraft_grounding import VocalGrounding, scene_at
-from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
+from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HAND_EFFORTS, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
                              PRINT_BYTES, SIDE_CONTACT, SUPPORTED, VISION_SIZE, AcousticOutcome, ActionConsequences, Ember, attention_heads,
-                             native_resolution, policy_statistics)
+                             hand_policy, native_resolution, policy_choices, policy_statistics)
 from .minecraft_voice import EAR_BLOCK, EAR_LIMIT, EAR_PAUSE, AudibleEvents, VocalPractice, side_pressure
 
 
@@ -234,6 +234,7 @@ class Learner:
     def __init__(self, directory: Path, device: torch.device, seed: int, config: dict | None = None):
         torch.manual_seed(seed)
         self.device = device
+        self.hand_efforts = torch.tensor(HAND_EFFORTS, dtype=torch.long, device=device)
         self.rng = np.random.default_rng(seed)
         self.directory = directory
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -339,9 +340,12 @@ class Learner:
         self.recent.append(moment)
         memory = self.mind.remember(torch.cat(tuple(self.trace), dim=1))[:, -1]
         sight = self.target.light(batch["light"][:, -1].float() / 255) if self.actions_in_policy else seen[:, -1, 0]
-        logits = self.motor_logits(memory, batch["previous"][:, -1], sight, batch["body"][:, -1])
-        drive = torch.cat([torch.multinomial(head.softmax(-1), 1) for head in logits], dim=-1)
-        logp, _ = policy_statistics(logits, drive)
+        body = batch["body"][:, -1]
+        logits = self.motor_logits(memory, batch["previous"][:, -1], sight, body)
+        policy, _ = hand_policy(logits, body, self.hand_efforts)
+        selected = torch.cat([torch.multinomial(head.softmax(-1), 1) for head in policy], dim=-1)
+        drive = torch.cat((selected[..., :-1], self.hand_efforts[selected[..., -1]]), dim=-1)
+        logp, _ = policy_statistics(policy, selected)
         return drive[0].cpu().numpy(), float(logp[0]), memory
 
     def accept(self, previous: Moment, senses: dict[str, np.ndarray]) -> None:
@@ -569,12 +573,16 @@ class Learner:
         gain = (batch["reward"].unfold(1, horizon, 1)[:, :latest] * discounts).sum(-1)
         gain = gain + (0.985 ** horizon) * returns
         advantage = (gain - values[:, :latest]).detach()
-        drives = self.motor_logits(memory[:, :latest], batch["previous"][:, :latest],
-                                   sight[:, :latest], batch["body"][:, :latest])
-        logp, entropy = policy_statistics(drives, batch["drive"][:, :latest])
+        body = batch["body"][:, :latest]
+        logits = self.motor_logits(memory[:, :latest], batch["previous"][:, :latest], sight[:, :latest], body)
+        policy, allowed = hand_policy(logits, body, self.hand_efforts)
+        choices, compatible = policy_choices(batch["drive"][:, :latest], self.hand_efforts, allowed)
+        logp, entropy = policy_statistics(policy, choices)
         ratio = (logp - batch["logp"][:, :latest]).exp()
         objective = torch.minimum(ratio * advantage, ratio.clamp(0.85, 1.15) * advantage)
-        return -objective[active].mean() - 0.0025 * entropy[active].mean(), F.mse_loss(values[:, :latest][active], gain[active])
+        chosen = active & compatible
+        motor_loss = -objective[chosen].mean() - 0.0025 * entropy[chosen].mean() if chosen.any() else values.sum() * 0
+        return motor_loss, F.mse_loss(values[:, :latest][active], gain[active])
 
     def save(self) -> None:
         if self.unwritten:

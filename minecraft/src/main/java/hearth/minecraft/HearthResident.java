@@ -1,6 +1,7 @@
 package hearth.minecraft;
 
 import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
+import net.minecraft.component.type.FoodComponent;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.SpawnGroup;
 import net.minecraft.entity.attribute.EntityAttributes;
@@ -13,10 +14,12 @@ import net.minecraft.entity.data.DataTracker;
 import net.minecraft.entity.data.TrackedData;
 import net.minecraft.entity.data.TrackedDataHandlerRegistry;
 import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtElement;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.Registry;
+import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.Identifier;
 import net.minecraft.world.World;
 
@@ -86,6 +89,14 @@ public final class HearthResident extends PathAwareEntity {
         if (!getWorld().isClient && handRaised() && (getWorld().getTime() >= raisedUntil || getMainHandStack().isEmpty())) {
             lowerHand();
         }
+    }
+
+    @Override
+    public ItemStack eatFood(World world, ItemStack stack, FoodComponent foodComponent) {
+        String food = stack.getName().getString();
+        var remainder = super.eatFood(world, stack, foodComponent);
+        if (world instanceof ServerWorld server) HearthMod.observeResidentEating(server, this, food, foodComponent);
+        return remainder;
     }
 
     public SimpleInventory getInventory() {

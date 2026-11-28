@@ -45,8 +45,13 @@ final class ResidentRenderer extends MobEntityRenderer<HearthResident, BipedEnti
         public void setAngles(HearthResident resident, float limbSwing, float limbSwingAmount, float age,
                               float headYaw, float headPitch) {
             super.setAngles(resident, limbSwing, limbSwingAmount, age, headYaw, headPitch);
-            if (resident.handRaised()) {
-                ModelPart arm = resident.getMainArm() == Arm.RIGHT ? rightArm : leftArm;
+            boolean right = resident.getMainArm() == Arm.RIGHT;
+            ModelPart arm = right ? rightArm : leftArm;
+            if (resident.isUsingItem()) {
+                arm.pitch = -1.91f + head.pitch * 0.5f + 0.12f * (float)Math.sin(age * 0.7f);
+                arm.yaw = right ? -0.22f : 0.22f;
+                arm.roll = 0;
+            } else if (resident.handRaised()) {
                 arm.pitch = -1.45f;
                 arm.yaw = 0;
                 arm.roll = 0;

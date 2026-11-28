@@ -16,8 +16,9 @@ from hearth.minecraft_ember import (HEARING_DELAY, Ears, Moment, action_examples
                                    expand_action_tensor, experiences)
 from hearth.minecraft_grounding import Encounter, SceneSound, VocalGrounding, rehearsal_excerpts, scene_while_listening
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
-from hearth.minecraft_mind import (BODY_CHANNELS, SIDE_CONTACT, SUPPORTED, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
-                                  SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
+from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SIDE_CONTACT, SUPPORTED, AcousticOutcome,
+                                  ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, SHORT_PRINT_BYTES, Senses,
+                                  VISION_SIZE, hand_policy, native_resolution, policy_choices, policy_statistics)
 from hearth.minecraft_residents import decision, interpretation, last_meal, local_hearing, prepare_turn, shared_activity, spatial_audio
 from hearth.minecraft_review import review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
@@ -504,6 +505,25 @@ class MinecraftSensesTest(TestCase):
         torch.testing.assert_close(scores[2][0, 2] - scores[2][1:, 2], torch.full((4,), 2.2))
         torch.testing.assert_close(scores[2][1, 1], scores[2][0, 1])
         torch.testing.assert_close(scores[2][4, 0], scores[2][0, 0])
+
+    def test_hand_policy_scores_one_effort_and_preserves_a_use_in_progress(self):
+        options = torch.tensor(HAND_EFFORTS, dtype=torch.long)
+        scores = tuple(torch.zeros(4, size) for size in MOTOR_SIZES)
+        body = torch.zeros(4, BODY_CHANNELS)
+        body[2:, HAND_ACTIVE] = 1
+        policy, allowed = hand_policy(scores, body, options)
+        torch.testing.assert_close(policy[-1][2].softmax(-1), torch.tensor([2.2, -torch.inf, -torch.inf, -torch.inf,
+                                                                            -torch.inf, 0.0]).softmax(-1))
+        drive = torch.zeros(4, len(MOTOR_SIZES), dtype=torch.long)
+        drive[0, -3:] = torch.tensor([2, 0, 1])
+        drive[1, -3:] = torch.tensor([2, 0, 0])
+        drive[2, -3:] = torch.tensor([2, 0, 0])
+        drive[3, -3:] = torch.tensor([0, 0, 2])
+        selected, compatible = policy_choices(drive, options, allowed)
+        self.assertEqual(compatible.tolist(), [False, True, False, True])
+        self.assertEqual(selected[:, -1].tolist(), [0, 2, 0, 5])
+        logp, entropy = policy_statistics(policy, selected)
+        self.assertTrue(logp.isfinite().all() and entropy.isfinite().all())
 
     def test_contact_review_uses_contiguous_acknowledged_efforts(self):
         def moment(tick, stride, side_contact=False, velocity=0.0, segment=1):
