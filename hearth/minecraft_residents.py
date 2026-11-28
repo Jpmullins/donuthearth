@@ -945,7 +945,10 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "Tell her you're getting something to share and bring a real portion back to her."
         )
     care = [option for option in ("feed Ember", "get Ember a meal") if option in food]
+    handling_together = (activity and activity["seconds_ago"] < 12
+                         and (named_her_hand or activity.get("kind") == "named handoff"))
     shared_meal_due = (bool(care) and actor.caregiver and "Ember" in nearby and ember_visible and not meal and hunger < 0.72
+                       and not (handling_together or offering or pickup or requests)
                        and current.get("since_ember_ate_with_mara", 0) >= 4 * DAY_TICKS
                        and current.get("since_ember_declined_food", DAY_TICKS) >= DAY_TICKS)
     if shared_meal_due:
@@ -1061,7 +1064,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             action = (f"respond to Ember picking up {ember_hand}" if pickup
                       else f"name what Ember is holding ({ember_hand})")
             choices[action] = {"reference_hand": ember_hand}
-        elif named_her_hand and activity["seconds_ago"] < 8:
+        elif named_her_hand and activity["seconds_ago"] < 12:
             choices["stay near Ember while she handles the object"] = {}
         elif not ember_hand and (not activity or activity["seconds_ago"] >= 5 or recent_response):
             available = (reachable_props | pocketed) - PROP_PLACEMENTS

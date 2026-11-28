@@ -598,6 +598,26 @@ class MinecraftSensesTest(TestCase):
         result = decision(model, mara, current, {"places": []}, (), (), {})
         self.assertEqual((result["prop"], result["say"]), ("Oak Planks", "Oak Planks."))
 
+    def test_mara_can_finish_the_handoff_before_leaving_to_get_a_meal(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                actions = schema["properties"]
+                if "action" in actions:
+                    return {"action": actions["action"]["enum"][0], "say": ""}
+                return {"food": actions["food"]["enum"][0]}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
+                   "ember_within_reach": True, "since_ember_ate_with_mara": 9_000,
+                   "ember_visible_object": "wooden fox"}
+        activity = {"kind": "named handoff", "object": "wooden fox", "seconds_ago": 7}
+        model = ResidentModel()
+        town = {"places": []}
+        turn = decision(model, mara, current, town, (), (), {}, activity=activity)
+        self.assertEqual((turn["goal"], turn["food"]), ("stay near Ember while she handles the object", ""))
+        turn = decision(model, mara, current, town, (), (), {}, activity={**activity, "seconds_ago": 13})
+        self.assertEqual(turn["food"], "get Ember a meal")
+
     def test_mara_only_selects_displays_she_can_plausibly_show_ember(self):
         class ResidentModel:
             def respond(self, instruction, evidence, schema):
