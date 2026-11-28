@@ -41,6 +41,9 @@ COMMUNITY_PANTRIES = {
     "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
     "School": (52, 65, 63), "Garden": (26, 65, 58),
 }
+MARKET_COUNTER = {"name": "Market counter", "bounds": [43, 8, 47, 10], "door": [44, 65, 10],
+                  "notice": [47, 65, 8], "rooms": False, "containers": [],
+                  "original_stock": ["red apple", "red apple", "carrot"]}
 
 
 def key(title):
@@ -216,6 +219,22 @@ def comparison_displays():
             yield f"{attached} as {item} unless data entity @s item.id run data merge entity @s {{item:{display_stack(kind)}}}"
             yield (f'{attached} as {item} if data entity @s {{item:{{id:"minecraft:air"}}}} '
                    f"run data merge entity @s {{item:{display_stack(kind)}}}")
+
+
+def market_counter():
+    for x, name in enumerate((*MARKET_COUNTER["original_stock"], None), start=43):
+        y, z = FLOOR + 1, 8
+        position = f"positioned {x+.5} {y} {z+.5}"
+        yield (f"execute {position} if block {x} {y} {z} minecraft:air "
+               f"unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] "
+               f"run {setblock(x, y, z, 'minecraft:polished_andesite_slab')}")
+        tags = '["hearth_display","hearth_market_slot"]'
+        stack = f",item:{display_stack(KINDS[name])}" if name else ""
+        yield (f"execute if block {x} {y} {z} minecraft:polished_andesite_slab positioned {x+.5} {y+.75} {z+.5} "
+               "unless entity @e[type=minecraft:item_display,tag=hearth_display,distance=..0.35] "
+               f"run summon minecraft:item_display ~ ~ ~ {{Tags:{tags}{stack}}}")
+    x, y, z = MARKET_COUNTER["notice"]
+    yield f"execute if block {x} {y} {z} minecraft:air run {sign(x, z, 'Market tally', 'Awaiting a count')}"
 
 
 READING_DESKS = (
@@ -397,6 +416,8 @@ def export(root):
               "function hearth:play_court",
               "difficulty easy"]
     (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
+    overview["places"].append(MARKET_COUNTER)
+    (functions / "market_counter.mcfunction").write_text("\n".join(market_counter())+"\n")
     overview["places"].append({"name":HOME,"bounds":[23,3,31,12],"door":[28,65,12],"notice":[30,65,11],
                                 "rooms":True,"containers":[[24,65,6]],"original_stock":["apple", "bread", "carrot"]})
     (functions / "maras_home.mcfunction").write_text("\n".join(maras_home())+"\n")
@@ -428,7 +449,7 @@ def export(root):
     build.append('say Hearth has opened.')
     (functions / "build.mcfunction").write_text("\n".join(init)+"\n")
     (functions / "construct.mcfunction").write_text("\n".join(build)+"\n")
-    containers = sum(len(place["containers"]) for place in overview["places"][:-2])
+    containers = sum(len(place["containers"]) for place in overview["places"] if place["name"] not in ("Square", HOME))
     overview["storage_items"] = (containers - len(COMMUNITY_PANTRIES)) * 27 + len(COMMUNITY_PANTRIES) * 24 + 40
     (atlas_dir / "atlas.json").write_text(json.dumps(overview,indent=2,ensure_ascii=False)+"\n")
     return overview

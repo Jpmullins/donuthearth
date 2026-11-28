@@ -19,6 +19,7 @@ import net.minecraft.client.network.ServerAddress;
 import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.option.Perspective;
 import net.minecraft.client.util.ScreenshotRecorder;
+import net.minecraft.block.Blocks;
 import net.minecraft.block.entity.SignBlockEntity;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.screen.LecternScreenHandler;
@@ -94,7 +95,8 @@ public final class HearthClient implements ClientModInitializer {
         }
         enabled = this;
         UseBlockCallback.EVENT.register((player, world, hand, hit) ->
-            world.isClient() && world.getBlockEntity(hit.getBlockPos()) instanceof SignBlockEntity
+            world.isClient() && (world.getBlockEntity(hit.getBlockPos()) instanceof SignBlockEntity
+                || world.getBlockState(hit.getBlockPos()).isOf(Blocks.POLISHED_ANDESITE_SLAB))
                 ? ActionResult.SUCCESS : ActionResult.PASS);
         ClientPlayNetworking.registerGlobalReceiver(ComfortPulse.ID, (pulse, context) -> comfort = 1);
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);

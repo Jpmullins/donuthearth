@@ -23,6 +23,22 @@ from hearth.town_people import PEOPLE
 
 
 class MinecraftSensesTest(TestCase):
+    def test_a_resident_can_write_a_tally_only_where_the_counter_and_sign_are_accessible(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.properties = schema["properties"]
+                return {"tally_item": "All items", "tally_count": 3}
+
+        iona = next(person for person in PEOPLE if person.name == "Iona")
+        model = ResidentModel()
+        current = {"plan": {}, "counter_contents": {"red apple": 1, "carrot": 1}, "tally_within_reach": True}
+        turn = decision(model, iona, current, {"places": []}, (), (), {})
+        self.assertEqual(turn["tally_count"], 3)
+        self.assertIn("Market counter", model.properties["lookAt"]["enum"])
+        self.assertEqual(model.properties["tally_item"]["maxLength"], 19)
+        decision(model, iona, {**current, "tally_within_reach": False}, {"places": []}, (), (), {})
+        self.assertEqual(model.properties["tally_item"]["enum"], [""])
+
     def test_resident_can_offer_a_meal_to_a_remembered_neighbor(self):
         class ResidentModel:
             def respond(self, instruction, evidence, schema):

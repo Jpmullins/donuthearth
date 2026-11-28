@@ -227,6 +227,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     known = sorted({place["name"] for place in town["places"]} - {blocked_visit})
     objects = current.get("nearby_objects", [])[:18]
     books = current.get("nearby_print", {})
+    counter = current.get("counter_contents")
+    tally_in_reach = current.get("tally_within_reach", False)
+    written_tally = current.get("readable_tally")
+    can_post_tally = tally_in_reach and counter is not None
+    table_targets = (["Market counter"] if counter is not None else []) + (["Market tally"] if tally_in_reach else [])
     nearby = current.get("nearby_people", [])
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
     ember_reachable = current.get("ember_within_reach", "Ember" in nearby)
@@ -247,6 +252,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     pocketed = set(current.get("pocketed_objects", []))
     if prop_in_hand:
         reachable_props.update((prop_in_hand, "put down"))
+        if current.get("counter_space_within_reach"):
+            reachable_props.add("put on market counter")
     carryable = set(current.get("carryable_displays", objects))
     props = reachable_props | pocketed | (carryable if actor.caregiver and ember_visible else set())
     if held and held not in objects:
@@ -268,7 +275,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "say": {"type": "string", "maxLength": 105},
         "address": {"type": "string", "enum": ["", *sorted(audience)]},
         "seek": {"type": "boolean", "enum": [False, True] if can_seek and not current.get("ember_in_arms") else [False]},
-        "lookAt": {"type": "string", "enum": ["", *dict.fromkeys([*objects, *books])]},
+        "lookAt": {"type": "string", "enum": ["", *dict.fromkeys([*objects, *books, *table_targets])]},
         "note": {"type": "string", "maxLength": 57},
         "carry": {"type": "string", "enum": ["", "pick up", "set down"] if actor.caregiver and ember_reachable else [""]},
         "food": {"type": "string", "enum": food},
@@ -276,6 +283,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "welcome": {"type": "boolean", "enum": [False, True] if actor.caregiver and ember_visible else [False]},
         "prop": {"type": "string", "enum": ["", *sorted(props)] if not meal else [""]},
         "show_display": {"type": "string", "enum": ["", *named_displays]},
+        "tally_item": ({"type": "string", "maxLength": 19} if can_post_tally else {"type": "string", "enum": [""]}),
+        "tally_count": ({"type": "integer", "minimum": -1, "maximum": 99} if can_post_tally
+                        else {"type": "integer", "enum": [-1]}),
         "reference_hand": {"type": "string", "enum": ["", ember_hand] if ember_hand else [""]},
         "compare_with": {"type": "string", "enum": ["", *comparison_names]},
         "guide_comparison": {"type": "boolean", "enum": [False, True] if actor.caregiver and comparison_names else [False]},
@@ -323,6 +333,24 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "set to the book's title. Use say to read a short line you see, invite someone to open the book, "
             "or talk about something you can check nearby. Mention when you are reading a story or a made-up example."
         )
+    if counter is not None or tally_in_reach:
+        instruction += (
+            " The Market counter has separate slots for individual things. The Market tally sign records an earlier "
+            "claim. Compare what you see on the counter with the written claim. A change in stock can make an old tally "
+            "out of date. When they differ, say what you found and invite a recount before replacing the old tally. "
+            "To post your count, use tally_item ('All items' for "
+            "everything or the name of one kind) and tally_count. Use an empty tally_item and -1 if you are not writing. "
+            "Use 'put on market counter' in prop to place one item from your hand on an open slot. You may take a "
+            "piece of produce off the counter with prop. You can point to Market tally to read the sign, or to Market "
+            "counter to talk about what's there now. When speaking to Ember about the count, set lookAt to Market "
+            "counter and leave other pointing and prop actions empty. The turn waits until she can see all the slots."
+        )
+        if not tally_in_reach:
+            instruction += " Visit Market counter if you need to get closer to the tally sign."
+        elif can_post_tally and written_tally is None:
+            instruction += " The tally sign is blank. If you are working on the tally, write your first count now."
+    elif current.get("place") == "Market" and "Market counter" in known:
+        instruction += " If you want to check or write the market tally, visit Market counter to see the items and the sign."
     if failed_meal and not meal:
         instruction += (
             " Your last meal search came back empty. Try a different route or ask someone who is here. "
@@ -397,6 +425,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "cannot reach, give her space to try, or start a different shared activity. "
             "A portion you put down gives her a chance to try on her own."
         )
+        if "Market counter" in known:
+            instruction += (
+                " On a market outing, bring Ember to Market counter when she is interested in the produce. "
+                "Set her down where she can see the row, then count a few real items together. Give her a turn "
+                "to pick one up or put it back before counting again."
+            )
         if not meal:
             if current.get("ember_in_arms") and current.get("moving"):
                 instruction += (
@@ -464,6 +498,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "nearby_people": nearby, "nearby_objects": objects, "nearby_print": books, "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
+                "counter_contents": counter, "readable_tally": written_tally,
+                "tally_within_reach": tally_in_reach,
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
                 "presenting_object": current.get("presenting_object"),
                 "presenting_display": current.get("presenting_display"),
@@ -508,6 +544,7 @@ def main():
     prepared = home / "prepared"
     prepared.mkdir(exist_ok=True)
     giver = OpenAICaregiver(key_file=args.key)
+    giver.max_output_tokens = 512
     roles = {person.name: person for person in PEOPLE}
     heard = {name: deque(maxlen=8) for name in roles}
     prior = {name: deque(maxlen=5) for name in roles}
@@ -528,12 +565,6 @@ def main():
     except (OSError, ValueError):
         initial = {"tick": 0}
     first_live_event = min((event["tick"] for event in initial.get("events", [])), default=initial["tick"])
-    for event in entries_since(home / "events.jsonl", max(0, initial["tick"] - 7 * DAY_TICKS)):
-        if event["tick"] >= first_live_event or event["kind"] != "speech" or not outside_diagnostics(event, diagnostics):
-            continue
-        for listener in event["audience"]:
-            if listener in roles:
-                heard[listener].append((event["who"], event["content"]))
     completed = 0
     torch.set_num_threads(2)
     if args.teacher_voice:
@@ -546,16 +577,26 @@ def main():
         turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity)
         return prepare_turn(voice, prepared, turn)
 
-    def remember(event, content):
+    witnessed_actions = ("handoff", "counter item", "tally posted")
+
+    def remember(event, content, *, from_memory=False):
         witnesses = set(event["audience"])
-        if event["kind"] == "handoff":
+        if event["kind"] in witnessed_actions:
             witnesses.add(event["who"])
+            content = f"[Witnessed {content}]"
         for listener in witnesses:
             if listener in roles:
                 heard[listener].append((event["who"], content))
+                if from_memory:
+                    continue
                 urgent.add(listener)
                 if event["who"] == "Ember" and event["kind"] in ("vocal", "gesture", "attention", "comparison reach", "comparison gaze"):
                     responses[listener] = max(responses.get(listener, -1), event["tick"])
+
+    for event in entries_since(home / "events.jsonl", max(0, initial["tick"] - 7 * DAY_TICKS)):
+        if (event["tick"] < first_live_event and event["kind"] in ("speech", *witnessed_actions)
+                and outside_diagnostics(event, diagnostics)):
+            remember(event, event["content"], from_memory=True)
 
     with (ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-resident") as pool,
           ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-voice") as speakers,
@@ -573,7 +614,8 @@ def main():
                     continue
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
                 if identity in visited_events or event["kind"] not in (
-                        "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "handoff"):
+                        "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "handoff",
+                        "counter item", "tally posted"):
                     continue
                 if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):
                     try:
@@ -594,8 +636,7 @@ def main():
                         end = event["tick"] + math.ceil(20 * recording.getnframes() / recording.getframerate())
                     listening.append((event, end, recognizer.submit(recognize_vocalization, sample, ear_program, ear_model)))
                 else:
-                    description = f"[Witnessed {event['content']}]" if event["kind"] == "handoff" else event["content"]
-                    remember(event, description)
+                    remember(event, event["content"])
             waiting = []
             for event, end, job in listening:
                 if state["tick"] < end or not job.done():
@@ -639,7 +680,8 @@ def main():
                         turn = pending[name].result()
                         submit(home, turn)
                         prior[name].append({key: turn[key] for key in ("goal", "visit", "say", "food", "prop",
-                                                                      "lookAt", "reference_hand", "show_display", "compare_with")})
+                                                                      "lookAt", "reference_hand", "show_display", "compare_with",
+                                                                      "tally_item", "tally_count")})
                         completed += 1
                         print(json.dumps({"tick":tick, **turn}, ensure_ascii=False), flush=True)
                     except (OSError, RuntimeError, KeyError, ValueError) as error:

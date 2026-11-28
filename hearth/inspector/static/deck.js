@@ -204,6 +204,19 @@ async function loadMinecraft() {
     $("minecraft-voice").hidden = !game.vocal;
     queueHeard(senses?.heard_sequence);
     showLearner($("minecraft-learner"),learner);
+    const counter = state.market_counter;
+    $("market-observer").hidden = !counter;
+    if (counter) {
+      const panel = $("market-tally");
+      panel.replaceChildren();
+      const items = Object.entries(counter.items).map(([item,count]) => `${count} × ${item}`).join(", ");
+      measure(panel,"On the counter",items || "Empty");
+      if (counter.written) {
+        const {item,count,author,date} = counter.written;
+        measure(panel,`Tally by ${author} · ${date}`,`${count} · ${item}`);
+        measure(panel,"Current count for the tally",String(counter.current_count));
+      }
+    }
     showReview($("minecraft-review"),review);
     printMap(atlas,state);
     const roster=$("minecraft-cast");roster.replaceChildren();
