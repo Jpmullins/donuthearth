@@ -123,6 +123,8 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(count_portions("You took the bread!", "Apple", 2), "Two apples.")
         self.assertEqual(count_portions("Three apples.", "Apple", 2), "Two apples.")
         self.assertEqual(count_portions("Two apples?", "Apple", 2), "Two apples.")
+        self.assertEqual(count_portions("There aren't two apples.", "Apple", 2), "Two apples.")
+        self.assertEqual(count_portions("Two apples. You reached toward me. Let’", "Apple", 2), "Two apples.")
         self.assertEqual(count_portions("One, two apples. Look!", "Apple", 2), "One, two apples. Look!")
         self.assertEqual(count_portions("Let's look at the bread.", "Bread", 1), "One piece of bread.")
 

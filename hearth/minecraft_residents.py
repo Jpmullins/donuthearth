@@ -462,9 +462,15 @@ def count_portions(line, name, amount):
     numbers = "|".join(COUNT_WORDS)
     spoken = list(re.finditer(rf"\b({numbers}|\d+)\s+(?:{re.escape(plural)}|{re.escape(unit)})\b", line, re.IGNORECASE))
     values = [int(match[1]) if match[1].isdigit() else COUNT_WORDS.index(match[1].casefold()) for match in spoken]
-    if (spoken and values in ([amount], list(range(1, amount + 1)))
-            and line[spoken[-1].end():].lstrip().startswith((".", "!", ","))):
-        return line
+    if spoken and values in ([amount], list(range(1, amount + 1))):
+        intro = line[:spoken[0].start()].casefold().strip()
+        brief_count = ", ".join(COUNT_WORDS[1:amount])
+        transitions = (line[left.end():right.start()].strip() for left, right in zip(spoken, spoken[1:]))
+        ending = line[spoken[-1].end():].casefold().strip()
+        if (intro in ("", "look,", "i see", "we have", "there is", "there are", "here is", "here are", brief_count + ",")
+                and all(pause in (",", ".", "and", ", and") for pause in transitions)
+                and ending in (".", "!", ". see?", "! see?", ". look!", "! look!")):
+            return line
     return f"{number.capitalize()} {unit if amount == 1 else plural}."
 
 
