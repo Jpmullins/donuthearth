@@ -14,7 +14,10 @@ from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
 from hearth.minecraft_ember import (HEARING_DELAY, Ears, Moment, action_examples, append_channels, contact_checks, effort,
                                    expand_action_tensor, experiences)
-from hearth.minecraft_grounding import Encounter, SceneSound, VocalGrounding, rehearsal_excerpts, scene_while_listening
+from hearth.minecraft_grounding import (
+    Encounter, SceneSound, VocalGrounding, alignment_loss, ambiguous_pairs, match_scores,
+    rehearsal_excerpts, scene_while_listening,
+)
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
 from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SIDE_CONTACT, SUPPORTED, AcousticOutcome,
                                   ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, SHORT_PRINT_BYTES, Senses,
@@ -116,6 +119,25 @@ class MinecraftSensesTest(TestCase):
         padded = torch.cat((view, torch.randn(2, 3, 64) * 500), dim=1)
         visible = torch.arange(8).unsqueeze(0).expand(2, -1) < 5
         torch.testing.assert_close(model(view, sounds, audible), model(padded, sounds, audible, visible))
+
+    def test_alignment_does_not_penalize_overlapping_or_repeated_sounds(self):
+        tones = np.tile(np.linspace(0, 1, 96, dtype=np.float32), (48, 1))
+        view = np.zeros((3, 3, 2, 2))
+        examples = [Encounter(view, tones, hearing_window=(10, 30)),
+                    Encounter(view, tones[::-1, ::-1].copy(), hearing_window=(20, 26)),
+                    Encounter(view, tones * 2, hearing_window=(40, 70)),
+                    Encounter(view, tones[:, ::-1].copy())]
+        mask = ambiguous_pairs(examples, torch.device("cpu"))
+        self.assertTrue(mask[0, 1])
+        self.assertTrue(mask[0, 2])
+        self.assertFalse(mask[0, 3])
+        self.assertFalse(mask.diag().any())
+        scores = (torch.eye(4) + 2 * mask).requires_grad_()
+        alignment_loss(scores, mask).backward()
+        self.assertEqual(scores.grad[mask].abs().sum(), 0)
+        self.assertGreater(scores.grad[~(mask | torch.eye(4, dtype=torch.bool))].abs().sum(), 0)
+        self.assertEqual(match_scores(scores.detach(), mask)["scene_to_sound"], 4)
+        self.assertLess(match_scores(scores.detach())["scene_to_sound"], 4)
 
     def test_action_examples_use_acknowledged_efforts_at_the_next_observation(self):
         view = torch.arange(16, dtype=torch.float32).reshape(1, 4, 4)

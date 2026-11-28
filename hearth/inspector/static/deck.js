@@ -481,6 +481,11 @@ function showLearner(panel, learner) {
         measure(panel,"Sound matched to its scene",`${alignment.sound_to_scene} / ${alignment.held}`);
         measure(panel,"Matched versus swapped score",alignment.margin.toFixed(4));
       }
+      if (alignment?.distinct?.held) {
+        const {scene_to_sound, sound_to_scene, held, chance_hits, excluded_pairs} = alignment.distinct;
+        measure(panel,"Matches among distinct recordings",
+          `Sight to sound ${scene_to_sound}, sound to sight ${sound_to_scene} · ${held} trials each · Chance ${chance_hits.toFixed(1)} · ${excluded_pairs} pairs excluded`);
+      }
       if (alignment?.listening) {
         const {onset, with_listening} = alignment.listening;
         measure(panel,"Sound matches with onset views",`${onset.scene_to_sound} / ${onset.held}`);

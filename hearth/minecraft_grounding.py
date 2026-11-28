@@ -57,6 +57,7 @@ class Encounter:
     onset: int = 0
     finished: int = 0
     listening: np.ndarray | None = None
+    hearing_window: tuple[int, int] | None = None
 
 
 def rehearsal_excerpts(paths: list[Path], rotation: int = 0) -> list[list[Path]]:
@@ -75,7 +76,7 @@ def rehearsal_excerpts(paths: list[Path], rotation: int = 0) -> list[list[Path]]
     return excerpts
 
 
-def read_encounter(path: Path) -> tuple[Encounter, tuple[int, int] | None]:
+def read_encounter(path: Path) -> Encounter:
     with np.load(path, allow_pickle=False) as record:
         full, listening = record.get("full_sound"), record.get("listening_view")
         onset = int(path.stem.split("-", 1)[0])
@@ -86,7 +87,7 @@ def read_encounter(path: Path) -> tuple[Encounter, tuple[int, int] | None]:
         timing = ((int(record["physical_onset"]), int(record["physical_end"]))
                   if "physical_onset" in record and "physical_end" in record else None)
         return Encounter(native_resolution(record["view"]), record["sound"], full, onset, int(finished),
-                         native_resolution(listening) if listening is not None else None), timing
+                     native_resolution(listening) if listening is not None else None, timing)
 
 
 class SceneVoice(nn.Module):
@@ -124,13 +125,47 @@ class SceneSound(nn.Module):
         return (local * audible).sum(-1) / audible.sum(-1).clamp_min(1)
 
 
-def match_scores(scores: Tensor) -> dict:
+@torch.no_grad()
+def ambiguous_pairs(examples: list[Encounter], device: torch.device) -> Tensor:
+    """Find pairs for which the recordings give no reliable evidence of a mismatch."""
+    windows = [example.hearing_window for example in examples]
+    starts, ends = torch.tensor([window or (-1, -1) for window in windows], device=device).unbind(1)
+    known = starts.ge(0) & ends.ge(starts)
+    overlaps = (known[:, None] & known
+                & (starts[:, None].maximum(starts) <= ends[:, None].minimum(ends)))
+
+    # Spectral contours retain temporal order while tolerating loudness and small duration changes.
+    tracks = [example.full_sound if example.full_sound is not None else example.sound for example in examples]
+    lengths = torch.tensor([track.shape[-1] for track in tracks], device=device)
+    contours = torch.stack([F.adaptive_avg_pool2d(torch.from_numpy(track)[None].float(), (48, 24))[0]
+                            for track in tracks]).to(device)
+    contours = F.normalize((contours - contours.mean(-1, keepdim=True)).flatten(1), dim=1)
+    similarity = contours @ contours.T
+    agreement = similarity * lengths[:, None].minimum(lengths) / lengths[:, None].maximum(lengths).clamp_min(1)
+    return (overlaps | agreement.ge(0.82)).fill_diagonal_(False)
+
+
+def alignment_loss(scores: Tensor, ambiguous: Tensor) -> Tensor:
+    logits = (scores * 12).masked_fill(ambiguous, -torch.inf)
+    own_scenes = torch.arange(scores.size(0), device=scores.device)
+    return 0.5 * (F.cross_entropy(logits, own_scenes) + F.cross_entropy(logits.T, own_scenes))
+
+
+def match_scores(scores: Tensor, ambiguous: Tensor | None = None) -> dict:
     count = scores.size(0)
     diagonal = torch.eye(count, dtype=torch.bool, device=scores.device)
     expected = torch.arange(count, device=scores.device)
-    return {"held": count, "scene_to_sound": int(scores.argmax(1).eq(expected).sum()),
-            "sound_to_scene": int(scores.argmax(0).eq(expected).sum()),
-            "margin": float(scores.diag().mean() - scores[~diagonal].mean())}
+    ranked = scores if ambiguous is None else scores.masked_fill(ambiguous, -torch.inf)
+    negatives = ~diagonal if ambiguous is None else ~(diagonal | ambiguous)
+    comparable = negatives.any(1)
+    result = {"held": int(comparable.sum()),
+              "scene_to_sound": int((ranked.argmax(1).eq(expected) & comparable).sum()),
+              "sound_to_scene": int((ranked.argmax(0).eq(expected) & comparable).sum()),
+              "margin": float(scores.diag()[comparable].mean() - scores[negatives].mean()) if comparable.any() else None}
+    if ambiguous is not None:
+        result.update(excluded_pairs=int(ambiguous.sum() // 2),
+                      chance_hits=float((1 / (1 + negatives.sum(1)[comparable])).sum()))
+    return result
 
 
 class VocalGrounding:
@@ -166,9 +201,9 @@ class VocalGrounding:
         remembered = dict(remembered_vision)
         remembered_ticks = np.asarray(sorted(remembered))
         for path in saved[-HISTORY:]:
-            episode, timing = read_encounter(path)
-            if episode.listening is None and remembered and timing is not None:
-                began, ended = timing
+            episode = read_encounter(path)
+            if episode.listening is None and remembered and episode.hearing_window is not None:
+                began, ended = episode.hearing_window
                 first, last = np.searchsorted(remembered_ticks, (began, ended + 1))
                 recovered = scene_while_listening(((int(t), remembered[t]) for t in remembered_ticks[first:last]),
                                                  began, ended)
@@ -195,7 +230,7 @@ class VocalGrounding:
         if self.steps - self.last_rehearsal < REHEARSAL_REFRESH_STEPS:
             return
         rotation = self.steps // REHEARSAL_REFRESH_STEPS
-        self.rehearsal = [[read_encounter(path)[0] for path in group]
+        self.rehearsal = [[read_encounter(path) for path in group]
                           for group in rehearsal_excerpts(sorted(self.directory.glob("*.npz")), rotation)]
         self.last_rehearsal = self.steps
 
@@ -239,7 +274,9 @@ class VocalGrounding:
                     timing.update(listening_ticks=listening[0], listening_view=listening[1])
                 np.savez_compressed(stream, view=original_view, sound=target, full_sound=full, finished=tick, **timing)
             stage.replace(name)
-            self.history.append(Encounter(original_view, target, full, onset, tick, listening[1] if listening is not None else None))
+            window = (heard_at, physical_end) if heard_at is not None and physical_end is not None else None
+            self.history.append(Encounter(original_view, target, full, onset, tick,
+                                          listening[1] if listening is not None else None, window))
             self.count += 1
             self.timed_views += int(scene_tick is not None)
             self.listening_views += int(listening is not None)
@@ -288,15 +325,16 @@ class VocalGrounding:
         for _ in range(4):
             batch = self.training_batch(training, old)
             scores = self.alignment(*self.scene_sound_inputs(batch, include_listening=True))
-            labels = torch.arange(len(batch), device=self.device)
-            loss = 0.5 * (F.cross_entropy(scores * 12, labels) + F.cross_entropy(scores.T * 12, labels))
+            loss = alignment_loss(scores, ambiguous_pairs(batch, self.device))
             self.alignment_optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(self.alignment.parameters(), 1)
             self.alignment_optimizer.step()
             self.alignment_steps += 1
         with torch.no_grad():
-            self.matches = match_scores(self.alignment(*self.scene_sound_inputs(held, include_listening=True)))
+            scores = self.alignment(*self.scene_sound_inputs(held, include_listening=True))
+            self.matches = match_scores(scores)
+            self.matches["distinct"] = match_scores(scores, ambiguous_pairs(held, self.device))
             observed = [episode for episode in held if episode.listening is not None]
             if len(observed) >= 8:
                 self.matches["listening"] = {
