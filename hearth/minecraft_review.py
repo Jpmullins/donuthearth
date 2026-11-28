@@ -63,6 +63,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict])
                and event.get("ear") is not None}
     pointed = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "point"}
     presented = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "showed"}
+    referred_to_hand = {event["tick"] for event in events
+                        if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
     warmth = sum(event.get("who") == "Mara" and "reassuring touch" in event.get("content", "") for event in events)
     stalled_paths = Counter(event.get("who") for event in events if event.get("kind") == "walk"
                             and event.get("content", "").startswith("Route unavailable"))
@@ -87,8 +89,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict])
                 flags.append("No new acknowledged learning transitions were saved.")
             if not audible:
                 flags.append("Mara’s speech did not reach Ember in this window.")
-            elif not (pointed | presented) & audible:
-                flags.append("No audible Mara turn also showed or pointed to an object.")
+            elif not (pointed | presented | referred_to_hand) & audible:
+                flags.append("No audible Mara turn showed, pointed to, or responded to an object in Ember’s hand.")
             for name, actor in residents.items():
                 if actor["can_walk"] is False:
                     flags.append(f"{name} cannot walk and may need food.")
@@ -100,6 +102,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict])
             "paused": world.get("paused"), "learner": delta, "residents": residents, "flags": flags,
             "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible),
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
+                     "referred_to_ember_hand": len(referred_to_hand & audible),
+                     "missed_hand_references": kinds["Mara", "hand reference missed"],
                      "reassurance": warmth},
             "ember_attempts": {kind: kinds["Ember", kind] for kind in ("attention", "gesture", "vocal")}}
 

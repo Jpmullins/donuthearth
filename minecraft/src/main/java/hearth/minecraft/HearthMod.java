@@ -99,9 +99,10 @@ public final class HearthMod implements ModInitializer {
     record Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
                  String voice) {}
     record Order(String resident, String goal, String visit, String say, String carry, String lookAt, String note,
-                 String food, String address, boolean seek, boolean encourage, boolean welcome, String audio, String prop) {}
+                 String food, String address, boolean seek, boolean encourage, boolean welcome, String audio,
+                 String prop, String reference_hand) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
-                    boolean welcome, String audio, String prop) {}
+                    boolean welcome, String audio, String prop, String handReference) {}
     record SharedAttention(DisplayEntity.ItemDisplayEntity item, double distance, boolean alreadyFacing, long until) {}
     record Clock(String operation, float rate) {}
     record Pantry(String place, BlockPos cupboard) {}
@@ -202,7 +203,7 @@ public final class HearthMod implements ModInitializer {
                         .then(CommandManager.argument("place", StringArgumentType.greedyString()).executes(context ->
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
                                 "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
-                                false, false, null, null)) ? 1 : 0))))));
+                                false, false, null, null, null)) ? 1 : 0))))));
     }
 
     private void readAtlas() {
@@ -433,6 +434,9 @@ public final class HearthMod implements ModInitializer {
                     event(world, speaker, "show missed", "Could not bring " + turn.prop() + " into view.");
                 }
                 dialogues.remove(name);
+            } else if (turn.handReference() != null && !turn.handReference().equals(visibleEmberHand(world, speaker, ember))) {
+                event(world, speaker, "hand reference missed", turn.handReference());
+                dialogues.remove(name);
             } else if (turn.leaveAfter() == 0 && turn.prop() != null && !heldName(speaker).equals(turn.prop())) {
                 if (!errands.containsKey(name)) approachProp(world, speaker, turn.prop());
             } else if (turn.leaveAfter() == 0 && canHear(speaker, ember)) {
@@ -445,10 +449,13 @@ public final class HearthMod implements ModInitializer {
                 }
                 if (turn.encourage()) encourage(world, speaker, ember);
                 if (turn.welcome() && name.equals("Mara")) maraWelcomesUntil = now + 100;
-                if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
+                if (turn.handReference() != null) {
+                    speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
+                    event(world, speaker, "hand reference", turn.handReference());
+                } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 event(world, speaker, "speech", turn.line(), turn.audio());
                 dialogues.put(name, new Dialogue(turn.line(), turn.next(), turn.deadline(),
-                    now + 20 + 2 * turn.line().length(), null, false, false, null, null));
+                    now + 20 + 2 * turn.line().length(), null, false, false, null, null, null));
                 if (name.equals("Mara") && turn.next() != null) maraSearchingUntil = 0;
             } else if (turn.leaveAfter() != 0 && now >= turn.leaveAfter()) {
                 if (turn.next() != null && !errands.containsKey(name)) walk(world,speaker,turn.next());
@@ -474,6 +481,18 @@ public final class HearthMod implements ModInitializer {
         var ray = world.raycast(new RaycastContext(from, target, RaycastContext.ShapeType.COLLIDER,
                                                   RaycastContext.FluidHandling.NONE, viewer));
         return ray.getType() == HitResult.Type.MISS;
+    }
+
+    private static String visibleEmberHand(ServerWorld world, HearthResident viewer, ServerPlayerEntity ember) {
+        if (ember == null || !ember.isAlive() || ember.getVehicle() == viewer || viewer.squaredDistanceTo(ember) > 12.25
+                || ember.getMainHandStack().isEmpty() || !viewer.canSee(ember)) return "";
+        Vec3d forward = Vec3d.fromPolar(0, ember.getBodyYaw());
+        double side = ember.getMainArm() == net.minecraft.util.Arm.RIGHT ? 0.28 : -0.28;
+        Vec3d hand = ember.getEyePos().add(0, -0.68, 0).add(forward.multiply(0.36))
+            .add(new Vec3d(-forward.z, 0, forward.x).multiply(side));
+        var ray = world.raycast(new RaycastContext(viewer.getEyePos(), hand, RaycastContext.ShapeType.COLLIDER,
+                                                  RaycastContext.FluidHandling.NONE, viewer));
+        return ray.getType() == HitResult.Type.MISS ? heldName(ember) : "";
     }
 
     private boolean presentInView(ServerWorld world, HearthResident actor, ServerPlayerEntity ember, String prop) {
@@ -807,6 +826,12 @@ public final class HearthMod implements ModInitializer {
         }
         if (!onErrand) useFood(world, resident, ember, order.food());
         String prop = shortText(order.prop(), 65);
+        String handReference = shortText(order.reference_hand(), 65);
+        if (!handReference.isEmpty() && (!addressed || !prop.isEmpty()
+                || !handReference.equals(visibleEmberHand(world, resident, ember)))) {
+            event(world, resident, "hand reference missed", handReference);
+            return true;
+        }
         Dialogue previousTurn = dialogues.get(order.resident());
         if (previousTurn != null && previousTurn.leaveAfter() == 0 && previousTurn.prop() != null
                 && !onErrand && (prop.isEmpty() || previousTurn.prop().equals(prop))) return true;
@@ -826,7 +851,8 @@ public final class HearthMod implements ModInitializer {
         if (!posted.isEmpty()) postNote(world, resident, posted);
         if (addressed) {
             dialogues.put(order.resident(), new Dialogue(spoken, place, world.getTime() + (prop.isEmpty() ? 500 : 220), 0,
-                order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop));
+                order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
+                handReference.isEmpty() ? null : handReference));
             if (!seeking && !onErrand && canHear(resident, ember)) resident.getNavigation().stop();
             else if (!seeking && !onErrand) {
                 var recalled = events.descendingIterator();
@@ -851,8 +877,8 @@ public final class HearthMod implements ModInitializer {
         return true;
     }
 
-    private static String heldName(HearthResident resident) {
-        ItemStack stack = resident.getMainHandStack();
+    private static String heldName(LivingEntity holder) {
+        ItemStack stack = holder.getMainHandStack();
         return stack.isEmpty() ? "" : stack.getName().getString();
     }
 
@@ -1201,6 +1227,8 @@ public final class HearthMod implements ModInitializer {
                         && actor.canSee(neighbor.getValue())) company.add(neighbor.getKey());
             }
             person.add("nearby_people", company);
+            String emberHand = visibleEmberHand(world, actor, ember);
+            if (!emberHand.isEmpty()) person.addProperty("ember_visible_object", emberHand);
             if (name.equals("Mara")) {
                 boolean visible = canSeeEmber(actor, ember);
                 if (visible) maraLastSawEmber = ember.getPos();

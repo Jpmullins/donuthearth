@@ -191,6 +191,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     meal = current.get("meal_errand")
     held = current.get("carrying_food")
     prop_in_hand = current.get("object_in_hand", "")
+    ember_hand = current.get("ember_visible_object", "")
+    if ember_hand:
+        audience.add("Ember")
     reachable_props = set(current.get("reachable_objects", [])[:18])
     pocketed = set(current.get("pocketed_objects", []))
     if prop_in_hand:
@@ -219,6 +222,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "encourage": {"type": "boolean", "enum": [False, True] if actor.caregiver and recent_response else [False]},
         "welcome": {"type": "boolean", "enum": [False, True] if actor.caregiver and ember_visible else [False]},
         "prop": {"type": "string", "enum": ["", *sorted(props)] if not meal else [""]},
+        "reference_hand": {"type": "string", "enum": ["", ember_hand] if ember_hand else [""]},
     }
     instruction = (
         f"You are {actor.name}, a resident of Hearth. {actor.personality} Your long-term aim is {actor.aim} "
@@ -235,7 +239,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "Taking food only works near a container that actually has something to eat."
         " 'get a meal' travels to a real pantry and then eats the food you find. Sleep, conversation, or a meal errand can interrupt an agenda. "
         "Prioritize getting food when you feel hungry. If you cannot walk and are carrying food, eat it where you are."
-        " If you hear a sound from Ember without clear words, respond as you would to a young child's sound."
+        " If you hear a sound from Ember without clear words, treat it as an attempt to engage. "
+        "If you can see what Ember is holding, you can address her and use reference_hand to name it very briefly. "
+        "Leave prop empty for this, since Ember is the one holding the thing."
     )
     if actor.caregiver:
         instruction += (
@@ -243,7 +249,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "Stay together there for much of her early practice. Share your own meals and everyday activities with her. "
             "Bring her when you have an outing, carry her when she cannot keep up, and put her down near something she can try. "
             "When she asks to go somewhere or play, weigh her request before settling on an agenda item. "
-            "When you are together, often show one actual object in your hand or point to one she can see. "
+            "When you are together, look for a shared activity before following the town agenda: show something, "
+            "offer it for her to handle, name what she picks up, or help her do something with it. "
             "For hands-on play, choose a nearby object's name in prop, address Ember, and say its short name. "
             "Use your own pocketed objects again when useful. You may need to walk to an object first. "
             "You will bring the actual object into view before the naming turn. "
@@ -255,7 +262,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "Choose welcome when inviting her to try, so you stay attentive and can gently respond to her next attempt. "
             "Repeat the word on later encounters with the same kind of thing. Use different objects and actions across the day. "
             "Talk normally with other adults and lengthen exchanges with Ember when her own responses become more definite. "
-            "When she tries to echo you or take a vocal turn, acknowledge the attempt warmly even if the sound is unclear. "
+            "A little sound does not end the activity. You can acknowledge it with your face or a touch and continue "
+            "with the thing you were looking at together. If you already reassured her, avoid reassuring her again "
+            "on your next turn. Show her something, name it, help her try, or give her a quiet moment. "
             "When she turns, approaches or reaches in response, acknowledge her. Choose encourage with a short reply "
             "when close enough to give her a gentle touch after a real attempt. When there is no response, pause or make it easier. "
             "Her tone, pace, and gestures can tell you something, and you can ask a brief question if uncertain."
@@ -277,6 +286,15 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "cannot reach, give her space to try, or start a different shared activity. "
             "A portion you put down gives her a chance to try on her own."
         )
+        if "Ember" in nearby and not meal:
+            instruction += (
+                " Ember is close enough to hear you now. Unless one of you needs food or immediate care, "
+                "spend this turn with her. If she is holding an object you can identify, try naming it or inviting her "
+                "to use it, and choose reference_hand. Otherwise, use a real object from reachable_props or pocketed_objects "
+                "for a short spoken demonstration or a chance to touch it. Use a short name during the demonstration. "
+                "If you already showed that thing, let her try it. If an object is still coming into view, let the turn "
+                "finish. Speak naturally about a genuine request she makes."
+            )
     hunger = (current.get("felt") or {}).get("hunger", 0)
     if hunger >= 0.9:
         if meal == "Bringing food to Ember":
@@ -289,6 +307,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             instruction += " Your hunger is now severe. Choose 'get a meal' while you can still walk."
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
                 "nearby_people": nearby, "nearby_objects": objects, "heard_here": list(heard),
+                "what_ember_is_holding_in_view": ember_hand,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
                 "presenting_object": current.get("presenting_object"),
@@ -332,6 +351,8 @@ def main():
     pending = {}
     urgent = set()
     responses = {}
+    seen_hands = {}
+    last_hand_prompt = {}
     visited_events = deque(maxlen=256)
     completed = 0
     torch.set_num_threads(2)
@@ -389,13 +410,24 @@ def main():
                 name = resident["name"]
                 if name not in roles:
                     continue
+                hand = resident.get("ember_visible_object", "")
+                last_hand, since = seen_hands.get(name, ("", tick))
+                if hand != last_hand:
+                    seen_hands[name] = (hand, tick)
+                elif (roles[name].caregiver and hand and name not in pending and 10 <= tick - since
+                      and tick - last_hand_prompt.get(name, -1000) >= 70
+                      and tick - recent.get(name, -1000) >= 35):
+                    if last_hand_prompt.get(name, -1000) < since:
+                        last_hand_prompt[name] = tick
+                        urgent.add(name)
                 if name in pending:
                     if state["paused"] or not pending[name].done():
                         continue
                     try:
                         turn = pending[name].result()
                         submit(home, turn)
-                        prior[name].append({key: turn[key] for key in ("goal", "visit", "say", "food")})
+                        prior[name].append({key: turn[key] for key in ("goal", "visit", "say", "food", "prop",
+                                                                      "lookAt", "reference_hand")})
                         completed += 1
                         print(json.dumps({"tick":tick, **turn}, ensure_ascii=False), flush=True)
                     except (OSError, RuntimeError, KeyError, ValueError) as error:

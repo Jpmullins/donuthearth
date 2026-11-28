@@ -403,6 +403,10 @@ function showReview(panel, review) {
     measure(panel,"Mara held an object in view and spoke",review.mara.held_in_view.toLocaleString());
     measure(panel,"Presentations that missed Ember’s view",review.mara.missed_presentations.toLocaleString());
   }
+  if (review.mara.referred_to_ember_hand != null) {
+    measure(panel,"Mara spoke about what Ember held",review.mara.referred_to_ember_hand.toLocaleString());
+    measure(panel,"References missed when Ember’s hand changed or went out of view",review.mara.missed_hand_references.toLocaleString());
+  }
   measure(panel,"Reassuring touches",review.mara.reassurance.toLocaleString());
   const detected = review.flags.length ? review.flags : [review.paused ? "World paused." : "No stalls flagged in this window."];
   for (const finding of detected) panel.append(text("p",finding));
