@@ -28,7 +28,7 @@ from hearth.minecraft_residents import (
 from hearth.minecraft_review import most_recent_meal, review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     save, side_pressure, voice_effort)
-from hearth.minecraft_world import EAST_SHELTER, export
+from hearth.minecraft_world import EAST_SHELTER, HALL_CUPBOARD, HALL_TABLE, export
 from hearth.town_people import PEOPLE
 
 
@@ -59,6 +59,35 @@ class MinecraftSensesTest(TestCase):
                 self.assertEqual(set(tables[name]["original_stock"]), {"apple", "bread", "carrot"})
                 self.assertTrue(any(f"positioned {x+.5} 65.75 {z+.5}" in line
                                     and f'minecraft:{food}"' in line for line in delivery.splitlines()))
+            self.assertEqual(tables[HALL_TABLE]["original_stock"], ["apple", "apple", "bread", "carrot"])
+            self.assertIn(list(HALL_CUPBOARD), tables["Town Hall"]["containers"])
+            hall = (root / "world/datapacks/hearth/data/hearth/function/hall_table.mcfunction").read_text()
+            self.assertIn("function hearth:hall_table", delivery)
+            self.assertIn("The Hall Ledger", hall)
+            self.assertIn("cloth ball", delivery)
+
+    def test_shared_count_uses_a_visible_row_and_keeps_the_residents_own_words(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                current = json.loads(evidence)
+                self.counts = current["visible_serving_counts"]
+                options = schema["properties"]
+                if "action" in options:
+                    return {"action": next(choice for choice in options["action"]["enum"] if choice.startswith("count ")),
+                            "say": "One apple, two apples. See?", "invite": "Look at the table."}
+                self.targets = options["lookAt"]["enum"]
+                return {}
+
+        model = ResidentModel()
+        mara = next(actor for actor in PEOPLE if actor.name == "Mara")
+        row = f"Servings at {HALL_TABLE}"
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
+                   "visible_serving_counts": {row: {"Apple": 2, "Bread": 1}}}
+        turn = decision(model, mara, current, {"places": []}, (), (), {})
+        self.assertEqual((turn["lookAt"], turn["say"], turn["address"]), (row, "One apple, two apples. See?", "Ember"))
+        self.assertEqual(model.counts[row]["Apple"], 2)
+        decision(model, mara, {**current, "nearby_people": []}, {"places": []}, (), (), {})
+        self.assertNotIn(row, model.targets)
 
     def test_town_lighting_is_part_of_construction_and_preserves_occupied_blocks(self):
         with TemporaryDirectory() as directory:
@@ -586,10 +615,15 @@ class MinecraftSensesTest(TestCase):
                                                    "comparison_invitation": "The apple is on the left.", "ask_for": "Apple"})
             self.assertEqual(request["comparison_invitation"], "Look at these.")
             self.assertTrue(request["invitation_audio"])
-            offer = prepare_turn(voice, prepared, {"resident": "Mara", "say": "Apple.", "offer_prop": True,
+            offer = prepare_turn(voice, prepared, {"resident": "Mara", "say": "Apple.", "prop": "Apple", "offer_prop": True,
                                                  "received_say": "You took the apple!"})
             self.assertEqual((offer["received_say"], offer["received_ticks"]), ("You took the apple!", 10))
             self.assertTrue((prepared / f"{offer['received_audio']}.wav").is_file())
+            ordinary_offer = prepare_turn(voice, prepared, {
+                "resident": "Mara", "say": "Apple.", "prop": "Apple", "offer_prop": True,
+            })
+            self.assertEqual(ordinary_offer["received_say"], "You took the apple!")
+            self.assertTrue(ordinary_offer["received_audio"])
 
     def test_mara_can_choose_and_end_an_outing_using_the_visible_state(self):
         class ResidentModel:

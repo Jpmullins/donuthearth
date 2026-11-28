@@ -599,6 +599,12 @@ function showReview(panel, review) {
     measure(panel,"Market explanations in view and within earshot",review.market_checks.heard.toLocaleString());
     measure(panel,"Market displays that missed Ember’s view",review.market_checks.missed.toLocaleString());
   }
+  if (review.serving_checks) {
+    measure(panel,"Table counts shared in view and within earshot",review.serving_checks.heard.toLocaleString());
+    if (review.serving_checks.missed) {
+      measure(panel,"Table counts waiting for a view of the row that never arrived",review.serving_checks.missed.toLocaleString());
+    }
+  }
   measure(panel,"Reassuring touches",review.mara.reassurance.toLocaleString());
   if (review.outings) {
     measure(panel,"Ember came closer on foot during an outing",review.outings.approaches.toLocaleString());
@@ -626,7 +632,7 @@ function showReview(panel, review) {
   }
   const cues = {point:"pointed to", showed:"showed", "showed display":"showed", "offered object":"held out", "put down":"set down",
     "read label":"read the label", "named handoff":"named the handoff of",
-    compared:"compared", "counter view":"showed"};
+    compared:"compared", "counter view":"showed", "servings view":"showed the portions at"};
   if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));
   for (const exchange of [...(review.mara.exchanges ?? [])].reverse()) {
     const cue = exchange.cue === "hand reference" ? `${exchange.speaker || "Mara"} named Ember’s` :

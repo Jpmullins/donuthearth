@@ -78,6 +78,7 @@ public final class HearthMod implements ModInitializer {
     private static final String COUNTER_SLOT = "hearth_market_slot";
     private static final String SERVING_SLOT = "hearth_serving_slot";
     private static final String LABEL_PREFIX = "Tray label: ";
+    private static final String SERVINGS_PREFIX = "Servings at ";
     public static final String WINDFALL = "hearth_windfall";
     private static final String MARKET_COUNTER = "Market counter";
     private static final String MARKET_CHECK = "Market tally and counter";
@@ -118,6 +119,7 @@ public final class HearthMod implements ModInitializer {
     private final Map<String, Meal> errands = new HashMap<>();
     private final Map<String, Journey> journeys = new HashMap<>();
     private final Map<String, Map<String, Sighting>> neighbors = new HashMap<>();
+    private final Map<String, Place> servingPlaces = new LinkedHashMap<>();
 
     record Place(String name, int[] bounds, int[] door, int[] notice, boolean rooms, int[][] containers,
                  String[] original_stock) {}
@@ -415,6 +417,12 @@ public final class HearthMod implements ModInitializer {
                 Place place = JSON.fromJson(entry, Place.class);
                 places.put(place.name(), place);
             }
+            if (atlas.has("serving_tables")) {
+                for (JsonElement entry : atlas.getAsJsonArray("serving_tables")) {
+                    Place table = places.get(entry.getAsString());
+                    if (table != null) servingPlaces.put(table.name(), table);
+                }
+            }
             Files.createDirectories(home.resolve("inbox"));
             Path body = home.resolve("learner.txt");
             if (Files.isRegularFile(body)) learner = Files.readString(body).strip();
@@ -651,7 +659,8 @@ public final class HearthMod implements ModInitializer {
             HearthResident actor = cast.get(name);
             Dialogue turn = dialogues.get(name);
             if (actor == null || actor.isUsingItem() || errands.containsKey(name) || (turn != null && (turn.prop() != null
-                    || turn.display() != null || turn.comparison() != null || turn.handReference() != null || turn.label() != null))
+                    || turn.display() != null || turn.comparison() != null || turn.handReference() != null
+                    || turn.label() != null || servingView(turn.referent()) != null))
                     || (comparisonChoice != null && comparisonChoice.speaker == actor)
                     || propOffers.containsKey(name)) continue;
             Place destination = journey.destination;
@@ -699,6 +708,7 @@ public final class HearthMod implements ModInitializer {
             String name = incoming.getKey();
             Dialogue turn = incoming.getValue();
             HearthResident speaker = cast.get(name);
+            Place table = servingView(turn.referent());
             if (speaker != null && speaker.isUsingItem()) continue;
             if (speaker == null || (turn.leaveAfter() == 0 && now >= turn.deadline())) {
                 finishViewGuide(world, speaker, ember, turn.preparation(), true);
@@ -714,6 +724,7 @@ public final class HearthMod implements ModInitializer {
                 if (speaker != null && marketView(turn.referent())) {
                     event(world, speaker, "counter missed", "The market display did not come into Ember’s view.");
                 }
+                if (speaker != null && table != null) event(world, speaker, "servings missed", table.name());
                 if (speaker != null && turn.label() != null) {
                     event(world, speaker, "label missed", turn.label().text());
                 }
@@ -753,6 +764,9 @@ public final class HearthMod implements ModInitializer {
                 boolean market = marketView(turn.referent());
                 if (market && !prepareViewing(world, speaker, ember, marketTargets(world, turn.referent()),
                                                36, true, turn.preparation())) continue;
+                var trayRow = table == null ? java.util.List.<DisplayEntity.ItemDisplayEntity>of() : servingSlots(world, table);
+                if (table != null && (!counterVisible(world, speaker, trayRow) || !prepareViewing(world, speaker, ember,
+                        trayRow.stream().map(slot -> slot.getPos()).toList(), 36, true, turn.preparation()))) continue;
                 if (pair != null && comparisonChoice != null) continue;
                 if (pair != null && !prepareViewing(world, speaker, ember,
                     java.util.List.of(pair.first().getPos(), pair.second().getPos()),
@@ -808,6 +822,11 @@ public final class HearthMod implements ModInitializer {
                 } else if (market) {
                     point(world, speaker, turn.referent(), ember);
                     event(world, speaker, "counter view", marketViewRecord(world, turn.referent()));
+                } else if (table != null) {
+                    Vec3d center = trayRow.getFirst().getPos().lerp(trayRow.getLast().getPos(), 0.5);
+                    speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, center);
+                    speaker.swingHand(Hand.MAIN_HAND);
+                    event(world, speaker, "servings view", table.name() + " " + marketCounts(trayRow));
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 speak(world, speaker, turn.line(), turn.audio(), turn.speechTicks());
                 // Keep the raised prop visible while the buffered speech actually reaches Ember.
@@ -1785,6 +1804,15 @@ public final class HearthMod implements ModInitializer {
         String otherDisplay = shortText(order.compare_with(), 65);
         String displayName = shortText(order.show_display(), 65);
         String referent = shortText(order.lookAt(), 65);
+        Place table = servingView(referent);
+        if (table != null && addressed) {
+            if (onErrand || !prop.isEmpty() || !handReference.isEmpty() || !otherDisplay.isEmpty()
+                    || !displayName.isEmpty() || !counterVisible(world, resident, servingSlots(world, table))) {
+                event(world, resident, "servings missed", table.name());
+                return true;
+            }
+            place = null;
+        }
         ReadingLabel label = null;
         if (referent.startsWith(LABEL_PREFIX)) {
             if (addressed && !onErrand && prop.isEmpty() && handReference.isEmpty() && otherDisplay.isEmpty()
@@ -1871,7 +1899,8 @@ public final class HearthMod implements ModInitializer {
         if (addressed) {
             boolean offerProp = order.offer_prop() && !prop.isEmpty() && !onErrand;
             if (offerProp) place = null;
-            boolean visualTurn = comparison != null || marketView(referent) || display != null || !prop.isEmpty() || label != null;
+            boolean visualTurn = comparison != null || marketView(referent) || table != null
+                || display != null || !prop.isEmpty() || label != null;
             if (pickedUp && withEmber && place != null && !seeking && !onErrand && !visualTurn && handReference.isEmpty()) {
                 walk(world, resident, place, true);
                 place = null;
@@ -1906,7 +1935,7 @@ public final class HearthMod implements ModInitializer {
             }
             if (marketView(order.lookAt())) point(world, resident, order.lookAt(), null);
             if (!seeking && !onErrand && canHear(resident, ember)) {
-                if (comparison != null || display != null || label != null || !prop.isEmpty() || !handReference.isEmpty()
+                if (comparison != null || display != null || label != null || table != null || !prop.isEmpty() || !handReference.isEmpty()
                         || !journeys.containsKey(order.resident())) {
                     resident.getNavigation().stop();
                 }
@@ -2023,6 +2052,21 @@ public final class HearthMod implements ModInitializer {
 
     private static boolean marketView(String target) {
         return MARKET_COUNTER.equals(target) || MARKET_CHECK.equals(target);
+    }
+
+    private Place servingView(String target) {
+        return target != null && target.startsWith(SERVINGS_PREFIX)
+            ? servingPlaces.get(target.substring(SERVINGS_PREFIX.length())) : null;
+    }
+
+    private java.util.List<DisplayEntity.ItemDisplayEntity> servingSlots(ServerWorld world, Place table) {
+        int[] bounds = table.bounds();
+        int floor = table.door()[1];
+        var slots = world.getEntitiesByClass(DisplayEntity.ItemDisplayEntity.class,
+            new Box(bounds[0], floor, bounds[1], bounds[2] + 1, floor + 2, bounds[3] + 1),
+            item -> item.getCommandTags().contains(SERVING_SLOT)).stream()
+            .sorted(Comparator.comparingDouble(slot -> slot.getX())).toList();
+        return slots.size() == table.original_stock().length ? slots : java.util.List.of();
     }
 
     private java.util.List<Vec3d> marketTargets(ServerWorld world, String target) {
@@ -2267,10 +2311,7 @@ public final class HearthMod implements ModInitializer {
 
     private Map<String, ReadingLabel> servingLabels(ServerWorld world, HearthResident resident) {
         var labels = new LinkedHashMap<String, ReadingLabel>();
-        if (!atlas.has("serving_tables")) return labels;
-        for (JsonElement entry : atlas.getAsJsonArray("serving_tables")) {
-            Place table = places.get(entry.getAsString());
-            if (table == null) continue;
+        for (Place table : servingPlaces.values()) {
             int[] bounds = table.bounds();
             for (int x = bounds[0] + 1; x <= bounds[2]; x++) {
                 BlockPos pos = new BlockPos(x, table.door()[1], bounds[1]);
@@ -2661,20 +2702,15 @@ public final class HearthMod implements ModInitializer {
             }
             state.add("market_counter", stock);
         }
-        if (atlas.has("serving_tables")) {
-            var tables = new JsonObject();
-            for (JsonElement entry : atlas.getAsJsonArray("serving_tables")) {
-                Place table = places.get(entry.getAsString());
-                if (table == null) continue;
-                int[] bounds = table.bounds();
-                int floor = table.door()[1];
-                var trays = world.getEntitiesByClass(DisplayEntity.ItemDisplayEntity.class,
-                    new Box(bounds[0], floor, bounds[1], bounds[2] + 1, floor + 2, bounds[3] + 1),
-                    item -> item.getCommandTags().contains(SERVING_SLOT));
-                if (!trays.isEmpty()) tables.add(table.name(), JSON.toJsonTree(marketCounts(trays)));
-            }
-            state.add("serving_tables", tables);
+        var tables = new JsonObject();
+        var servingRows = new LinkedHashMap<Place, java.util.List<DisplayEntity.ItemDisplayEntity>>();
+        for (Place table : servingPlaces.values()) {
+            var trays = servingSlots(world, table);
+            if (trays.isEmpty()) continue;
+            servingRows.put(table, trays);
+            tables.add(table.name(), JSON.toJsonTree(marketCounts(trays)));
         }
+        state.add("serving_tables", tables);
         Place orchard = places.get("Orchard");
         if (orchard != null) {
             int[] bounds = orchard.bounds();
@@ -2790,6 +2826,13 @@ public final class HearthMod implements ModInitializer {
             }
             var visibleObjects = exhibits(world, actor);
             person.addProperty("food_on_table", visibleObjects.stream().anyMatch(slot -> servingFoodWithinReach(actor, slot)));
+            var visibleServingCounts = new JsonObject();
+            servingRows.forEach((table, trays) -> {
+                if (counterVisible(world, actor, trays)) {
+                    visibleServingCounts.add(SERVINGS_PREFIX + table.name(), JSON.toJsonTree(marketCounts(trays)));
+                }
+            });
+            if (!visibleServingCounts.isEmpty()) person.add("visible_serving_counts", visibleServingCounts);
             Map<String, Integer> visibleCounts = new java.util.TreeMap<>();
             for (var display : visibleObjects) {
                 var stack = display.getItemStack();
@@ -2853,7 +2896,8 @@ public final class HearthMod implements ModInitializer {
                 person.addProperty("reading_label", ongoing.label().text());
             }
             if (isSpeaking(name, tick) || (ongoing != null && ongoing.leaveAfter() > tick)) person.addProperty("speaking", true);
-            if (ongoing != null && ongoing.leaveAfter() == 0 && marketView(ongoing.referent())) {
+            if (ongoing != null && ongoing.leaveAfter() == 0
+                    && (marketView(ongoing.referent()) || servingView(ongoing.referent()) != null)) {
                 person.addProperty("presenting_counter", ongoing.referent());
             }
             if (ongoing != null && ongoing.comparison() != null) {
@@ -2870,6 +2914,9 @@ public final class HearthMod implements ModInitializer {
                 long age = tick - occurrence.tick();
                 if (age > 900) break;
                 if (!name.equals(occurrence.who())) continue;
+                if (age < 400 && (occurrence.kind().equals("servings view") || occurrence.kind().equals("servings missed"))) {
+                    person.addProperty("recent_servings_view", true);
+                }
                 if (!person.has("recent_route_failure") && occurrence.kind().equals("walk")
                         && occurrence.content().startsWith("Route unavailable to ")) {
                     person.addProperty("recent_route_failure", occurrence.content());

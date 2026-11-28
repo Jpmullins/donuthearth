@@ -27,7 +27,7 @@ from .english.speak import hear_caregiver
 from .english.voice import RATE
 from .minecraft_review import diagnostic_windows, entries_since, outside_diagnostics
 from .minecraft_voice import render_effort
-from .minecraft_world import EAST_SHELTER, PLAY_CUPBOARDS, PORTABLE_SUPPLIES, SERVING_TABLES
+from .minecraft_world import EAST_SHELTER, HALL_TABLE, PLAY_CUPBOARDS, PORTABLE_SUPPLIES, SERVING_TABLES
 from .resident_voice import ResidentVoice
 from .town_content import DAY_TICKS, notices
 from .town_people import PEOPLE
@@ -94,8 +94,8 @@ def prepare_turn(teacher, folder, turn):
         cue_audio, cue_ticks = record(invitation)
         turn = {**turn, "comparison_invitation": invitation if cue_audio else "",
                 "invitation_audio": cue_audio, "invitation_ticks": cue_ticks}
-    reply = turn.get("received_say", "").strip()
-    if turn.get("offer_prop") and reply:
+    if turn.get("offer_prop") and (prop := turn.get("prop", "").strip()):
+        reply = turn.get("received_say", "").strip() or f"You took the {prop.casefold()}!"
         reply_audio, reply_ticks = record(reply)
         turn = {**turn, "received_say": reply if reply_audio else "",
                 "received_audio": reply_audio, "received_ticks": reply_ticks}
@@ -369,6 +369,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if can_show_market_record:
         table_targets.append("Market tally and counter")
     nearby = current.get("nearby_people", [])
+    serving_counts = current.get("visible_serving_counts", {}) if "Ember" in nearby and not current.get("meal_errand") else {}
+    table_targets.extend(serving_counts)
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
     ember_reachable = current.get("ember_within_reach", "Ember" in nearby)
     requests = possible_requests(heard, (*known, *objects, *current.get("reachable_objects", ()),
@@ -400,7 +402,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         if first.casefold() in familiar_names and second.casefold() in familiar_names
         and not words_in(first, second) and not words_in(second, first)
     ] if comparison_names and not current.get("recent_comparison") else []
-    can_share_view = bool(comparison_names or (counter is not None and ember_visible and not meal))
+    can_share_view = bool(comparison_names or serving_counts or (counter is not None and ember_visible and not meal))
     failed_meal = current.get("recent_meal_failure", False)
     held = current.get("carrying_food")
     hunger = (current.get("felt") or {}).get("hunger", 0)
@@ -622,6 +624,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " You can read from a real label beside a tray. Choose its entry in lookAt, address Ember, and say "
             "only the words on that label. Leave the competing presentation and travel actions empty. "
             "Wait for her to look at the writing. Talk about the object in a separate turn."
+        )
+    if serving_counts:
+        instruction += (
+            " To count together, choose a 'Servings at' entry in lookAt and address Ember. You will wait until she can "
+            "see the whole row. Model the count aloud or ask about what is there. The counts in visible_serving_counts "
+            "are your current view. A book or earlier spoken count can describe a different moment. Leave other "
+            "pointing, carrying, and travel actions empty."
         )
     if counter is not None or tally_in_reach:
         instruction += (
@@ -910,6 +919,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "what_ember_is_holding_in_view": ember_hand, "cupboard_objects": sorted(cupboard_objects),
                 "last_shared_activity": activity, "holding_out_to_ember": offering,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
+                "visible_serving_counts": serving_counts,
                 "counter_contents": counter, "counter_open_slots": current.get("counter_open_slots"), "readable_tally": written_tally,
                 "tally_within_reach": tally_in_reach,
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
@@ -979,6 +989,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 if can_offer and not (prop == repeated and activity.get("already_offered")):
                     choices[f"offer {prop} for Ember to take"] = {"prop": prop, "offer_prop": True}
             if not offering:
+                if not current.get("recent_servings_view"):
+                    for key in serving_counts:
+                        choices[f"count the portions together at {key.removeprefix('Servings at ')}"] = {
+                            "lookAt": key, "guide_comparison": True,
+                        }
                 for key, label in labels.items():
                     choices[f"read the {label} tray label aloud"] = {"lookAt": key}
                 for display in named_displays:
@@ -1033,6 +1048,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     " You can read a tray label aloud with Ember. Point to the actual writing and give her "
                     "time to look. Say just what it says, then give her a turn."
                 )
+            if serving_counts:
+                prompt += (
+                    " For a count, use the counts you can see in visible_serving_counts. Say a short example "
+                    "such as 'One, two apples.' or ask a simple question and let Ember check the real row."
+                )
             step = {"type": "object", "additionalProperties": False, "required": ["action", "say", "invite", "when_taken"],
                     "properties": {"action": {"type": "string", "enum": list(choices)},
                                    "say": {"type": "string", "minLength": 1, "maxLength": 45},
@@ -1049,7 +1069,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     line = f"Could you touch the {target.casefold()}?"
             elif target in labels:
                 line = f"{labels[target]}."
-            elif target:
+            elif target and target not in serving_counts:
                 line = f"{target[0].upper()}{target[1:]}."
             invitation = turn.get("invite", "").strip() if "prop" in actions or "show_display" in actions or "lookAt" in actions else ""
             if "ask_for" in actions:
@@ -1343,8 +1363,8 @@ def notices_for(state):
     turn, day = divmod(date["dayIndex"], 3)
     if day == 2:
         return {"public_events": public}
-    sites = ("Bakery lane table", "Music Room table", EAST_SHELTER["name"], "Orchard table", "Kitchen lane table")
-    host = ("Idris", "Nell", "Iona")[turn % 3]
+    sites = ("Bakery lane table", "Music Room table", EAST_SHELTER["name"], "Orchard table", HALL_TABLE, "Kitchen lane table")
+    host = ("Idris", "Nell", "Iona")[(turn + turn // len(sites)) % 3]
     table = sites[turn % len(sites)]
     public.append(f"{host} is hosting at {table}. Stop to share a portion or compare what's on the table.")
     return {"public_events": public, "community_host": host, "community_table": table}

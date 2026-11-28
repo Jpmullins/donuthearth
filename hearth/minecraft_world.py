@@ -44,9 +44,12 @@ EAST_SHELTER = {"name": "East shelter", "bounds": [210, -10, 224, -3], "door": [
                 "notice": [210, 65, -5], "rooms": False, "containers": [[223, 65, -7]],
                 "original_stock": ["red apple", "red apple", "carrot", "blue cloth", "mixing bowl"]}
 EAST_CUPBOARD = tuple(EAST_SHELTER["containers"][0])
+HALL_TABLE = "Town Hall table"
+HALL_CUPBOARD = (229, 65, 52)
 COMMUNITY_PANTRIES = {
     "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
     "School": (52, 65, 63), "Garden": (26, 65, 58), POTTERY_PANTRY["name"]: tuple(POTTERY_PANTRY["containers"][0]),
+    "Town Hall": HALL_CUPBOARD,
 }
 PORTABLE_SUPPLIES = {
     (24, 65, 6): ("cloth ball", "toy boat", "wooden fox"),
@@ -55,6 +58,7 @@ PORTABLE_SUPPLIES = {
     COMMUNITY_PANTRIES["Market"]: ("ledger", "red counter", "green apple"),
     COMMUNITY_PANTRIES["Library"]: ("picture book", "map sheet", "toy boat"),
     EAST_CUPBOARD: ("mixing bowl", "blue cloth", "toy boat"),
+    HALL_CUPBOARD: ("cloth ball", "wooden fox", "small drum"),
 }
 PLAY_CUPBOARDS = (
     {"name": "Home cupboard", "bounds": [24, 5, 26, 7], "door": [25, 65, 6], "notice": [24, 65, 6],
@@ -78,6 +82,7 @@ SERVING_TABLES = {
     "Bakery lane table": ((124, 36), ("apple", "bread", "carrot")),
     "Music Room table": ((149, 42), ("carrot", "apple", "bread")),
     "East shelter table": ((211, -7), ("carrot", "bread", "apple")),
+    HALL_TABLE: ((225, 49), ("apple", "apple", "bread", "carrot")),
 }
 
 
@@ -348,6 +353,20 @@ def reading_desks():
     yield from put_reading_desks(READING_DESKS)
 
 
+def hall_table():
+    """Give the eastern meeting hall a table, portable things, and a public record."""
+    x, y, z = HALL_CUPBOARD
+    barrel = f"minecraft:barrel[facing=up]{{CustomName:{snbt_text('Town Hall cupboard')}}}"
+    yield (f"execute positioned {x+.5} {y} {z+.5} if block {x} {y} {z} minecraft:air "
+           "unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] "
+           f"run {setblock(x, y, z, barrel)}")
+    yield from put_reading_desks(((231, 51, "east", "The Hall Ledger", "Nell", (
+        "We put out two apples, one loaf, and one carrot at opening. That made four portions. The two apples were for two different people.",
+        "Someone can eat an apple without changing this page. Read what we wrote, then count what is on the table now. Tell someone if the numbers differ.",
+        "I can make up a story about six apples walking out of the hall. If I report what is on the table, you can walk over and check.",
+    )),))
+
+
 def put_reading_desks(desks):
     for x, z, facing, title, author, pages in desks:
         y = FLOOR + 1
@@ -365,6 +384,8 @@ def community_pantries():
     staples = ("bread", "apple", "carrot", "baked_potato", "bread", "apple") * 4
     stock = ",".join(f'{{Slot:{slot}b,id:"minecraft:{kind}",count:1}}' for slot, kind in enumerate(staples))
     for place, at in COMMUNITY_PANTRIES.items():
+        if place == "Town Hall":
+            continue  # The hall gets a guarded installation so it can be added during an existing life.
         x, y, z = at
         label = snbt_text(f"{place} pantry")
         barrel = f"minecraft:barrel[facing=up]{{CustomName:{label},Items:[{stock}]}}"
@@ -427,6 +448,7 @@ def pantry_deliveries():
     yield f"execute if block {x} {y} {z} minecraft:air run {setblock(x, y, z, 'minecraft:barrel[facing=up]')}"
     yield from comparison_displays(((POTTERY_PANTRY["name"], 151, 12, ("carrot", "mixing bowl")),))
     yield "function hearth:east_shelter"
+    yield "function hearth:hall_table"
     yield from serving_trays()
     for x, z in ORCHARD_LANE_TREES:
         root = f"{x} {FLOOR+1} {z}"
@@ -577,6 +599,7 @@ def export(root):
     (functions / "community_pantries.mcfunction").write_text("\n".join(community_pantries())+"\n")
     (functions / "pantry_deliveries.mcfunction").write_text("\n".join(pantry_deliveries())+"\n")
     (functions / "east_shelter.mcfunction").write_text("\n".join(east_shelter())+"\n")
+    (functions / "hall_table.mcfunction").write_text("\n".join(hall_table())+"\n")
     (functions / "lighting.mcfunction").write_text("\n".join(town_lighting(overview["places"]))+"\n")
     (functions / "comparison_displays.mcfunction").write_text("\n".join(comparison_displays())+"\n")
     (functions / "reading_desks.mcfunction").write_text("\n".join(reading_desks())+"\n")

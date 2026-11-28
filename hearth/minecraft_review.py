@@ -86,12 +86,15 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     counter_views = {(event["who"], event["tick"]) for event in events if event.get("kind") == "counter view"}
     heard_market = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
                     and event.get("ear") is not None} & counter_views
+    serving_views = {(event["who"], event["tick"]) for event in events if event.get("kind") == "servings view"}
+    heard_servings = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
+                      and event.get("ear") is not None} & serving_views
     referred_to_hand = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
     read_labels = {event["tick"] for event in events
                    if event.get("who") == "Mara" and event.get("kind") == "read label"} & audible
     mara_grounded = (presented | shown_displays | referred_to_hand
-                     | {when for who, when in heard_comparisons | heard_market if who == "Mara"}) & audible
+                     | {when for who, when in heard_comparisons | heard_market | heard_servings if who == "Mara"}) & audible
     mara_invitations = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "look invitation"} & audible
     heard_here = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
@@ -104,7 +107,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     object_cues = {"showed", "showed display", "hand reference", "offered object", "named handoff"}
     teaching_history = events if recent is None else recent
     cues = {(event["who"], event["tick"]): event for event in teaching_history
-            if event.get("kind") in object_cues | {"compared", "counter view", "read label"} or (event.get("who") == "Mara"
+            if event.get("kind") in object_cues | {"compared", "counter view", "servings view", "read label"} or (event.get("who") == "Mara"
                and event.get("kind") in ("point", "put down"))}
     exchanges = [{"tick": event["tick"], "speaker": event["who"], "said": event.get("content", ""),
                   "cue": cues[key]["kind"], "object": cues[key]["content"]}
@@ -208,6 +211,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                                                  "by_side": trials_by_side, "recent": trials[-3:]}},
             "market_checks": {"heard": len(heard_market),
                               "missed": sum(count for (_, kind), count in kinds.items() if kind == "counter missed")},
+            "serving_checks": {"heard": len(heard_servings),
+                               "missed": sum(count for (_, kind), count in kinds.items() if kind == "servings missed")},
             "outings": {"approaches": kinds["Ember", "approach"], "approach_touches": approach_touches},
             "ember_attempts": {kind: kinds["Ember", kind] for kind in
                                ("attention", "held attention", "gesture", "vocal", "comparison reach", "comparison gaze")}}
