@@ -106,7 +106,7 @@ public final class HearthMod implements ModInitializer {
     private long lastEncouragedResponse = -1;
     private long maraWelcomesUntil = -1;
     private SharedAttention sharedAttention;
-    private PropOffer maraOffer;
+    private final Map<String, PropOffer> propOffers = new HashMap<>();
     private ComparisonChoice comparisonChoice;
     private final Map<String, Meal> errands = new HashMap<>();
     private final Map<String, Journey> journeys = new HashMap<>();
@@ -262,7 +262,7 @@ public final class HearthMod implements ModInitializer {
             }
             long tick = world.getTime();
             if (hand == Hand.MAIN_HAND && !world.getTickManager().isFrozen()
-                    && player instanceof ServerPlayerEntity ember && resident.getName().getString().equals("Mara")
+                    && player instanceof ServerPlayerEntity ember
                     && acceptOffer((ServerWorld)world, resident, ember)) return ActionResult.SUCCESS;
             if (hand == Hand.MAIN_HAND && !world.getTickManager().isFrozen() && tick - lastReachTick >= 60) {
                 lastReachTick = tick;
@@ -417,7 +417,7 @@ public final class HearthMod implements ModInitializer {
                     }
                 }
                 continueDialogues(world, ember);
-                watchOffer(world, ember);
+                watchOffers(world, ember);
                 observeComparisonGaze(world, ember);
                 continueJourneys(world, ember);
                 observeSharedAttention(world, ember);
@@ -469,6 +469,7 @@ public final class HearthMod implements ModInitializer {
             case 5 -> "Story circle";
             default -> SEASONS[(int)((day % 336) / 84)];
         };
+        if (phase.equals("Midday")) notice = "Midday table at Square";
         board.setText(board.getFrontText()
             .withMessage(0,Text.literal("Calendar"))
             .withMessage(1,Text.literal("Year " + (1+day/336) + " / Month " + (1+(day%336)/28)))
@@ -557,7 +558,7 @@ public final class HearthMod implements ModInitializer {
             HearthResident actor = cast.get(name);
             Dialogue turn = dialogues.get(name);
             if (actor == null || errands.containsKey(name) || (turn != null && turn.prop() != null)
-                    || (name.equals("Mara") && maraOffer != null)) continue;
+                    || propOffers.containsKey(name)) continue;
             Place destination = journey.destination;
             boolean carrying = journey.withEmber && ember != null && ember.getVehicle() == actor;
             if (journey.withEmber) {
@@ -681,7 +682,7 @@ public final class HearthMod implements ModInitializer {
                 event(world, speaker, "speech", turn.line(), turn.audio());
                 long afterSpeech = now + turn.speechTicks() + 20;
                 if (turn.offerProp()) {
-                    maraOffer = new PropOffer(turn.prop(), afterSpeech + 340, false);
+                    propOffers.put(name, new PropOffer(turn.prop(), afterSpeech + 340, false));
                     event(world, speaker, "offered object", turn.prop());
                 }
                 dialogues.put(name, new Dialogue(turn.line(), turn.next(), turn.deadline(),
@@ -933,29 +934,33 @@ public final class HearthMod implements ModInitializer {
         return false;
     }
 
-    private boolean acceptOffer(ServerWorld world, HearthResident mara, ServerPlayerEntity ember) {
-        var offer = maraOffer;
+    private boolean acceptOffer(ServerWorld world, HearthResident giver, ServerPlayerEntity ember) {
+        String name = giver.getName().getString();
+        var offer = propOffers.get(name);
         if (offer == null || offer.received() || world.getTime() >= offer.until() || ember.hasVehicle()
-                || !withinFeedingReach(mara, ember) || !ember.getMainHandStack().isEmpty()
-                || !offer.name().equals(heldName(mara))) return false;
-        ItemStack held = mara.getMainHandStack();
+                || !withinFeedingReach(giver, ember) || !ember.getMainHandStack().isEmpty()
+                || !offer.name().equals(heldName(giver))) return false;
+        ItemStack held = giver.getMainHandStack();
         ember.setStackInHand(Hand.MAIN_HAND, held.split(1));
-        if (held.isEmpty()) mara.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+        if (held.isEmpty()) giver.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
         long tick = world.getTime();
-        maraOffer = new PropOffer(offer.name(), tick + 140, true);
-        keep(new Event(tick, "Ember", "received object", "Reached for and took " + offer.name() + " from Mara.",
-            position(ember.getEyePos()), new String[]{"Mara"}, null, null));
-        if (tick <= maraWelcomesUntil) encourage(world, mara, ember);
+        propOffers.put(name, new PropOffer(offer.name(), tick + 140, true));
+        lastReachTick = tick;
+        keep(new Event(tick, "Ember", "received object", "Reached for and took " + offer.name() + " from " + name + ".",
+            position(ember.getEyePos()), new String[]{name}, null, null));
+        if (name.equals("Mara") && tick <= maraWelcomesUntil) encourage(world, giver, ember);
         return true;
     }
 
-    private void watchOffer(ServerWorld world, ServerPlayerEntity ember) {
-        if (maraOffer == null) return;
-        HearthResident mara = residents(world).get("Mara");
-        if (mara == null || !canHear(mara, ember) || ember.hasVehicle() || world.getTime() >= maraOffer.until()
-                || (!maraOffer.received() && !maraOffer.name().equals(heldName(mara)))) {
-            maraOffer = null;
-        }
+    private void watchOffers(ServerWorld world, ServerPlayerEntity ember) {
+        if (propOffers.isEmpty()) return;
+        var cast = residents(world);
+        propOffers.entrySet().removeIf(entry -> {
+            HearthResident giver = cast.get(entry.getKey());
+            var offer = entry.getValue();
+            return giver == null || !canHear(giver, ember) || ember.hasVehicle() || world.getTime() >= offer.until()
+                || (!offer.received() && !offer.name().equals(heldName(giver)));
+        });
     }
 
     private void encourage(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember) {
@@ -1098,7 +1103,7 @@ public final class HearthMod implements ModInitializer {
         String name = actor.getName().getString();
         if (errands.containsKey(name)) return;
         boolean dismounted = stepOutOfBoat(world, actor);
-        journeys.remove(name);
+        if (recipient != null) journeys.remove(name);
         actor.getNavigation().stop();
         var options = new java.util.ArrayList<Pantry>();
         boolean stock = MARKET_COUNTER.equals(recipient);
@@ -1398,10 +1403,11 @@ public final class HearthMod implements ModInitializer {
         }
         boolean onErrand = errands.containsKey(order.resident());
         if (onErrand) place = null;
-        if (maraOffer != null && mara && (onErrand || order.seek() || place != null
+        var offer = propOffers.get(order.resident());
+        if (offer != null && (onErrand || order.seek() || place != null
                 || !shortText(order.carry(), 20).isEmpty() || !shortText(order.food(), 40).isEmpty()
-                || (!shortText(order.prop(), 65).isEmpty() && !maraOffer.name().equals(order.prop())))) {
-            maraOffer = null;
+                || (!shortText(order.prop(), 65).isEmpty() && !offer.name().equals(order.prop())))) {
+            propOffers.remove(order.resident());
         }
         long now = world.getTime();
         boolean wasSeeking = mara && now < maraSearchingUntil && !withinFeedingReach(resident, ember);
@@ -1514,7 +1520,7 @@ public final class HearthMod implements ModInitializer {
             postTally(world, resident, order.tally_item(), order.tally_count());
         }
         if (addressed) {
-            boolean offerProp = mara && order.offer_prop() && !prop.isEmpty() && !onErrand;
+            boolean offerProp = order.offer_prop() && !prop.isEmpty() && !onErrand;
             if (offerProp) place = null;
             ViewPreparation preparation = comparison == null && !marketView(order.lookAt()) ? null
                 : new ViewPreparation(mara && order.guide_comparison(), shortText(order.comparison_invitation(), 45));
@@ -2152,6 +2158,7 @@ public final class HearthMod implements ModInitializer {
             if (goals.containsKey(name)) person.add("goal", JSON.toJsonTree(goals.get(name)));
             person.addProperty("moving", !actor.getNavigation().isIdle());
             Journey journey = journeys.get(name);
+            if (journey != null && meal == null) person.addProperty("destination_on_foot", journey.destination.name());
             if (journey != null && journey.withEmber) {
                 person.addProperty("shared_outing", journey.destination.name());
                 person.addProperty("waiting_for_ember", journey.waiting);
@@ -2188,6 +2195,9 @@ public final class HearthMod implements ModInitializer {
             }
             String emberHand = visibleEmberHand(world, actor, ember);
             if (!emberHand.isEmpty()) person.addProperty("ember_visible_object", emberHand);
+            var offer = propOffers.get(name);
+            if (offer != null && !offer.received()) person.addProperty("offering_object", offer.name());
+            if (ember != null && canHear(actor, ember)) person.addProperty("ember_is_being_carried", ember.hasVehicle());
             if (name.equals("Mara")) {
                 boolean visible = canSeeEmber(actor, ember);
                 if (visible) rememberEmber(ember, tick);
@@ -2197,7 +2207,6 @@ public final class HearthMod implements ModInitializer {
                 if (maraLastDeclinedFood >= 0) person.addProperty("since_ember_declined_food", tick - maraLastDeclinedFood);
                 person.addProperty("ember_within_reach", withinFeedingReach(actor, ember));
                 person.addProperty("approaching_ember", tick < maraSearchingUntil && !withinFeedingReach(actor, ember));
-                if (maraOffer != null && !maraOffer.received()) person.addProperty("offering_object", maraOffer.name());
                 if (visible) person.addProperty("ember_in_arms", ember.getVehicle() == actor);
             }
             var visibleObjects = exhibits(world, actor);

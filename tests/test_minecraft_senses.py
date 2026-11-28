@@ -265,6 +265,9 @@ class MinecraftSensesTest(TestCase):
         holding = {**current, "offering_object": "Apple"}
         self.assertFalse(decision(model, mara, holding, {"places": []}, (), (), {})["offer_prop"])
         self.assertEqual(model.offer, [False])
+        nell = next(person for person in PEOPLE if person.name == "Nell")
+        self.assertTrue(decision(model, nell, current, {"places": []}, (), (), {})["offer_prop"])
+        self.assertEqual(model.offer, [False, True])
 
     def test_resident_recalls_eating_only_after_their_own_meal_is_completed(self):
         events = [{"tick": 30, "who": "Mara", "kind": "food", "content": "Ate apple."},
@@ -334,6 +337,21 @@ class MinecraftSensesTest(TestCase):
         result = review(previous, current, events, [])
         self.assertEqual(result["market_checks"], {"heard": 1, "missed": 1})
         self.assertEqual(result["mara"]["exchanges"][0]["said"], "Count the apples.")
+
+    def test_shared_objects_count_distinct_residents_ember_could_see_and_hear(self):
+        previous = {"world": {"tick": 0}, "learner": {}}
+        current = {"world": {"tick": 60, "ember": [0, 0, 0]}, "learner": {}, "observer_age": 1}
+        events = [{"tick": 10, "who": "Mara", "kind": "showed", "content": "Apple"},
+                  {"tick": 10, "who": "Mara", "kind": "speech", "content": "Apple.", "ear": [0, 0, 0, 0]},
+                  {"tick": 20, "who": "Idris", "kind": "showed", "content": "Apple"},
+                  {"tick": 20, "who": "Idris", "kind": "speech", "content": "Apple."},
+                  {"tick": 30, "who": "Nell", "kind": "offered object", "content": "apple"},
+                  {"tick": 30, "who": "Nell", "kind": "speech", "content": "An apple.", "ear": [0, 0, 0, 0]},
+                  {"tick": 40, "who": "Ember", "kind": "received object", "content": "Took the apple."}]
+        self.assertEqual(review(previous, current, events, [])["shared_objects"], {
+            "offers_heard": {"Nell": 1}, "objects_ember_took": 1,
+            "seen_with_multiple_speakers": {"apple": ["Mara", "Nell"]},
+        })
 
     def test_hand_efforts_are_relative_and_old_motion_weights_keep_their_values(self):
         drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)

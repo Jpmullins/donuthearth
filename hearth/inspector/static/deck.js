@@ -535,16 +535,21 @@ function showReview(panel, review) {
     measure(panel,"Ember came closer on foot during an outing",review.outings.approaches.toLocaleString());
     measure(panel,"Mara acknowledged an approach with a touch",review.outings.approach_touches.toLocaleString());
   }
-  if (review.mara.offered_and_spoke != null) {
-    measure(panel,"Mara held out an object and spoke",review.mara.offered_and_spoke.toLocaleString());
-    measure(panel,"Ember reached for and took an offered object",review.mara.objects_ember_took.toLocaleString());
+  if (review.shared_objects) {
+    for (const [name, count] of Object.entries(review.shared_objects.offers_heard)) {
+      measure(panel,`${name} held out an object and spoke`,count.toLocaleString());
+    }
+    measure(panel,"Ember reached for and took an offered object",review.shared_objects.objects_ember_took.toLocaleString());
+    for (const [name, speakers] of Object.entries(review.shared_objects.seen_with_multiple_speakers)) {
+      measure(panel,`${name} shown with speech by multiple residents`,speakers.join(", "));
+    }
   }
-  const cues = {point:"Mara pointed to", showed:"Mara showed", "showed display":"Mara showed", "offered object":"Mara held out",
-    "hand reference":"Ember held", "put down":"Mara set down"};
+  const cues = {point:"pointed to", showed:"showed", "showed display":"showed", "offered object":"held out", "put down":"set down",
+    compared:"compared", "counter view":"showed"};
   if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));
   for (const exchange of [...(review.mara.exchanges ?? [])].reverse()) {
-    const cue = exchange.cue === "compared" ? `${exchange.speaker || "Mara"} compared`
-      : exchange.cue === "counter view" ? `${exchange.speaker} showed` : cues[exchange.cue];
+    const cue = exchange.cue === "hand reference" ? `${exchange.speaker || "Mara"} named Ember’s` :
+      `${exchange.speaker || "Mara"} ${cues[exchange.cue]}`;
     measure(panel,`Tick ${exchange.tick.toLocaleString()} · ${cue} ${exchange.object}`,`“${exchange.said}”`);
   }
   const detected = review.flags.length ? review.flags : [review.paused ? "World paused." : "No stalls flagged in this window."];

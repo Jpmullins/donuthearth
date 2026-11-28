@@ -185,6 +185,8 @@ def calendar(tick):
 def notices(today):
     day = today["dayIndex"]
     notes = []
+    if today.get("phase") == "Midday":
+        notes.append(("Square", "Midday table at the Square. Bring something you found or a question for the neighbors."))
     if day % 7 in (1, 4):
         notes.append(("Market", "Market day. Bring a tally, and have someone else check it."))
     if day % 7 == 3:

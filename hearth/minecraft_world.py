@@ -59,6 +59,8 @@ MARKET_COUNTER = {"name": "Market counter", "bounds": [43, 8, 47, 10], "door": [
                   "original_stock": ["red apple", "red apple", "carrot"]}
 ORCHARD_STANDS = {"name": "Orchard stands", "bounds": [78, 19, 83, 22], "door": [81, 65, 20],
                   "notice": [81, 65, 22], "rooms": False, "containers": [], "original_stock": []}
+RIVER_LANDING = {"name": "Riverbank landing", "bounds": [75, 87, 77, 89], "door": [76, 65, 88],
+                 "notice": [75, 65, 88], "rooms": False, "containers": [], "original_stock": []}
 
 
 def key(title):
@@ -320,6 +322,8 @@ def community_pantries():
 
 def pantry_deliveries():
     """Restock empty pantry slots with food and small portable objects each Hearth day."""
+    x, y, z = RIVER_LANDING["notice"]
+    yield f"execute if block {x} {y} {z} minecraft:air run {sign(x, z, 'Riverbank landing', 'Keep to the shore')}"
     cupboards = (*COMMUNITY_PANTRIES.values(), (24, 65, 6), (28, 65, 20), (45, 65, 4), (5, 65, 24))
     for x, y, z in cupboards:
         at = f"{x} {y} {z}"
@@ -439,6 +443,7 @@ def export(root):
     (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
     overview["places"].append(MARKET_COUNTER)
     overview["places"].append(ORCHARD_STANDS)
+    overview["places"].append(RIVER_LANDING)
     overview["places"].extend(PLAY_CUPBOARDS)
     (functions / "market_counter.mcfunction").write_text("\n".join(market_counter())+"\n")
     overview["places"].append({"name":HOME,"bounds":[23,3,31,12],"door":[28,65,12],"notice":[30,65,11],
@@ -460,7 +465,8 @@ def export(root):
         "schedule function hearth:construct 4s replace",
     )
     build = ["kill @e[tag=hearth_display]", "function hearth:surroundings", *blocks,
-             *(f"function hearth:{key(place['name'])}" for place in overview["places"]),
+             *(f"function hearth:{key(location.name)}" for location, _, _ in legacy + next_districts),
+             "function hearth:square", "function hearth:market_counter", "function hearth:maras_home",
              *orchard_and_water(), "function hearth:community_pantries", "function hearth:comparison_displays",
              "function hearth:reading_desks", "function hearth:pantry_deliveries",
              "kill @e[tag=hearth_resident]"]
