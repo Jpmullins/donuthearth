@@ -12,13 +12,13 @@ from torch.nn import functional as F
 from .english.model import BEGIN, END, PAD
 
 
-MOTOR_SIZES = (3, 3, 3, 3, 2, 2, 2, 2, 3, 2)
+MOTOR_SIZES = (3, 3, 3, 3, 2, 2, 2, 2, 3, 2, 3)
 CONTEXT = 24
 SHORT_PRINT_BYTES = 96
 PRINT_BYTES = 256
 MODALITIES = ("light", "body", "air", "ink")
 HORIZONS = ((1, 2, 3), (5, 6, 7, 8))
-BODY_CHANNELS = 10
+BODY_CHANNELS = 12
 HUNGER, COMFORT, FATIGUE = 6, 7, 8
 SUPPORTED = 5
 VISION_SIZE = (160, 90)
@@ -135,8 +135,8 @@ class Ember(nn.Module):
     def policy(self, memory: Tensor, prior: Tensor) -> tuple[Tensor, ...]:
         """Carry recent leg effort forward as a physical bias, with neutral head and hand positions."""
         parts = self.motor(memory).split(MOTOR_SIZES, dim=-1)
-        neutral = (1.3, 1.5, 0.5, 0.5, 1.6, 1.6, 0.9, 1.4, 4.0, 5.0)
-        persistence = (0.0, 0.0, 2.2, 2.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        neutral = (1.3, 1.5, 0.5, 0.5, 1.6, 1.6, 0.9, 1.4, 4.0, 5.0, 2.8)
+        persistence = (0.0, 0.0, 2.2, 2.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         return tuple(part + part.new_tensor([rest] + [0] * (size - 1))
                      + F.one_hot(prior[..., axis], size) * hold
                      for axis, (part, rest, size, hold) in enumerate(zip(parts, neutral, MOTOR_SIZES, persistence, strict=True)))

@@ -193,6 +193,10 @@ async function loadMinecraft() {
       measure(sensed,"Support",senses.body[5]?"Held up":"On her own");
       if (senses.body.length >= 9) measure(sensed,"Felt fatigue",`${Math.round(100*senses.body[8])}%`);
       if (senses.body.length >= 10) measure(sensed,"Felt head tilt",`${Math.round(90*senses.body[9])}°`);
+      if (senses.body.length >= 12) {
+        measure(sensed,"Hand contact",senses.body[10] ? "Holding something" : "Empty hand");
+        if (senses.body[11]) measure(sensed,"Held action","Underway");
+      }
       if(senses.text) {
         const ink=new TextDecoder().decode(Uint8Array.from(atob(senses.text),byte=>byte.charCodeAt(0)));
         measure(sensed,"Print in view",ink);
@@ -576,7 +580,7 @@ const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bod
   },
   body: {
     title:"Body sensation", shape:`${bodyChannels} → 48 → ${width}`,
-    description:"Ember feels movement, support, contact, hunger, a reassuring touch, and fatigue. Her body can also sense head tilt.",
+    description:"Ember feels movement, support, contact, hunger, a reassuring touch, and fatigue. She can also feel head tilt, an object in her hand, and a held action while it is underway.",
     pipeline:[["Sensation vector",`${bodyChannels} values`],["Linear and GELU","48 features"],["Linear and normalize", `${width} features`]],
     details:[["Movement and contact","Three local velocity components describe sideways, vertical, and forward motion. Floor contact, side collision, and being carried are binary inputs."],
              ["Hunger","The client converts its food level to a bounded hunger signal and smooths it across ticks. The exact resource levels shown elsewhere in the Deck are observer readings."]],
@@ -612,9 +616,9 @@ const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bod
   move: {
     title:"Movement", shape:`${width} → ${motorScores} scores across ${motorGroups} groups`,
     description:"The learner samples one effort per control group. When its motion forecast passes a recent check, the policy can also use the predicted bodily changes for each choice.",
-    pipeline:[["Latest state", `${width} features`],["Learned policy",`${motorScores} scores`],["Group softmax",`${motorGroups} distributions`],["Sample efforts","5 game ticks per command"]],
+    pipeline:[["Latest state", `${width} features`],["Learned policy",`${motorScores} scores`],["Group softmax",`${motorGroups} distributions`],["Sample efforts","5-tick decisions, with sustained reach"]],
     details:[["Neutral and continuation","Neutral has a fixed score bias in each group. The previous forward/back and sideways choices get an extra continuation bias. The learned scores can outweigh either bias."],
-             ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. Minecraft resolves locomotion and contact, so attempted movement can be blocked. A separate linear value head predicts expected return for training."],
+             ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. A sustained reach can start and maintain one native held action for up to 44 ticks, or be cancelled. Minecraft resolves the actual effects."],
              ["Forecast feedback","The forecast tries each choice in one control group while holding the others at their previous settings. The current encounter supplies learned weights for those predicted changes."]],
   },
   voice: {
@@ -913,6 +917,8 @@ function paintMindObservation({state,senses,capture,learner,vocal}) {
       ["Felt hunger",`${Math.round(100*body[6])}%`]];
     if (body.length >= 9) values.push(["Reassuring touch",`${Math.round(100*body[7])}%`],
       ["Felt fatigue",`${Math.round(100*body[8])}%`]);
+    if (body.length >= 12) values.push(["Hand contact",body[10] ? "Holding something" : "Empty hand"],
+      ["Held action",body[11] ? "Underway" : "At rest"]);
     for (const [label,value] of values) {
       const row = text("div");
       row.append(text("dt",label),text("dd",value));

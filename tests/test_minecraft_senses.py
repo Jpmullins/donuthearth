@@ -12,7 +12,7 @@ import torch
 
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
-from hearth.minecraft_ember import HEARING_DELAY, Ears, action_examples, append_channels, effort, experiences
+from hearth.minecraft_ember import HEARING_DELAY, Ears, action_examples, append_channels, effort, expand_action_tensor, experiences
 from hearth.minecraft_grounding import Encounter, SceneSound, VocalGrounding, scene_while_listening
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
@@ -373,13 +373,34 @@ class MinecraftSensesTest(TestCase):
 
     def test_hand_efforts_are_relative_and_old_motion_weights_keep_their_values(self):
         drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
-        drive[-2:] = [1, 1]
+        drive[-3:] = [1, 1, 2]
         self.assertEqual(effort(drive, 4)["cycle"], -1)
         self.assertTrue(effort(drive, 4)["release"])
+        self.assertEqual(effort(drive, 4)["sustainedReach"], 2)
         weights = torch.randn(20, 12)
         extended = append_channels(weights, torch.Size([25, 12]), 0)
         torch.testing.assert_close(extended[:20], weights)
         self.assertEqual(int(extended[20:].count_nonzero()), 0)
+
+    def test_expanded_hand_controls_preserve_the_prior_action_predictor(self):
+        old_body_channels = 10
+        old_motor_sizes = MOTOR_SIZES[:-1]
+        sight = torch.randn(2, 16)
+        previous_body = torch.randn(2, old_body_channels)
+        previous_motor = torch.ones(2, len(old_motor_sizes), dtype=torch.long)
+        with patch("hearth.minecraft_mind.BODY_CHANNELS", old_body_channels), patch("hearth.minecraft_mind.MOTOR_SIZES", old_motor_sizes):
+            before = ActionConsequences(16)
+            old_body, old_sight = before(sight, previous_body, previous_motor)
+        after = ActionConsequences(16)
+        parameters = dict(after.named_parameters())
+        after.load_state_dict({name: expand_action_tensor(name, weight, parameters[name], old_body_channels)
+                               for name, weight in before.state_dict().items()})
+        body = torch.nn.functional.pad(previous_body, (0, BODY_CHANNELS - old_body_channels))
+        drive = torch.nn.functional.pad(previous_motor, (0, 1))
+        new_body, new_sight = after(sight, body, drive)
+        torch.testing.assert_close(new_body[:, :old_body_channels], old_body)
+        torch.testing.assert_close(new_sight, old_sight)
+        self.assertFalse(new_body[:, old_body_channels:].any())
 
     def test_old_efforts_remain_predictive_examples_without_training_the_new_policy(self):
         with TemporaryDirectory() as folder:
@@ -390,7 +411,7 @@ class MinecraftSensesTest(TestCase):
                      previous=np.ones(shape, dtype=np.int64), drive=np.ones(shape, dtype=np.int64), logp=[-3.0],
                      printed=[False], reward=[0.1], consequence=[True])
             converted, = experiences(path)
-            np.testing.assert_array_equal(converted.drive, [1] * 8 + [0, 0])
+            np.testing.assert_array_equal(converted.drive, [1] * 8 + [0, 0, 0])
             np.testing.assert_array_equal(converted.previous, converted.drive)
             self.assertFalse(converted.consequence)
 

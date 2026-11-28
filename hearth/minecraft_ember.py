@@ -44,11 +44,11 @@ def publish(path: Path, content: dict) -> None:
 
 
 def effort(drive: np.ndarray, sequence: int) -> dict:
-    yaw, pitch, stride, side, jump, crouch, reach, touch, cycle, release = map(int, drive)
+    yaw, pitch, stride, side, jump, crouch, reach, touch, cycle, release, sustained_reach = map(int, drive)
     return {"sequence": sequence, "yaw": (0, -6, 6)[yaw], "pitch": (0, -5, 5)[pitch],
             "forward": stride == 1, "backward": stride == 2, "left": side == 1, "right": side == 2,
             "jump": bool(jump), "crouch": bool(crouch), "reach": bool(reach), "touch": bool(touch),
-            "cycle": (0, -1, 1)[cycle], "release": bool(release), "ticks": 5}
+            "cycle": (0, -1, 1)[cycle], "release": bool(release), "sustainedReach": sustained_reach, "ticks": 5}
 
 
 class Ears:
@@ -155,7 +155,7 @@ def experiences(directory: Path, through: int | None = None):
         body = columns["body"]
         if body.shape[-1] < BODY_CHANNELS:
             columns["body"] = np.pad(body, ((0, 0), (0, BODY_CHANNELS - body.shape[-1])))
-            # These efforts were issued before the neck's resting motion was part of the body.
+            # The missing sensations were never recorded, so skip these clips for control credit.
             consequence = np.zeros_like(consequence)
         for index, tick in enumerate(columns["tick"]):
             data_at = {key: columns[key][index] for key in MODALITIES}
@@ -188,6 +188,18 @@ def append_channels(tensor: Tensor, full_shape: torch.Size, axis: int) -> Tensor
     shape = list(tensor.shape)
     shape[axis] = missing
     return torch.cat((tensor, tensor.new_zeros(shape)), dim=axis)
+
+
+def expand_action_tensor(name: str, tensor: Tensor, target: Tensor, old_body: int) -> Tensor:
+    if name == "proprioception.0.weight" and tensor.shape != target.shape:
+        # The input contains body, then motor bits. Keep their original slices in order.
+        body = append_channels(tensor[:, :old_body], target[:, :BODY_CHANNELS].shape, 1)
+        motors = append_channels(tensor[:, old_body:], target[:, BODY_CHANNELS:].shape, 1)
+        return torch.cat((body, motors), dim=1)
+    for axis, size in enumerate(target.shape):
+        if tensor.size(axis) != size:
+            tensor = append_channels(tensor, target.shape, axis)
+    return tensor
 
 
 def action_examples(batch: dict[str, Tensor], view: Tensor) -> tuple[Tensor, ...]:
@@ -269,10 +281,19 @@ class Learner:
                 self.acoustic_optimizer.load_state_dict(saved["acoustic_outcome"]["optimizer"])
                 self.sound_checks = saved["sound_checks"]
             if saved.get("action_outcome", {}).get("version") == 2:
-                self.actions.load_state_dict(saved["action_outcome"]["weights"])
-                self.action_optimizer.load_state_dict(saved["action_outcome"]["optimizer"])
-                self.action_updates = saved["action_outcome"]["updates"]
-                self.action_checks = saved["action_outcome"]["checks"]
+                action_state = saved["action_outcome"]
+                old_body = action_state["weights"]["body_change.bias"].numel()
+                parameters = dict(self.actions.named_parameters())
+                self.actions.load_state_dict({name: expand_action_tensor(name, value, parameters[name], old_body)
+                                              for name, value in action_state["weights"].items()})
+                self.action_optimizer.load_state_dict(action_state["optimizer"])
+                for name, parameter in parameters.items():
+                    moments = self.action_optimizer.state.get(parameter, {})
+                    for field in ("exp_avg", "exp_avg_sq"):
+                        if field in moments:
+                            moments[field] = expand_action_tensor(name, moments[field], parameter, old_body)
+                self.action_updates = action_state["updates"]
+                self.action_checks = action_state["checks"]
                 self.actions_in_policy = saved.get("actions_in_policy", False)
         self.checked_through = self.frames
         self.hearing_timing = {}
@@ -683,7 +704,9 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        publish(effort_path, effort(np.zeros(len(MOTOR_SIZES), dtype=np.int64), sequence + 1))
+        resting = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
+        resting[-1] = 2
+        publish(effort_path, effort(resting, sequence + 1))
         learner.save()
 
 

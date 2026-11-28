@@ -50,15 +50,21 @@ public final class HearthClient implements ClientModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("Hearth body");
     private static final int WIDTH = 160;
     private static final int HEIGHT = 90;
+    private static final int SUSTAIN_TICKS = 44;
+    private static final int START_USE_TICKS = 4;
     private static HearthClient enabled;
 
     record Effort(float yaw, float pitch, boolean forward, boolean backward, boolean left, boolean right,
-                  boolean jump, boolean crouch, boolean reach, boolean touch, int cycle, boolean release, int ticks) {}
+                  boolean jump, boolean crouch, boolean reach, boolean touch, int cycle, boolean release, int ticks,
+                  int sustainedReach) {}
 
     private Path home;
     private int age;
     private int holding;
     private int strideHolding;
+    private int reachHolding;
+    private int reachStarting;
+    private boolean tapReach;
     private double sensation;
     private double comfort;
     private final Stamina stamina = new Stamina();
@@ -104,6 +110,7 @@ public final class HearthClient implements ClientModInitializer {
 
     private void tick(MinecraftClient client) {
         if (client.player == null || client.world == null) {
+            release(client);
             String server = System.getProperty("hearth.agentServer");
             if (server != null && server.startsWith("127.0.0.1:") && client.isFinishedLoading() &&
                     (client.currentScreen instanceof TitleScreen || client.currentScreen instanceof DisconnectedScreen) &&
@@ -130,9 +137,16 @@ public final class HearthClient implements ClientModInitializer {
                 || options.rightKey.isPressed() || options.jumpKey.isPressed();
             stamina.tick(gait.x, gait.z, legEffort && !client.player.hasVehicle(), client.player.horizontalCollision,
                 client.player.isOnGround(), client.world.getTime());
-            if (holding > 0 && --holding == 0) release(client);
+            if (holding > 0 && --holding == 0) releaseMomentary(client);
             if (strideHolding > 0 && --strideHolding == 0) releaseStride(client);
+            if (reachHolding > 0) {
+                reachHolding--;
+                reachStarting = Math.max(0, reachStarting - 1);
+                if (reachStarting == 0 && !client.player.isUsingItem()) reachHolding = 0;
+            }
+            if (client.currentScreen != null) cancelSustainedReach();
             readEffort(client);
+            options.useKey.setPressed(client.currentScreen == null && (tapReach || reachHolding > 0));
             if (age % 4 == 0) readVoice(client);
             float depletion = MathHelper.clamp((18.0f - client.player.getHungerManager().getFoodLevel()) / 16.0f, 0, 1);
             sensation += 0.08 * (depletion - sensation);
@@ -208,11 +222,13 @@ public final class HearthClient implements ClientModInitializer {
         client.player.setPitch(tilt == 0 ? MathHelper.lerp(0.18f, pitch, 8)
                                         : MathHelper.clamp(pitch + tilt, -80, 80));
         if (client.currentScreen == null && effort.cycle() != 0) {
+            cancelSustainedReach();
             var inventory = client.player.getInventory();
             inventory.scrollInHotbar(-MathHelper.clamp(effort.cycle(), -1, 1));
             client.player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(inventory.selectedSlot));
         }
         if (client.currentScreen == null && effort.release() && !client.player.getMainHandStack().isEmpty()) {
+            cancelSustainedReach();
             client.player.dropSelectedItem(false);
         }
         boolean canMove = client.player.getHungerManager().getFoodLevel() > 0 && stamina.canMove();
@@ -223,7 +239,13 @@ public final class HearthClient implements ClientModInitializer {
         options.jumpKey.setPressed(canMove && stamina.canJump() && effort.jump());
         strideHolding = Math.min(stamina.effortTicks(), Math.max(1, effort.ticks()));
         options.sneakKey.setPressed(effort.crouch());
-        options.useKey.setPressed(effort.reach());
+        tapReach = effort.reach();
+        if (effort.sustainedReach() == 2) cancelSustainedReach();
+        if (client.currentScreen == null && effort.sustainedReach() == 1 && reachHolding == 0) {
+            // One initial reach can become a held native action. A tap on a block or person does not keep clicking.
+            reachHolding = SUSTAIN_TICKS;
+            reachStarting = START_USE_TICKS;
+        }
         options.attackKey.setPressed(effort.touch());
         holding = Math.max(1, Math.min(8, effort.ticks()));
     }
@@ -254,10 +276,22 @@ public final class HearthClient implements ClientModInitializer {
     }
 
     private void release(MinecraftClient client) {
+        cancelSustainedReach();
+        releaseMomentary(client);
+        client.options.useKey.setPressed(false);
+    }
+
+    private void cancelSustainedReach() {
+        reachHolding = 0;
+        reachStarting = 0;
+    }
+
+    private void releaseMomentary(MinecraftClient client) {
+        tapReach = false;
         var options = client.options;
         for (var key : new net.minecraft.client.option.KeyBinding[] {
                  options.forwardKey, options.backKey, options.leftKey, options.rightKey, options.jumpKey,
-                 options.sneakKey, options.useKey, options.attackKey
+                 options.sneakKey, options.attackKey
         }) {
             key.setPressed(false);
         }
@@ -284,6 +318,8 @@ public final class HearthClient implements ClientModInitializer {
             comfort,
             stamina.fatigue(),
             player.getPitch() / 90.0,
+            player.getMainHandStack().isEmpty() ? 0 : 1,
+            player.isUsingItem() ? 1 : 0,
         }));
         BufferedImage light = senses ? new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB) : null;
         try (var image = ScreenshotRecorder.takeScreenshot(client.getFramebuffer())) {
