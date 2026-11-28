@@ -20,6 +20,8 @@ HORIZONS = ((1, 2, 3), (5, 6, 7, 8))
 BODY_CHANNELS = 9
 HUNGER, COMFORT, FATIGUE = 6, 7, 8
 VISION_SIZE = (160, 90)
+CUE_SAMPLES = 3
+CUE_AFTER = (4, 5, 6)
 
 
 def native_resolution(photos: np.ndarray) -> np.ndarray:
@@ -146,6 +148,44 @@ class Ember(nn.Module):
             output.append(symbol)
             prefix = F.pad(prefix, (0, 1), value=symbol)
         return bytes(output)
+
+
+class AcousticOutcome(nn.Module):
+    """Predict a change in sight from past experience and a stretch of current sound."""
+
+    def __init__(self, width: int):
+        super().__init__()
+        self.heard = nn.Sequential(nn.LayerNorm(CUE_SAMPLES * width), nn.Linear(CUE_SAMPLES * width, width),
+                                   nn.GELU())
+        self.change = nn.Sequential(nn.LayerNorm(2 * width), nn.Linear(2 * width, width), nn.GELU(),
+                                    nn.Linear(width, width))
+
+    def errors(self, memory: Tensor, air: Tensor, sight: Tensor, audible: Tensor, ticks: Tensor) -> Tensor | None:
+        # The context precedes all of the heard samples. The target starts after all of them.
+        length = memory.size(1)
+        if length <= CUE_AFTER[-1] + 1:
+            return None
+        onsets = torch.arange(1, length - CUE_AFTER[-1], CUE_SAMPLES, device=memory.device)
+        window = onsets[:, None] + torch.arange(CUE_SAMPLES, device=memory.device)
+        audible_windows = audible[:, window].sum(-1) >= 2
+        times = ticks[:, onsets][audible_windows]
+        if times.numel() < 2:
+            return None
+        # Pair each context with a different stretch of real sound, separated in world time.
+        ordered = times.argsort()
+        swapped = ordered.roll(len(ordered) // 2)
+        separated = (times[ordered] - times[swapped]).abs() >= 64
+        if not separated.any():
+            return None
+        matched, mismatched = ordered[separated], swapped[separated]
+        past = memory[:, onsets - 1][audible_windows][matched]
+        sounds = self.heard(air[:, window][audible_windows].flatten(1))
+        later = sight[:, onsets[:, None] + onsets.new_tensor(CUE_AFTER)].mean(2)
+        wanted = (later - sight[:, onsets - 1])[audible_windows][matched]
+        candidates = torch.stack((sounds[matched], sounds[mismatched], torch.zeros_like(sounds[matched])), dim=1)
+        context = past[:, None].expand_as(candidates)
+        prediction = self.change(torch.cat((context, candidates), dim=-1))
+        return (prediction - wanted[:, None]).square().mean(-1)
 
 
 def policy_statistics(logits: tuple[Tensor, ...], drive: Tensor) -> tuple[Tensor, Tensor]:

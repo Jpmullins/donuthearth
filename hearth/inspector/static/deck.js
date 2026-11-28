@@ -375,6 +375,14 @@ function showLearner(panel, learner) {
   measure(panel,"Weight updates",learner.updates.toLocaleString());
   measure(panel,"Nearby audio packets",learner.heard.toLocaleString());
   measure(panel,"Print encounters",learner.pages.toLocaleString());
+  if (learner.sound_checks?.latest) {
+    const check = learner.sound_checks.latest;
+    panel.append(text("h4","Predicting what comes into view"));
+    measure(panel,"Samples in latest check",check.pairs.toLocaleString());
+    measure(panel,"Error with heard sound",check.heard.toFixed(4));
+    measure(panel,"Error with swapped sound",check.swapped.toFixed(4));
+    measure(panel,"Error without sound",check.silent.toFixed(4));
+  }
   if (learner.voice) {
     measure(panel,"Vocal practice updates",learner.voice.updates.toLocaleString());
     if (learner.voice.perceived != null) {

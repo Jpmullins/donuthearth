@@ -12,7 +12,7 @@ import torch
 from hearth.english.voice import pcm
 from hearth.minecraft_ember import Ears, append_channels, effort, experiences
 from hearth.minecraft_grounding import VocalGrounding
-from hearth.minecraft_mind import Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, VISION_SIZE, native_resolution
+from hearth.minecraft_mind import AcousticOutcome, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, VISION_SIZE, native_resolution
 from hearth.minecraft_residents import spatial_audio
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, heard_bands, normalize_length, render_effort,
                                     save, voice_effort)
@@ -170,3 +170,29 @@ class MinecraftSensesTest(TestCase):
             prefix[:, 6:] = (prefix[:, 6:] + 143) % 256
             updated = model.write_logits(memory[:, 2], prefix)
             torch.testing.assert_close(initial[:, :6], updated[:, :6])
+
+    def test_sound_outcomes_use_past_context_and_the_three_sound_controls(self):
+        model = AcousticOutcome(8)
+        memory = torch.randn(1, 40, 8, requires_grad=True)
+        sound = torch.randn(1, 40, 8, requires_grad=True)
+        sight = torch.randn(1, 40, 8)
+        audible = torch.zeros(1, 40, dtype=torch.bool)
+        audible[:, [1, 2, 3, 25, 26, 27]] = True
+        ticks = torch.arange(40)[None] * 5
+        received = []
+        with model.change.register_forward_pre_hook(lambda _module, inputs: received.append(inputs[0].detach())):
+            result = model.errors(memory, sound, sight, audible, ticks)
+            changed = sight.clone()
+            changed[:, 5:8] += 3
+            revised = model.errors(memory, sound, changed, audible, ticks)
+        self.assertEqual(result.shape, (2, 3))
+        self.assertFalse(torch.equal(result[0], revised[0]))
+        torch.testing.assert_close(received[0], received[1])
+        torch.testing.assert_close(received[0][:, 0, :8], memory[0, [0, 24]])
+        torch.testing.assert_close(received[0][:, 0, 8:], received[0].flip(0)[:, 1, 8:])
+        self.assertFalse(received[0][:, 2, 8:].count_nonzero())
+        result.mean().backward()
+        self.assertGreater(int(memory.grad.count_nonzero()), 0)
+        self.assertGreater(int(sound.grad.count_nonzero()), 0)
+        self.assertFalse(memory.grad[0, [1, 2, 3, 5, 6, 7, 25, 26, 27]].count_nonzero())
+        self.assertIsNone(model.errors(memory, sound, sight, torch.zeros_like(audible), ticks))

@@ -23,7 +23,8 @@ from torch.nn import functional as F
 from .english.model import BEGIN, END, PAD
 from .minecraft_grounding import LOOKS, VocalGrounding
 from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
-                             PRINT_BYTES, VISION_SIZE, Ember, attention_heads, native_resolution, policy_statistics)
+                             PRINT_BYTES, VISION_SIZE, AcousticOutcome, Ember, attention_heads, native_resolution,
+                             policy_statistics)
 from .minecraft_voice import AudibleEvents, VocalPractice
 
 
@@ -148,7 +149,8 @@ def tensors(batch: list[list[Moment]], device: torch.device) -> dict[str, Tensor
     values = {name: put([[moment.senses[name] for moment in window] for window in batch],
                         torch.long if name == "ink" else None) for name in MODALITIES}
     for name, dtype in (("previous", torch.long), ("drive", torch.long), ("logp", torch.float32),
-                        ("printed", torch.bool), ("reward", torch.float32), ("consequence", torch.bool)):
+                        ("printed", torch.bool), ("reward", torch.float32), ("consequence", torch.bool),
+                        ("tick", torch.long)):
         values[name] = put([[getattr(moment, name) for moment in window] for window in batch], dtype)
     return values
 
@@ -182,6 +184,9 @@ class Learner:
         self.mind = Ember(**architecture).to(device)
         self.target = deepcopy(self.mind.senses).eval().requires_grad_(False)
         self.optimizer = torch.optim.AdamW(self.mind.parameters(), lr=0.0003, fused=device.type == "cuda")
+        self.acoustic = AcousticOutcome(self.mind.width).to(device)
+        self.acoustic_optimizer = torch.optim.AdamW(self.acoustic.parameters(), lr=0.0003, fused=device.type == "cuda")
+        self.sound_checks = {"checks": 0, "pairs": 0}
         self.history = deque(maxlen=HISTORY)
         self.unwritten = []
         self.trace = deque(maxlen=self.mind.context)
@@ -222,6 +227,11 @@ class Learner:
             self.segment = saved["segment"] + 1
             self.metrics = saved["metrics"]
             self.history.extend(experiences(directory, self.frames))
+            if "acoustic_outcome" in saved:
+                self.acoustic.load_state_dict(saved["acoustic_outcome"]["weights"])
+                self.acoustic_optimizer.load_state_dict(saved["acoustic_outcome"]["optimizer"])
+                self.sound_checks = saved["sound_checks"]
+        self.checked_through = self.frames
         self.grounding = VocalGrounding(voice_path, self.target.light, self.voice.mouth, self.mind.width, device)
 
     def separate(self) -> None:
@@ -254,13 +264,37 @@ class Learner:
         self.pages += int(previous.printed)
         self.moving += int(np.linalg.norm(body[[0, 2]]) > 0.02)
         if self.frames % 64 == 0:
-            self.train()
+            self.train(new_encounters=True)
         if len(self.unwritten) >= CHUNK:
             self.save()
 
-    def train(self) -> None:
+    @torch.no_grad()
+    def check_acoustic_outcomes(self, notes: list[Moment]) -> None:
+        if not notes:
+            return
+        edge = [moment for moment in notes if moment.segment == notes[-1].segment]
+        batch = tensors([edge], self.device)
+        data = tuple(batch[key] for key in MODALITIES)
+        seen = self.mind.senses(*data)
+        memory = self.mind.remember(self.mind.events(seen, batch["previous"], batch["printed"]))
+        sight = self.target.light(batch["light"][0].float() / 255).unsqueeze(0)
+        errors = self.acoustic.errors(memory, seen[:, :, 2], sight, batch["air"].flatten(2).any(-1), batch["tick"])
+        if errors is None:
+            return
+        heard, swapped, silent = errors.mean(0).tolist()
+        self.sound_checks = {
+            "checks": self.sound_checks["checks"] + 1,
+            "pairs": self.sound_checks["pairs"] + len(errors),
+            "latest": {"tick": edge[-1].tick, "pairs": len(errors), "heard": heard, "swapped": swapped, "silent": silent},
+        }
+
+    def train(self, new_encounters: bool = False) -> None:
         entries = list(self.history)
         span = self.mind.context
+        if new_encounters and self.frames > self.checked_through:
+            fresh = min(64, span, self.frames - self.checked_through)
+            self.check_acoustic_outcomes(entries[-fresh:])
+            self.checked_through = self.frames
         starts = [index for index in range(len(entries) - span + 1)
                   if entries[index].segment == entries[index + span - 1].segment]
         if not starts:
@@ -272,6 +306,10 @@ class Learner:
         reading = [index for index in starts if any(moment.printed for moment in entries[index:index + span])]
         if reading:
             indexes.extend(self.rng.choice(reading, size=min(4, len(reading)), replace=False).tolist())
+        audible = np.r_[0, np.cumsum([moment.senses["air"].any() for moment in entries])]
+        listening = [index for index in starts if audible[index + span] - audible[index] >= 6]
+        if listening:
+            indexes.extend(self.rng.choice(listening, size=min(4, len(listening)), replace=False).tolist())
         batch = tensors([entries[index:index + span] for index in indexes], self.device)
         data = tuple(batch[key] for key in MODALITIES)
         seen = self.mind.senses(*data)
@@ -289,11 +327,21 @@ class Learner:
             letters = self.mind.write_logits(memory[writing], text[:, :-1])
             wanted = text[:, 1:]
             ink_loss = F.cross_entropy(letters.flatten(0, 1), wanted.flatten(), ignore_index=PAD)
-        loss = world_loss + 0.4 * ink_loss + 0.2 * policy + 0.1 * utility
+        heard = self.acoustic.errors(memory, seen[:, :, 2], encoded[:, :, 0],
+                                     batch["air"].flatten(2).any(-1), batch["tick"])
+        sound_loss = memory.sum() * 0
+        if heard is not None:
+            matched, swapped, silent = heard.unbind(-1)
+            sound_loss = matched.mean() + 0.35 * silent.mean() + 0.2 * F.relu(0.01 + matched - swapped).mean()
+        loss = world_loss + 0.4 * ink_loss + 0.2 * policy + 0.1 * utility + 0.2 * sound_loss
         self.optimizer.zero_grad(set_to_none=True)
+        self.acoustic_optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(self.mind.parameters(), 1.0)
         self.optimizer.step()
+        if heard is not None:
+            torch.nn.utils.clip_grad_norm_(self.acoustic.parameters(), 1.0)
+            self.acoustic_optimizer.step()
         with torch.no_grad():
             for target, source in zip(self.target.parameters(), self.mind.senses.parameters(), strict=True):
                 target.lerp_(source, 0.025)
@@ -305,6 +353,7 @@ class Learner:
         self.updates += 1
         self.grounding.fit()
         self.metrics = {"event_loss": float(world_loss.detach()), "event_margin": float(margin.detach()),
+                        "sound_outcome_loss": float(sound_loss.detach()) if heard is not None else None,
                         "ink_loss": float(ink_loss.detach()) if writing.any() else None,
                         "policy_loss": float(policy.detach()), "value_loss": float(utility.detach())}
 
@@ -362,8 +411,10 @@ class Learner:
                  "moving": self.moving, "heard_self": self.heard_self,
                  "vision_size": VISION_SIZE,
                  "motor_sizes": MOTOR_SIZES,
-                 "parameters": sum(parameter.numel() for parameter in self.mind.parameters()),
+                 "parameters": sum(parameter.numel() for model in (self.mind, self.acoustic)
+                                   for parameter in model.parameters()),
                  "segment": self.segment, "metrics": self.metrics, "replayed": self.replayed,
+                 "sound_checks": self.sound_checks,
                  "architecture": {"width": self.mind.width, "depth": self.mind.depth, "context": self.mind.context},
                  "attention_heads": attention_heads(self.mind.width)}
         state["voice"] = {"updates": self.voice.steps, "attempts": self.voice.attempts,
@@ -375,7 +426,9 @@ class Learner:
         self.grounding.persist()
         stage = self.checkpoint.with_suffix(".tmp")
         torch.save({"format": "ember-minecraft-v1", "weights": self.mind.state_dict(), "target": self.target.state_dict(),
-                    "optimizer": self.optimizer.state_dict(), **state}, stage)
+                    "optimizer": self.optimizer.state_dict(), "acoustic_outcome": {
+                        "weights": self.acoustic.state_dict(), "optimizer": self.acoustic_optimizer.state_dict(),
+                    }, **state}, stage)
         stage.replace(self.checkpoint)
         publish(self.directory / "status.json", state)
         print(json.dumps(state), flush=True)
