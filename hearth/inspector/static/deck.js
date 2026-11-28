@@ -989,6 +989,14 @@ function showResources(panel, state, senses, stamina) {
       measure(panel,item.name,`${item.count}×${held ? " · In hand" : ""}`);
     }
   }
+  const tables = Object.entries(state.serving_tables ?? {});
+  if (tables.length) {
+    panel.append(text("h4","Serving tables"));
+    for (const [table, stock] of tables) {
+      const portions = Object.entries(stock).map(([food,count])=>`${count}× ${food}`);
+      measure(panel,table,portions.join(" · ") || "Empty trays");
+    }
+  }
 }
 
 function plot(records) {
