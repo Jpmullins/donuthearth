@@ -1013,6 +1013,21 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual((turn["address"], turn["prop"], turn["offer_prop"], turn["say"]), ("Ember", "Apple", True, "Apple."))
         self.assertFalse(turn["welcome"])
 
+    def test_mara_can_offer_to_carry_ember_to_a_hosted_table_across_town(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                action = next(value for value in schema["properties"]["action"]["enum"]
+                              if value.startswith("carry Ember to the gathering"))
+                return {"action": action, "say": "Let's meet Nell at the table."}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        town = {"places": [{"name": EAST_PATH_TABLE, "door": [253, 65, 37]}]}
+        gathering = {"community_host": "Nell", "community_table": EAST_PATH_TABLE}
+        current = {"plan": {}, "position": [210, 65, 62], "nearby_people": ["Ember"],
+                   "ember_in_view": True, "ember_within_reach": True}
+        turn = decision(ResidentModel(), mara, current, town, (), (), gathering)
+        self.assertEqual((turn["visit"], turn["carry"], turn["outing"]), (EAST_PATH_TABLE, "pick up", "together"))
+
     def test_resident_can_choose_a_new_stop_after_repeating_the_same_conversation(self):
         class ResidentModel:
             def respond(self, instruction, evidence, schema):

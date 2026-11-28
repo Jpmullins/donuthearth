@@ -1243,7 +1243,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 if (actor.caregiver and ember_reachable and current.get("can_walk", True) and public_site in known
                         and not shared_outing and position):
                     public_table = next(place for place in town["places"] if place["name"] == public_site)
-                    if public_table.get("door") and 5 <= math.dist(position, public_table["door"]) <= 40:
+                    if public_table.get("door") and math.dist(position, public_table["door"]) >= 5:
                         choices[f"carry Ember to the gathering at {public_site}"] = {
                             "visit": public_site, "outing": "together", "carry": "pick up",
                         }
@@ -1298,6 +1298,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "When there is nothing more to do with the same object, choose a fresh thing, a close place to go "
                 "together, or a quiet turn. For a trip, tell her where you are taking her. "
                 "A gathering is a chance for Ember to see what another person does with the same things. "
+                "Choose to carry her to a gathering if there is time to reach it and she is ready to go with you. "
                 "When showing or offering something, you may say a separate short invitation, such as "
                 "'Look over here.' or 'Want to take it?' Keep the invitation within 28 characters. "
                 "For an offer, add a short response in when_taken, including the object's name. You will only say "
