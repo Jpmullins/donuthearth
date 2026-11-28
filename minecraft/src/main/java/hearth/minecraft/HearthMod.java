@@ -541,7 +541,7 @@ public final class HearthMod implements ModInitializer {
         Vec3d side = new Vec3d(ahead.z, 0, -ahead.x);
         for (int length : new int[]{20, 12, 7}) {
             Vec3d intermediate = resident.getPos().add(ahead.multiply(Math.min(length, remaining * 0.75)));
-            for (int offset : new int[]{0, -5, 5, -9, 9}) {
+            for (int offset : new int[]{0, -5, 5, -9, 9, -14, 14}) {
                 Vec3d point = intermediate.add(side.multiply(offset));
                 BlockPos next = BlockPos.ofFloored(point.x, destination.getY(), point.z);
                 if (next.getSquaredDistance(destination) >= remaining * remaining) continue;
@@ -1138,7 +1138,8 @@ public final class HearthMod implements ModInitializer {
         Vec3d seen = maraLastSawEmber;
         if (seen == null) return;
         var route = mara.getNavigation();
-        if (!visible && (mara.squaredDistanceTo(seen) < 9 || maraSearchStep > 0)) {
+        double distance = mara.squaredDistanceTo(seen);
+        if (!visible && (distance < 9 || (maraSearchStep > 0 && distance <= 35 * 35))) {
             if (!route.isIdle()) return;
             for (int attempt = 0; attempt < 4; attempt++) {
                 int step = maraSearchStep++ % 32;
@@ -1154,15 +1155,17 @@ public final class HearthMod implements ModInitializer {
             }
             return;
         }
-        if (mara.squaredDistanceTo(seen) <= 5.5) {
+        if (distance <= 5.5) {
             route.stop();
             maraSearchTarget = null;
         } else if (route.isIdle() || maraSearchTarget == null || seen.squaredDistanceTo(maraSearchTarget) > 2) {
             if (approachPosition(mara, seen, 0.78)
-                    || (mara.squaredDistanceTo(seen) > 256 && startPartialLeg(mara, BlockPos.ofFloored(seen), 0.78))) {
+                    || (distance > 256 && startPartialLeg(mara, BlockPos.ofFloored(seen), 0.78))) {
                 maraSearchTarget = seen;
+            } else if (!visible && route.isIdle()) {
+                maraSearchingUntil = 0;
+                event(world, mara, "walk", "Route unavailable to Ember's last known location");
             }
-            else if (!visible && route.isIdle()) maraSearchStep = 1;
         }
     }
 

@@ -23,7 +23,7 @@ from torch.nn import functional as F
 from .english.model import BEGIN, END, PAD
 from .minecraft_grounding import VocalGrounding, scene_at
 from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
-                             PRINT_BYTES, SUPPORTED, VISION_SIZE, AcousticOutcome, ActionConsequences, Ember, attention_heads,
+                             PRINT_BYTES, SIDE_CONTACT, SUPPORTED, VISION_SIZE, AcousticOutcome, ActionConsequences, Ember, attention_heads,
                              native_resolution, policy_statistics)
 from .minecraft_voice import EAR_BLOCK, EAR_LIMIT, EAR_PAUSE, AudibleEvents, VocalPractice, side_pressure
 
@@ -212,6 +212,24 @@ def action_examples(batch: dict[str, Tensor], view: Tensor) -> tuple[Tensor, ...
             body[:, 1:][valid], view.diff(dim=1)[valid])
 
 
+def contact_checks(recent: list[Moment]) -> dict[str, int]:
+    """Count what followed movement efforts when Ember felt a side contact."""
+    contacts = repeats = moved_clear = 0
+    for previous, current, following in zip(recent, recent[1:], recent[2:]):
+        if (not previous.consequence or not current.consequence
+                or not (previous.segment == current.segment == following.segment)
+                or not (4 <= current.tick - previous.tick <= 6 and 4 <= following.tick - current.tick <= 6)):
+            continue
+        body, next_body = current.senses["body"], following.senses["body"]
+        before = previous.drive[2:4]
+        if not before.any() or body[SIDE_CONTACT] < 0.5 or body[SUPPORTED] > 0.5 or next_body[SUPPORTED] > 0.5:
+            continue
+        contacts += 1
+        repeats += int(np.array_equal(before, current.drive[2:4]))
+        moved_clear += int(next_body[SIDE_CONTACT] < 0.5 and np.linalg.norm(next_body[[0, 2]]) >= 0.02)
+    return {"contacts": contacts, "repeats": repeats, "moved_clear": moved_clear}
+
+
 class Learner:
     def __init__(self, directory: Path, device: torch.device, seed: int, config: dict | None = None):
         torch.manual_seed(seed)
@@ -307,7 +325,7 @@ class Learner:
         self.segment += 1
 
     def motor_logits(self, memory: Tensor, previous: Tensor, sight: Tensor, body: Tensor) -> tuple[Tensor, ...]:
-        logits = self.mind.policy(memory, previous)
+        logits = self.mind.policy(memory, previous, body)
         if not self.actions_in_policy:
             return logits
         offsets = self.actions.policy_offsets(memory, sight, body, previous)
@@ -581,6 +599,7 @@ class Learner:
                  "segment": self.segment, "metrics": self.metrics, "replayed": self.replayed,
                  "sound_checks": self.sound_checks,
                  "action_checks": self.action_checks, "actions_in_policy": self.actions_in_policy,
+                 "contact_checks": contact_checks(list(self.history)[-512:]),
                  "action_updates": self.action_updates,
                  "architecture": {"width": self.mind.width, "depth": self.mind.depth, "context": self.mind.context},
                  "attention_heads": attention_heads(self.mind.width)}
@@ -594,6 +613,7 @@ class Learner:
                           "directional": self.side_hearing.mixed,
                           "hearing_timing": self.hearing_timing,
                           "grounding": {"pairs": self.grounding.count, "updates": self.grounding.steps,
+                                        "rehearsal": sum(len(group) for group in self.grounding.rehearsal),
                                         **self.grounding.metrics,
                                         "timed_views": self.grounding.timed_views,
                                         "listening_views": self.grounding.listening_views,

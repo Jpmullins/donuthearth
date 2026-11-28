@@ -422,6 +422,11 @@ function showLearner(panel, learner) {
     measure(panel,"Sight change error with swapped effort",check.sight_swapped.toFixed(4));
     measure(panel,"Forecast available to the motor policy",learner.actions_in_policy ? "Yes" : "Awaiting stronger results");
   }
+  if (learner.contact_checks?.contacts) {
+    const {contacts, repeats, moved_clear} = learner.contact_checks;
+    measure(panel,"Repeated leg efforts after side contact",`${repeats} of ${contacts}`);
+    measure(panel,"Moved clear after side contact",`${moved_clear} of ${contacts}`);
+  }
   if (learner.voice) {
     measure(panel,"Vocal practice updates",learner.voice.updates.toLocaleString());
     if (learner.voice.perceived != null) {
@@ -451,6 +456,10 @@ function showLearner(panel, learner) {
     }
     if (learner.voice.grounding) {
       measure(panel,"View and sound pairs",learner.voice.grounding.pairs.toLocaleString());
+      if (learner.voice.grounding.rehearsal != null) {
+        measure(panel,"Older sight and sound recordings available for practice",
+          learner.voice.grounding.rehearsal.toLocaleString());
+      }
       if (learner.voice.grounding.timed_views !== undefined) {
         measure(panel,"Pairs aligned to sound onset",learner.voice.grounding.timed_views.toLocaleString());
       }
@@ -631,7 +640,7 @@ const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bod
     title:"Movement", shape:`${width} → ${motorScores} scores across ${motorGroups} groups`,
     description:"The learner samples one effort per control group. When its motion forecast passes a recent check, the policy can also use the predicted bodily changes for each choice.",
     pipeline:[["Latest state", `${width} features`],["Learned policy",`${motorScores} scores`],["Group softmax",`${motorGroups} distributions`],["Sample efforts","5-tick decisions, with sustained reach"]],
-    details:[["Neutral and continuation","Neutral has a fixed score bias in each group. The previous forward/back and sideways choices get an extra continuation bias. The learned scores can outweigh either bias."],
+    details:[["Neutral and continuation","Neutral has a fixed score bias in each group. A previous leg effort gets a continuation bias while Ember actually moves freely. At rest or after side contact, she samples her next effort from the learned scores and the neutral bias."],
              ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. A sustained reach can use the object in her hand even as she looks elsewhere. She can maintain that action for up to 44 ticks or cancel it. Minecraft resolves the effects."],
              ["Forecast feedback","The forecast tries each choice in one control group while holding the others at their previous settings. The current encounter supplies learned weights for those predicted changes."]],
   },

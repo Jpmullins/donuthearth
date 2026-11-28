@@ -117,7 +117,7 @@ class GroundedPhrases:
         return self.eye(torch.as_tensor(view, device=self.device).float() / 255)
 
     @torch.no_grad()
-    def examples(self, heard: list[Encounter]) -> list[PhraseTurn]:
+    def examples(self, heard: list[Encounter], first_turns: set[Encounter] | None = None) -> list[PhraseTurn]:
         retained = set(heard)
         self.cache = {key: pair for key, pair in self.cache.items() if key in retained}
         examples = []
@@ -131,7 +131,8 @@ class GroundedPhrases:
                 cached = self.visual_context(episode.view), units
                 self.cache[episode] = cached
             sight, units = cached
-            prior = prior_units[-PAST_STEPS:] if earlier_turn(episode, previous) else prior_units[:0]
+            prior = (prior_units[-PAST_STEPS:] if (first_turns is None or episode not in first_turns)
+                     and earlier_turn(episode, previous) else prior_units[:0])
             examples.append(PhraseTurn(sight, prior, units))
             previous, prior_units = episode, units
         return examples
@@ -169,23 +170,32 @@ class GroundedPhrases:
                         "helps": results["actual_start"] < 0.97 * min(results["shuffled_start"],
                             results["quiet_start"], results["shuffled_view_start"])}
 
-    def fit(self, encounters: list[Encounter], steps: int = 4) -> None:
+    def fit(self, encounters: list[Encounter], steps: int = 4, *,
+            rehearsal: list[list[Encounter]] | None = None) -> None:
         heard = [episode for episode in encounters if episode.full_sound is not None and episode.onset > 0]
         if len(heard) < HELD_TURNS + 32:
             return
         earlier = training_before_holdout(heard, HELD_TURNS)
         if len(earlier) < 16:
             return
+        cutoff = heard[-HELD_TURNS].onset - HOLDOUT_GAP
+        old_sections = [[episode for episode in section if episode.full_sound is not None
+                        and episode.onset > 0 and episode.finished < cutoff] for section in rehearsal or ()]
+        archived = [episode for section in old_sections for episode in section]
         if self.codebook is None:
-            self.make_units(earlier)
+            self.make_units(archived + earlier)
             if self.codebook is None:
                 return
-        complete = self.examples(heard)
+        first_turns = {section[0] for section in old_sections if section} | {heard[0]}
+        all_turns = self.examples(archived + heard, first_turns)
+        past_turns, complete = all_turns[:len(archived)], all_turns[len(archived):]
         eligible = set(earlier)
         training = [turn for episode, turn in zip(heard, complete, strict=True) if episode in eligible]
         held = complete[-HELD_TURNS:]
+        archived_count = min(4, len(past_turns))
         for _ in range(steps):
-            examples = [training[index] for index in self.rng.choice(len(training), 16, replace=False)]
+            examples = [training[index] for index in self.rng.choice(len(training), 16 - archived_count, replace=False)]
+            examples.extend(past_turns[index] for index in self.rng.choice(len(past_turns), archived_count, replace=False))
             view, past, prefix, desired = self.batch(examples)
             without_context = torch.rand(len(view), device=self.device) < 0.2
             view = view.masked_fill(without_context[:, None, None], 0)

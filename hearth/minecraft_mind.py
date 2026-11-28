@@ -19,8 +19,7 @@ PRINT_BYTES = 256
 MODALITIES = ("light", "body", "air", "ink")
 HORIZONS = ((1, 2, 3), (5, 6, 7, 8))
 BODY_CHANNELS = 12
-HUNGER, COMFORT, FATIGUE = 6, 7, 8
-SUPPORTED = 5
+SIDE_CONTACT, SUPPORTED, HUNGER, COMFORT, FATIGUE = 4, 5, 6, 7, 8
 VISION_SIZE = (160, 90)
 CUE_SAMPLES = 3
 CUE_AFTER = (4, 5, 6)
@@ -132,14 +131,19 @@ class Ember(nn.Module):
         causal = torch.ones((length, length), dtype=torch.bool, device=events.device).triu(1)
         return self.timeline(events + self.time[-length:], mask=causal, is_causal=True)
 
-    def policy(self, memory: Tensor, prior: Tensor) -> tuple[Tensor, ...]:
-        """Carry recent leg effort forward as a physical bias, with neutral head and hand positions."""
+    def policy(self, memory: Tensor, prior: Tensor, body: Tensor) -> tuple[Tensor, ...]:
+        """Let the last leg effort carry forward while the body is moving freely."""
         parts = self.motor(memory).split(MOTOR_SIZES, dim=-1)
         neutral = (1.3, 1.5, 0.5, 0.5, 1.6, 1.6, 0.9, 1.4, 4.0, 5.0, 2.8)
-        persistence = (0.0, 0.0, 2.2, 2.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-        return tuple(part + part.new_tensor([rest] + [0] * (size - 1))
-                     + F.one_hot(prior[..., axis], size) * hold
-                     for axis, (part, rest, size, hold) in enumerate(zip(parts, neutral, MOTOR_SIZES, persistence, strict=True)))
+        in_motion = body[..., (0, 2)].square().sum(-1).ge(0.02 ** 2)
+        moving_freely = in_motion & body[..., SIDE_CONTACT].lt(0.5) & body[..., SUPPORTED].lt(0.5)
+        scores = [part + part.new_tensor([rest] + [0] * (size - 1))
+                  for part, rest, size in zip(parts, neutral, MOTOR_SIZES, strict=True)]
+        for axis in (2, 3):
+            previous = prior[..., axis]
+            continuation = moving_freely & previous.ne(0)
+            scores[axis] = scores[axis] + 2.2 * continuation.unsqueeze(-1) * F.one_hot(previous, MOTOR_SIZES[axis])
+        return tuple(scores)
 
     def forecast(self, memory: Tensor, issued: Tensor) -> Tensor:
         condition = torch.cat((memory, motor_bits(issued).float()), dim=-1)

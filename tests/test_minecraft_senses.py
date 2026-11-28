@@ -12,10 +12,11 @@ import torch
 
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
-from hearth.minecraft_ember import HEARING_DELAY, Ears, action_examples, append_channels, effort, expand_action_tensor, experiences
-from hearth.minecraft_grounding import Encounter, SceneSound, VocalGrounding, scene_while_listening
+from hearth.minecraft_ember import (HEARING_DELAY, Ears, Moment, action_examples, append_channels, contact_checks, effort,
+                                   expand_action_tensor, experiences)
+from hearth.minecraft_grounding import Encounter, SceneSound, VocalGrounding, rehearsal_excerpts, scene_while_listening
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
-from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
+from hearth.minecraft_mind import (BODY_CHANNELS, SIDE_CONTACT, SUPPORTED, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
 from hearth.minecraft_residents import decision, interpretation, last_meal, local_hearing, prepare_turn, shared_activity, spatial_audio
 from hearth.minecraft_review import review
@@ -468,6 +469,70 @@ class MinecraftSensesTest(TestCase):
         extended = append_channels(weights, torch.Size([25, 12]), 0)
         torch.testing.assert_close(extended[:20], weights)
         self.assertEqual(int(extended[20:].count_nonzero()), 0)
+
+    def test_leg_continuation_requires_free_motion_and_a_previous_leg_effort(self):
+        mind = Ember(width=32, depth=1)
+        memory = torch.zeros(5, 32)
+        prior = torch.zeros(5, len(MOTOR_SIZES), dtype=torch.long)
+        prior[:4, 2] = 2
+        body = torch.zeros(5, BODY_CHANNELS)
+        body[[0, 1, 3, 4], 2] = -0.15
+        body[1, SIDE_CONTACT] = 1
+        body[3, SUPPORTED] = 1
+        scores = mind.policy(memory, prior, body)
+        torch.testing.assert_close(scores[2][0, 2] - scores[2][1:, 2], torch.full((4,), 2.2))
+        torch.testing.assert_close(scores[2][1, 1], scores[2][0, 1])
+        torch.testing.assert_close(scores[2][4, 0], scores[2][0, 0])
+
+    def test_contact_review_uses_contiguous_acknowledged_efforts(self):
+        def moment(tick, stride, side_contact=False, velocity=0.0, segment=1):
+            body = np.zeros(BODY_CHANNELS)
+            body[SIDE_CONTACT] = side_contact
+            body[2] = velocity
+            drive = np.zeros(len(MOTOR_SIZES), dtype=int)
+            drive[2] = stride
+            return Moment({"body": body}, drive, drive, 0, segment, tick, False, consequence=True)
+
+        replay = [moment(1, 2), moment(6, 2, side_contact=True), moment(11, 1, velocity=0.15),
+                  moment(16, 1, side_contact=True, segment=2), moment(21, 2, velocity=-0.15, segment=2)]
+        self.assertEqual(contact_checks(replay), {"contacts": 1, "repeats": 1, "moved_clear": 1})
+
+    def test_rehearsal_samples_chronological_excerpts_before_the_recent_window(self):
+        paths = [Path(f"{index}.npz") for index in range(1200)]
+        excerpts = rehearsal_excerpts(paths)
+        self.assertEqual([len(section) for section in excerpts], [16] * 8)
+        starts = [int(section[0].stem) for section in excerpts]
+        self.assertLess(starts[0], 100)
+        self.assertGreater(starts[-1], 800)
+        for section, start in zip(excerpts, starts, strict=True):
+            self.assertEqual(section, paths[start:start+16])
+        self.assertTrue(set(paths[-256:]).isdisjoint(path for section in excerpts for path in section))
+        self.assertNotEqual(rehearsal_excerpts(paths, rotation=1), excerpts)
+
+    def test_first_sound_in_an_excerpt_does_not_inherit_an_unrecorded_prior_turn(self):
+        with TemporaryDirectory() as directory:
+            model = GroundedPhrases(Path(directory), torch.nn.Identity(), Mouth(), 8, 3, torch.device("cpu"))
+            track = np.zeros((12, 24))
+            earlier = Encounter(np.zeros((3, 8)), track, track, onset=90, finished=100)
+            later = Encounter(np.zeros((3, 8)), track, track, onset=110, finished=120)
+            first_units = torch.tensor([1, 2])
+            model.cache = {earlier: (torch.zeros(3, 8), first_units), later: (torch.zeros(3, 8), torch.tensor([3, 4]))}
+            self.assertTrue(torch.equal(model.examples([earlier, later])[1].previous, first_units))
+            self.assertEqual(model.examples([earlier, later], {later})[1].previous.numel(), 0)
+
+    def test_phrase_training_can_mix_old_and_recent_encounters_across_updates(self):
+        with TemporaryDirectory() as directory:
+            model = GroundedPhrases(Path(directory), torch.nn.Identity(), Mouth(), 8, 3, torch.device("cpu"))
+            model.codebook = torch.zeros(192, 36)
+            track = np.zeros((12, 24))
+            view = torch.zeros(3, 8)
+            earlier = [Encounter(np.zeros((3, 8)), track, track, onset=t, finished=t+10) for t in range(100, 400, 20)]
+            recent = [Encounter(np.zeros((3, 8)), track, track, onset=t, finished=t+10) for t in range(500, 2100, 20)]
+            actual = torch.tensor([1, 2, 3])
+            model.cache = {record: (view, actual) for record in earlier + recent}
+            model.fit(recent, steps=2, rehearsal=[earlier])
+            self.assertEqual(model.steps, 2)
+            self.assertEqual(model.metrics["held"], 32)
 
     def test_expanded_hand_controls_preserve_the_prior_action_predictor(self):
         old_body_channels = 10
