@@ -104,6 +104,8 @@ Sight and sound training pairs are drawn from Ember's camera and ears. Recording
 
 `.venv/bin/python -m hearth.minecraft_alignment_trial --run runs/ember-minecraft --events runs/minecraft-world/config/hearth/events.jsonl --output runs/hearth-alignment-trial.json` compares utterance averaging with matching short stretches of sound. Add `--nearby` to test including recordings made close together as distractors. The trial trains new heads on earlier episodes and evaluates them on later ones. The shared camera and ear encoders have already learned from the live run. The observer's object names are used only to score the later two-choice examples.
 
+The same trial accepts `--detail` to include earlier visual features that preserve small image details. Mara can also give Ember a reassuring touch when she keeps looking at a held object after hearing Mara speak. The Deck counts those looks and touches as observable actions during a lesson.
+
 The mixed stereo recordings and their vocal checkpoints are stored under `voice-mixed` in the learner's output directory. Upgrading an existing life starts the vocal components from fresh weights and resumes the main model from its existing checkpoint.
 
 Residents can use the local `hearth-audio-runtime` recognizer to listen to Ember’s emitted waveforms. Only residents within earshot receive a tentative hearing, once the sound finishes. The learner hears the residents’ spoken responses through its ordinary audio stream.

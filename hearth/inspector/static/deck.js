@@ -547,6 +547,10 @@ function showReview(panel, review) {
     measure(panel,"Mara held an object in view and spoke",review.mara.held_in_view.toLocaleString());
     measure(panel,"Presentations that missed Ember’s view",review.mara.missed_presentations.toLocaleString());
   }
+  if (review.ember_attempts?.["held attention"] != null) {
+    measure(panel,"Ember kept looking at something Mara held",review.ember_attempts["held attention"].toLocaleString());
+    measure(panel,"Mara acknowledged a steady look with a touch",review.mara.held_attention_touches.toLocaleString());
+  }
   if (review.mara.display_in_view != null) {
     measure(panel,"Mara named a display in Ember’s view",review.mara.display_in_view.toLocaleString());
   }
@@ -614,6 +618,7 @@ function showReview(panel, review) {
     }
   }
   const cues = {point:"pointed to", showed:"showed", "showed display":"showed", "offered object":"held out", "put down":"set down",
+    "read label":"read the label",
     compared:"compared", "counter view":"showed"};
   if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));
   for (const exchange of [...(review.mara.exchanges ?? [])].reverse()) {

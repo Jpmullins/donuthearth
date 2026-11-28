@@ -176,6 +176,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "recent_handoffs": [{"who": event["who"], "content": event["content"]} for event in handoffs[-3:]]},
             "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible),
                      "grounded_turns": len(mara_grounded),
+                     "held_attention_touches": sum(event.get("who") == "Mara" and event.get("kind") == "care"
+                                                    and event.get("content") == "Gave Ember a reassuring touch after she looked steadily at the object."
+                                                    for event in events),
                      "labels_read_aloud": len(read_labels), "labels_missed": kinds["Mara", "label missed"],
                      "look_invitations": len(mara_invitations),
                      "display_in_view": len(shown_displays & audible),
@@ -199,7 +202,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                               "missed": sum(count for (_, kind), count in kinds.items() if kind == "counter missed")},
             "outings": {"approaches": kinds["Ember", "approach"], "approach_touches": approach_touches},
             "ember_attempts": {kind: kinds["Ember", kind] for kind in
-                               ("attention", "gesture", "vocal", "comparison reach", "comparison gaze")}}
+                               ("attention", "held attention", "gesture", "vocal", "comparison reach", "comparison gaze")}}
 
 
 def most_recent_meal(events: list[dict], previous: dict | None, tick: int, diagnostics: list[list[int]]) -> dict | None:

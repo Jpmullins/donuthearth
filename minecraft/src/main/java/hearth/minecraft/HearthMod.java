@@ -112,6 +112,7 @@ public final class HearthMod implements ModInitializer {
     private long lastEncouragedResponse = -1;
     private long maraWelcomesUntil = -1;
     private SharedAttention sharedAttention;
+    private HeldAttention heldAttention;
     private final Map<String, PropOffer> propOffers = new HashMap<>();
     private ComparisonChoice comparisonChoice;
     private final Map<String, Meal> errands = new HashMap<>();
@@ -162,6 +163,21 @@ public final class HearthMod implements ModInitializer {
         }
     }
     record SharedAttention(DisplayEntity.ItemDisplayEntity item, double distance, boolean alreadyFacing, long until) {}
+    static final class HeldAttention {
+        final HearthResident speaker;
+        final String item;
+        final long ready;
+        final long until;
+        long lookingSince = -1;
+        boolean noticed;
+
+        HeldAttention(HearthResident speaker, String item, long ready, long until) {
+            this.speaker = speaker;
+            this.item = item;
+            this.ready = ready;
+            this.until = until;
+        }
+    }
     record DisplayPair(DisplayEntity.ItemDisplayEntity first, DisplayEntity.ItemDisplayEntity second) {
         boolean intact() {
             return !first.isRemoved() && !second.isRemoved() && !first.getItemStack().isEmpty() && !second.getItemStack().isEmpty();
@@ -314,7 +330,8 @@ public final class HearthMod implements ModInitializer {
                 String name = resident.getName().getString();
                 keep(new Event(tick, "Ember", "gesture", "Reached toward " + name + ".", position(player.getEyePos()),
                                new String[] {name}, null, null));
-                if (tick <= maraWelcomesUntil && name.equals("Mara") && player instanceof ServerPlayerEntity ember) {
+                if (tick <= maraWelcomesUntil && heldAttention == null && name.equals("Mara")
+                        && player instanceof ServerPlayerEntity ember) {
                     encourage((ServerWorld)world, resident, ember);
                 }
             }
@@ -432,7 +449,13 @@ public final class HearthMod implements ModInitializer {
     }
 
     private void update(MinecraftServer server) {
-        if (atlas == null || server.getTicks() % 10 != 0) return;
+        if (atlas == null) return;
+        if (server.getTicks() % 10 != 0) {
+            if (heldAttention != null && !server.getTickManager().isFrozen()) {
+                observeHeldAttention(server.getOverworld(), server.getPlayerManager().getPlayer(learner));
+            }
+            return;
+        }
         try {
             migrateResidents(server.getOverworld());
             try (var files = Files.list(home.resolve("inbox"))) {
@@ -471,6 +494,7 @@ public final class HearthMod implements ModInitializer {
                 observeComparisonGaze(world, ember);
                 continueJourneys(world, ember);
                 observeSharedAttention(world, ember);
+                observeHeldAttention(world, ember);
             }
             snapshot(server);
         } catch (IOException failure) {
@@ -789,6 +813,9 @@ public final class HearthMod implements ModInitializer {
                     speaker.showHeldObject(until);
                     event(world, speaker, "offered object", turn.prop());
                 }
+                if (name.equals("Mara") && turn.welcome() && turn.prop() != null) {
+                    heldAttention = new HeldAttention(speaker, turn.prop(), now + 24, maraWelcomesUntil);
+                }
                 dialogues.put(name, new Dialogue(turn.line(), turn.next(), turn.deadline(),
                     afterSpeech, null, false, false, null, turn.prop(), null, null, 0, null, null, turn.withEmber(), false, label));
                 if (name.equals("Mara") && turn.next() != null) maraSearchingUntil = 0;
@@ -1101,9 +1128,7 @@ public final class HearthMod implements ModInitializer {
     private boolean presentInView(ServerWorld world, HearthResident actor, ServerPlayerEntity ember, String prop) {
         if (!heldName(actor).equals(prop)) return false;
         Vec3d toward = ember.getEyePos().subtract(actor.getEyePos()).multiply(1, 0, 1).normalize();
-        double handSide = actor.getMainArm() == Arm.RIGHT ? 0.31 : -0.31;
-        Vec3d shoulder = new Vec3d(-toward.z, 0, toward.x).multiply(handSide);
-        Vec3d hand = actor.getEyePos().add(0, -0.36, 0).add(toward.multiply(0.58)).add(shoulder);
+        Vec3d hand = raisedHandPosition(actor, toward);
         Vec3d eye = ember.getEyePos();
         if (actor.squaredDistanceTo(ember) <= 6.25 && visibleFrom(world, ember, eye, hand)) {
             actor.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
@@ -1128,6 +1153,37 @@ public final class HearthMod implements ModInitializer {
         }
         if (actor.squaredDistanceTo(ember) > 6.25) approachPosition(actor, ember.getPos(), 0.55);
         return false;
+    }
+
+    private static Vec3d raisedHandPosition(HearthResident actor, Vec3d forward) {
+        double handSide = actor.getMainArm() == Arm.RIGHT ? 0.31 : -0.31;
+        Vec3d shoulder = new Vec3d(-forward.z, 0, forward.x).multiply(handSide);
+        return actor.getEyePos().add(0, -0.36, 0).add(forward.multiply(0.58)).add(shoulder);
+    }
+
+    private void observeHeldAttention(ServerWorld world, ServerPlayerEntity ember) {
+        HeldAttention moment = heldAttention;
+        if (moment == null) return;
+        long now = world.getTime();
+        var actor = moment.speaker;
+        if (ember == null || !ember.isAlive() || ember.hasVehicle() || !actor.isAlive() || now > moment.until
+                || !actor.handRaised() || !moment.item.equals(heldName(actor)) || !canHear(actor, ember)) {
+            heldAttention = null;
+            return;
+        }
+        if (moment.noticed || now < moment.ready) return;
+        Vec3d hand = raisedHandPosition(actor, Vec3d.fromPolar(0, actor.getBodyYaw()));
+        if (!unobstructedView(ember) || !faces(ember, hand)
+                || !visibleFrom(world, ember, ember.getEyePos(), hand)) {
+            moment.lookingSince = -1;
+            return;
+        }
+        if (moment.lookingSince < 0) moment.lookingSince = now;
+        if (now - moment.lookingSince < 8) return;
+        moment.noticed = true;
+        keep(new Event(now, "Ember", "held attention", "Kept looking at the " + moment.item + " in Mara’s hand.",
+            position(ember.getEyePos()), new String[]{"Mara"}, null, null));
+        encourage(world, actor, ember);
     }
 
     private boolean acceptOffer(ServerWorld world, HearthResident giver, ServerPlayerEntity ember) {
@@ -1170,14 +1226,19 @@ public final class HearthMod implements ModInitializer {
             Event response = recent.next();
             if (response.tick() <= lastEncouragedResponse || world.getTime() - response.tick() > 120) break;
             if (response.who().equals("Ember")
-                    && java.util.List.of("attention", "gesture", "vocal", "comparison reach", "comparison gaze", "approach", "received object").contains(response.kind())
+                    && java.util.List.of("attention", "gesture", "vocal", "comparison reach", "comparison gaze", "approach",
+                        "received object", "held attention").contains(response.kind())
                     && java.util.Arrays.asList(response.audience()).contains("Mara")) {
                 lastEncouragedResponse = response.tick();
                 speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
                 speaker.swingHand(Hand.MAIN_HAND);
                 ServerPlayNetworking.send(ember, new ComfortPulse());
-                event(world, speaker, "care", response.kind().equals("approach")
-                    ? "Gave Ember a reassuring touch after she walked closer." : "Gave Ember a reassuring touch.");
+                String detail = switch (response.kind()) {
+                    case "approach" -> " after she walked closer";
+                    case "held attention" -> " after she looked steadily at the object";
+                    default -> "";
+                };
+                event(world, speaker, "care", "Gave Ember a reassuring touch" + detail + ".");
                 return;
             }
         }
@@ -2495,7 +2556,7 @@ public final class HearthMod implements ModInitializer {
             .map(resident -> resident.getName().getString()).toArray(String[]::new);
         double[] ear = {source.getX(), source.getEyeY(), source.getZ(), source.getYaw()};
         keep(new Event(tick, "Ember", "vocal", "Ember made a sound.", position(source.getEyePos()), audience, ear, voice));
-        if (tick <= maraWelcomesUntil && java.util.Arrays.asList(audience).contains("Mara")) {
+        if (tick <= maraWelcomesUntil && heldAttention == null && java.util.Arrays.asList(audience).contains("Mara")) {
             HearthResident mara = residents(world).get("Mara");
             if (mara != null) encourage(world, mara, source);
         }

@@ -15,7 +15,7 @@ from hearth.english.voice import pcm
 from hearth.minecraft_ember import (HEARING_DELAY, Ears, Moment, action_examples, append_channels, contact_checks, effort,
                                    expand_action_tensor, experiences)
 from hearth.minecraft_grounding import (
-    Encounter, SceneSound, VocalGrounding, alignment_loss, ambiguous_pairs, match_scores,
+    Encounter, SceneSound, VocalGrounding, alignment_loss, ambiguous_pairs, encode_scene_sound, match_scores,
     print_while_listening, rehearsal_excerpts, scene_while_listening,
 )
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
@@ -156,6 +156,20 @@ class MinecraftSensesTest(TestCase):
         self.assertTrue(torch.isfinite(scores).all())
         scores.sum().backward()
         self.assertTrue(all(torch.isfinite(param.grad).all() for param in spans.parameters()))
+
+    def test_visual_detail_preserves_the_coarse_representation(self):
+        eye = Senses(16).light
+        mouth = Mouth()
+        device = torch.device("cpu")
+        frame = np.full((3, 3, 90, 160), 128, dtype=np.uint8)
+        sound = np.ones((mouth.encoder[0].in_channels, 32), dtype=np.float32)
+        examples = [Encounter(frame, sound)]
+        reference = encode_scene_sound(examples, eye, mouth, device)
+        detailed = encode_scene_sound(examples, eye, mouth, device, preserve_detail=True)
+        self.assertGreater(detailed[0].size(-1), reference[0].size(-1))
+        torch.testing.assert_close(detailed[0][..., :64], reference[0])
+        for actual, expected in zip(detailed[1:], reference[1:], strict=True):
+            torch.testing.assert_close(actual, expected)
 
     def test_alignment_does_not_penalize_overlapping_or_repeated_sounds(self):
         tones = np.tile(np.linspace(0, 1, 96, dtype=np.float32), (48, 1))
@@ -618,6 +632,33 @@ class MinecraftSensesTest(TestCase):
             self.assertEqual(restored.senses["body"].shape, (BODY_CHANNELS,))
             self.assertEqual(restored.senses["body"][-1], 0)
             self.assertFalse(restored.consequence)
+
+    def test_resident_can_eat_from_a_nearby_tray_before_continuing_work(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.food = schema["properties"]["food"]["enum"]
+                return {"food": self.food[-1]}
+
+        iona = next(person for person in PEOPLE if person.name == "Iona")
+        current = {"plan": {}, "felt": {"hunger": 0.8}, "food_on_table": True}
+        result = decision(ResidentModel(), iona, current, {"places": []}, (), (), {})
+        self.assertEqual(result["food"], "take food")
+        result = decision(ResidentModel(), iona, {**current, "carrying_food": "Apple"}, {"places": []}, (), (), {})
+        self.assertEqual(result["food"], "eat")
+
+    def test_held_attention_and_the_reassuring_touch_are_visible_to_review(self):
+        previous = {"world": {"tick": 0}, "learner": {}}
+        current = {"world": {"tick": 110}, "learner": {}, "observer_age": 1}
+        events = [{"tick": 30, "who": "Mara", "kind": "showed", "content": "Apple"},
+                  {"tick": 30, "who": "Mara", "kind": "speech", "content": "Apple.", "ear": [0, 0, 0, 0]},
+                  {"tick": 63, "who": "Ember", "kind": "held attention", "content": "Kept looking at the apple.",
+                   "audience": ["Mara"]},
+                  {"tick": 63, "who": "Mara", "kind": "care",
+                   "content": "Gave Ember a reassuring touch after she looked steadily at the object."}]
+        result = review(previous, current, events, [])
+        self.assertEqual(result["ember_attempts"]["held attention"], 1)
+        self.assertEqual(result["mara"]["held_attention_touches"], 1)
+        self.assertEqual(shared_activity(events, "Mara", 110)["ember_then_did"], ["Kept looking at the apple."])
 
     def test_comparison_review_keeps_residents_separate_and_ignores_diagnostics(self):
         previous = {"world": {"tick": 20}, "learner": {}}

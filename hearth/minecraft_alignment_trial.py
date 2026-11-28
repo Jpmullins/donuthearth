@@ -33,8 +33,9 @@ def encoders(run: Path, device: torch.device) -> tuple[torch.nn.Module, Mouth, d
 
 
 @torch.no_grad()
-def encode_archive(eye, mouth, device, episodes: list[Encounter]) -> tuple[torch.Tensor, ...]:
-    chunks = [encode_scene_sound(episodes[start:start + 24], eye, mouth, device, include_listening=True)
+def encode_archive(eye, mouth, device, episodes: list[Encounter], *, detail: bool = False) -> tuple[torch.Tensor, ...]:
+    chunks = [encode_scene_sound(episodes[start:start + 24], eye, mouth, device, include_listening=True,
+                                 preserve_detail=detail)
               for start in range(0, len(episodes), 24)]
     lengths = [max(chunk[i].size(1) for chunk in chunks) for i in range(4)]
     return tuple(torch.cat([F.pad(values, (0, 0, 0, length - values.size(1))) if values.ndim == 3
@@ -135,7 +136,11 @@ def main():
     parser.add_argument("--steps", type=int, default=600)
     parser.add_argument("--seed", type=int, nargs="+", default=[241, 318, 427])
     parser.add_argument("--recordings", type=int, help="Limit to this many earliest recordings to repeat an earlier split")
-    parser.add_argument("--nearby", action="store_true", help="Compare uniform and nearby sampling with the same model")
+    variant_options = parser.add_mutually_exclusive_group()
+    variant_options.add_argument("--nearby", action="store_true",
+                                 help="Compare uniform and nearby sampling with the same model")
+    variant_options.add_argument("--detail", action="store_true",
+                                 help="Compare coarse visual regions with regions retaining earlier visual features")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
     device = torch.device(args.device)
@@ -154,7 +159,8 @@ def main():
     held = list(range(boundary, len(episodes)))
     eye, mouth, encoder_history = encoders(args.run, device)
     width = mouth.start.size(-1)
-    features = encode_archive(eye, mouth, device, episodes)
+    features = encode_archive(eye, mouth, device, episodes, detail=args.detail)
+    baseline_features = (features[0][..., :64], *features[1:])
     neutral = ambiguous_pairs(episodes, torch.device("cpu")).to(device)
     pairs = grounded_pairs(args.events, episodes, held)
     order = np.random.default_rng(19).permutation(held)
@@ -167,13 +173,18 @@ def main():
         samples = np.stack([rng.choice(past, 16, replace=False) for _ in range(args.steps)])
         torch.manual_seed(seed)
         mean = SceneSound(width).to(device)
-        variant = SceneSound(width, focus_on_spans=not args.nearby).to(device)
-        variant.load_state_dict(mean.state_dict())
-        variant_name = "nearby_recordings" if args.nearby else "short_spans"
+        visual_width = features[0].size(-1)
+        variant = SceneSound(width, focus_on_spans=not (args.nearby or args.detail), visual_width=visual_width).to(device)
+        initial = mean.state_dict()
+        if args.detail:
+            initial["vision.0.weight"] = F.pad(initial["vision.0.weight"], (0, visual_width - 64))
+        variant.load_state_dict(initial)
+        variant_name = "visual_detail" if args.detail else "nearby_recordings" if args.nearby else "short_spans"
         variant_samples = nearby_batches(samples, past, episodes, seed) if args.nearby else samples
-        for label, model, batches in (("utterance_mean", mean, samples), (variant_name, variant, variant_samples)):
-            train(model, torch.as_tensor(batches, device=device), features, neutral)
-            measured = {"seed": seed, "model": label, **evaluate(model, groups, pairs, features, neutral)}
+        for label, model, batches, inputs in (("utterance_mean", mean, samples, baseline_features),
+                                               (variant_name, variant, variant_samples, features)):
+            train(model, torch.as_tensor(batches, device=device), inputs, neutral)
+            measured = {"seed": seed, "model": label, **evaluate(model, groups, pairs, inputs, neutral)}
             result["runs"].append(measured)
             print(json.dumps(measured), flush=True)
     if args.output:

@@ -231,7 +231,7 @@ def shared_activity(events, name, tick):
         if event["who"] != name or event["kind"] != "speech" or not event.get("ear") or when not in cues:
             continue
         replies = [reply["content"] for reply in events if reply["tick"] > when and reply["who"] == "Ember"
-                   and reply["kind"] in ("attention", "gesture", "vocal", "approach", "received object")
+                   and reply["kind"] in ("attention", "held attention", "gesture", "vocal", "approach", "received object")
                    and name in reply["audience"]]
         target = cues[when]
         activity = {"object": target, "you_said": event["content"], "seconds_ago": (tick - when) // 20,
@@ -468,7 +468,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         for turn in prior[-4:]
     )
     another_stop = (not actor.caregiver and position and "Ember" not in nearby and familiar_talk
-                    and not meal and hunger < 0.65 and current.get("can_walk", True)
+                    and not meal and hunger < 0.72 and current.get("can_walk", True)
                     and not current.get("destination_on_foot") and host_site != current.get("place"))
     if another_stop:
         bounds = next((place.get("bounds") for place in town["places"] if place["name"] == current.get("place")), None)
@@ -740,13 +740,6 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     " Ember is close and neither of you has anything to handle here. Go get a portion and "
                     "bring it back to share. Leave carry, visit, and outing empty for this errand."
                 )
-        if hunger >= 0.72 and not meal and (held or ("get a meal" in food and current.get("can_walk", True))):
-            properties["food"]["enum"] = ["eat" if held else "get a meal"]
-            properties["visit"]["enum"] = [""]
-            properties["outing"]["enum"] = ["stop" if shared_outing else ""]
-            properties["seek"]["enum"] = [False]
-            properties["carry"]["enum"] = ["set down" if current.get("ember_in_arms") else ""]
-            instruction += " Pause your plans to eat. You can let Ember know what you're doing."
         if hunger >= 0.65 and not meal and not failed_meal:
             instruction += (
                 " Eat while you can still get to food. Use 'eat' if carrying food or 'get a meal' otherwise. "
@@ -829,6 +822,21 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             )
             if not prop_in_hand and reachable_props:
                 instruction += " You can pick up a reachable object to bring on your way to her."
+    if hunger >= 0.72 and not meal:
+        meal_action = ""
+        if held:
+            meal_action = "eat"
+        elif any(current.get(source) for source in ("food_on_table", "food_on_ground", "pantry_within_reach")):
+            meal_action = "take food"
+        elif "get a meal" in food and current.get("can_walk", True):
+            meal_action = "get a meal"
+        if meal_action:
+            properties["food"]["enum"] = [meal_action]
+            properties["visit"]["enum"] = [""]
+            properties["outing"]["enum"] = ["stop" if shared_outing else ""]
+            properties["seek"]["enum"] = [False]
+            properties["carry"]["enum"] = ["set down" if current.get("ember_in_arms") else ""]
+            instruction += " Pause your plans to eat. You can let anyone nearby know what you're doing."
     if eaten is not None and hunger < 0.35 and not meal:
         instruction += (
             " Your recent_meal records food you already ate, and you feel fed. Carry on with the part of your "
@@ -1072,7 +1080,8 @@ def main():
                 if from_memory:
                     continue
                 ember_attempt = event["who"] == "Ember" and event["kind"] in (
-                    "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "approach", "received object")
+                    "vocal", "gesture", "attention", "held attention", "comparison reach", "comparison gaze",
+                    "approach", "received object")
                 last_turn = prior[listener][-1] if prior[listener] else {}
                 active_play = last_turn.get("address") == "Ember" and any(
                     last_turn.get(cue) for cue in ("prop", "show_display", "reference_hand"))
@@ -1127,7 +1136,7 @@ def main():
             for event in local_events:
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
                 if identity in visited_events or event["kind"] not in (
-                        "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "approach",
+                        "speech", "vocal", "gesture", "attention", "held attention", "comparison reach", "comparison gaze", "approach",
                         *witnessed_actions):
                     continue
                 if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):

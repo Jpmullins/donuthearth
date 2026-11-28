@@ -122,10 +122,10 @@ class SceneVoice(nn.Module):
 class SceneSound(nn.Module):
     """Score whether patches of a scene and short stretches of a sound belong together."""
 
-    def __init__(self, mouth_width: int, width: int = 96, *, focus_on_spans: bool = False):
+    def __init__(self, mouth_width: int, width: int = 96, *, focus_on_spans: bool = False, visual_width: int = 64):
         super().__init__()
         self.focus_on_spans = focus_on_spans
-        self.vision = nn.Sequential(nn.Linear(64, width), nn.GELU(), nn.Linear(width, width))
+        self.vision = nn.Sequential(nn.Linear(visual_width, width), nn.GELU(), nn.Linear(width, width))
         self.audio = nn.Sequential(nn.Conv1d(mouth_width, width, 5, padding=2), nn.GELU(),
                                    nn.Conv1d(width, width, 3, padding=1))
 
@@ -196,14 +196,24 @@ def match_scores(scores: Tensor, ambiguous: Tensor | None = None) -> dict:
 
 @torch.no_grad()
 def encode_scene_sound(examples: list[Encounter], eye: nn.Module, mouth: Mouth, device: torch.device,
-                       include_listening: bool = False) -> tuple[Tensor, ...]:
+                       include_listening: bool = False, *, preserve_detail: bool = False) -> tuple[Tensor, ...]:
     groups = [np.concatenate((example.view, example.listening))
               if include_listening and example.listening is not None else example.view for example in examples]
     counts = [len(group) for group in groups]
     longest = max(counts)
     view = np.stack([np.pad(group, ((0, longest - len(group)), (0, 0), (0, 0), (0, 0))) for group in groups])
     photos = torch.as_tensor(view, device=device).flatten(0, 1).float() / 255
-    regions = F.adaptive_avg_pool2d(eye[:6](photos), (5, 8)).flatten(2).transpose(1, 2)
+    if preserve_detail:
+        fine = eye[:2](photos)
+        middle = eye[2:4](fine)
+        coarse = eye[4:6](middle)
+        # Small held objects can disappear in an average over the deeper features.
+        regions = torch.cat((F.adaptive_avg_pool2d(coarse, (5, 8)),
+                             F.adaptive_max_pool2d(middle, (5, 8)),
+                             F.adaptive_max_pool2d(fine, (5, 8))), dim=1)
+    else:
+        regions = F.adaptive_avg_pool2d(eye[:6](photos), (5, 8))
+    regions = regions.flatten(2).transpose(1, 2)
     seen = torch.arange(longest, device=device) < torch.tensor(counts, device=device)[:, None]
     visible = seen.repeat_interleave(regions.size(1), dim=1)
     regions = regions.reshape(len(examples), -1, regions.size(-1))
