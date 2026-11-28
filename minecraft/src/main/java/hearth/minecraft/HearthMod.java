@@ -85,8 +85,9 @@ public final class HearthMod implements ModInitializer {
     private Vec3d maraSearchTarget;
     private int maraSearchStep;
     private long maraSearchingUntil;
-    private long lastVocalTick = -60;
+    private long vocalReadyTick;
     private long lastVocalSequence = -1;
+    private VocalAssembly vocalDrive;
     private long lastReachTick = -60;
     private long maraLastFedEmber = -1;
     private long maraLastDeclinedFood = -1;
@@ -109,6 +110,19 @@ public final class HearthMod implements ModInitializer {
     record SharedAttention(DisplayEntity.ItemDisplayEntity item, double distance, boolean alreadyFacing, long until) {}
     record Clock(String operation, float rate) {}
     record Pantry(String place, BlockPos cupboard) {}
+    static final class VocalAssembly {
+        final long sequence;
+        final long began;
+        final byte[] bands;
+        int received;
+
+        VocalAssembly(VocalPulse first, long tick) {
+            sequence = first.sequence();
+            began = tick;
+            bands = new byte[first.total()];
+        }
+    }
+
     static final class Meal {
         final ArrayDeque<Pantry> options;
         final long ends;
@@ -1124,20 +1138,32 @@ public final class HearthMod implements ModInitializer {
         long tick = world.getTime();
         if (atlas == null || !learner.equalsIgnoreCase(source.getName().getString()) || !source.isAlive()
                 || world.getTickManager().isFrozen() || !pulse.fitsBody() || pulse.sequence() <= lastVocalSequence
-                || tick - lastVocalTick < 30) return;
-        String voice = tick + "-" + pulse.sequence();
+                || tick < vocalReadyTick) return;
+        if (vocalDrive != null && tick - vocalDrive.began > 20) vocalDrive = null;
+        if (pulse.offset() == 0 && (vocalDrive == null || pulse.sequence() > vocalDrive.sequence)) {
+            vocalDrive = new VocalAssembly(pulse, tick);
+        }
+        VocalAssembly drive = vocalDrive;
+        if (drive == null || drive.sequence != pulse.sequence() || drive.bands.length != pulse.total()
+                || drive.received != pulse.offset()) return;
+        System.arraycopy(pulse.bands(), 0, drive.bands, drive.received, pulse.bands().length);
+        drive.received += pulse.bands().length;
+        if (drive.received < drive.bands.length) return;
+        vocalDrive = null;
+        String voice = tick + "-" + drive.sequence;
         Path folder = home.resolve("voice");
         try {
             Files.createDirectories(folder);
             Path stage = folder.resolve(voice + ".tmp");
-            Files.write(stage, pulse.bands());
+            Files.write(stage, drive.bands);
             Files.move(stage, folder.resolve(voice + ".bands"), StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException failure) {
             LOGGER.warn("Could not carry Ember's vocal effort to Hearth");
             return;
         }
-        lastVocalSequence = pulse.sequence();
-        lastVocalTick = tick;
+        lastVocalSequence = drive.sequence;
+        int frames = drive.bands.length / VocalPulse.BANDS;
+        vocalReadyTick = tick + Math.max(30, (4 * frames + 24) / 25 + 2);
         String[] audience = residents(world).values().stream()
             .filter(resident -> resident.squaredDistanceTo(source) <= 49 && source.canSee(resident))
             .map(resident -> resident.getName().getString()).toArray(String[]::new);

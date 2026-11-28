@@ -397,7 +397,6 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
     pending = None
     previous_drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
     previous_ink = b""
-    last_vocal_command = -1000
     last_advance = monotonic()
     try:
         while limit is None or learner.frames - old_frames < limit:
@@ -432,7 +431,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             sequence += 1
             publish(effort_path, effort(pending.drive, sequence))
             audible = learner.audible
-            audible.hear(ears.span, tick, tick - last_vocal_command <= 30)
+            audible.hear(ears.span, tick, tick <= learner.voice.own_sound_until)
             recall = None
             if audible.arrivals or audible.completed or tick - learner.voice.last_heard > 100:
                 glimpses = [moment.senses["light"] for moment in list(learner.recent)[-LOOKS:]]
@@ -444,7 +443,6 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
                                              float(sense["body"][COMFORT]), recall)
             if utterance is not None:
                 publish(client / "voice.json", utterance)
-                last_vocal_command = tick
     except KeyboardInterrupt:
         pass
     finally:

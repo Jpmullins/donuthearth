@@ -18,8 +18,10 @@ from .english.voice import BANDS, FFT, HOP, RATE, pcm, sound
 
 
 MOTOR_STEPS = 96
+MIN_MOTOR_STEPS = 24
+PHRASE_STEPS = 480
 STRIDE = 4
-HISTORY = 32
+HISTORY = PHRASE_STEPS // STRIDE
 TRAIN_CLIPS = 256
 EAR_BLOCK = RATE // 100
 EAR_PAUSE = 16
@@ -103,10 +105,10 @@ def heard_bands(path: Path) -> Tensor:
     return torch.log1p(4 * spectrum.abs())
 
 
-def normalize_length(track: Tensor, maximum: int = 480) -> Tensor:
+def normalize_length(track: Tensor, maximum: int = PHRASE_STEPS) -> Tensor:
     length = min(track.size(-1), maximum)
-    padding = (-length) % STRIDE
-    return F.pad(track[:, :length], (0, padding))
+    aligned = length + (-length) % STRIDE
+    return F.pad(track[:, :length], (0, max(MIN_MOTOR_STEPS, aligned) - length))
 
 
 class Mouth(nn.Module):
@@ -198,22 +200,27 @@ def collect(hearing: Path, archive: Path) -> list[tuple[Path, Tensor]]:
     return samples
 
 
-def draw(samples: list[Tensor], rng: np.random.Generator, count: int, device: torch.device) -> Tensor:
+def draw(samples: list[Tensor], rng: np.random.Generator, count: int, device: torch.device, frames: int) -> Tensor:
     tracks = []
     for index in rng.integers(0, len(samples), size=count):
         track = samples[index]
-        offset = int(rng.integers(0, max(1, track.size(-1) - MOTOR_STEPS + 1)))
-        window = track[:, offset:offset + MOTOR_STEPS]
-        tracks.append(F.pad(window, (0, MOTOR_STEPS - window.size(-1))))
+        offset = int(rng.integers(0, max(1, track.size(-1) - frames + 1)))
+        window = track[:, offset:offset + frames]
+        tracks.append(F.pad(window, (0, frames - window.size(-1))))
     return torch.stack(tracks).to(device)
 
 
 def fit(model: Mouth, optimizer: torch.optim.Optimizer, tracks: list[Tensor],
         rng: np.random.Generator, steps: int) -> None:
     device = model.start.device
+    longer = [track for track in tracks if track.size(-1) > MOTOR_STEPS]
+    longest = min(PHRASE_STEPS, max((track.size(-1) for track in longer), default=MOTOR_STEPS))
+    phrase = longest + (-longest) % STRIDE
     for _ in range(steps):
-        target = draw(tracks, rng, 24, device)
-        broken = target * (torch.rand((len(target), 1, MOTOR_STEPS), device=device) > 0.12)
+        frames = phrase if rng.random() >= 0.5 else MOTOR_STEPS
+        sources = longer if frames > MOTOR_STEPS else tracks
+        target = draw(sources, rng, max(6, 24 * MOTOR_STEPS // frames), device, frames)
+        broken = target * (torch.rand((len(target), 1, frames), device=device) > 0.12)
         encoded = model.encode(broken)
         reconstructed = model.drive(encoded)
         with torch.no_grad():
@@ -233,14 +240,14 @@ def pressure(commands: Tensor) -> bytes:
 
 
 def voice_effort(commands: Tensor, sequence: int) -> dict:
-    assert commands.ndim == 2 and commands.size(0) == BANDS and STRIDE <= commands.size(1) <= MOTOR_STEPS
+    assert commands.ndim == 2 and commands.size(0) == BANDS and MIN_MOTOR_STEPS <= commands.size(1) <= PHRASE_STEPS
     quantized = (commands.detach().cpu().T.clamp(0, 7) * (255 / 7)).round().to(torch.uint8)
     return {"sequence": sequence, "bands": b64encode(quantized.numpy().tobytes()).decode("ascii")}
 
 
 def render_effort(bands: bytes) -> bytes:
     frames = len(bands) // BANDS
-    if len(bands) % BANDS or not STRIDE <= frames <= MOTOR_STEPS:
+    if len(bands) % BANDS or not MIN_MOTOR_STEPS <= frames <= PHRASE_STEPS:
         raise ValueError("Unexpected length for a vocal effort")
     levels = torch.from_numpy(np.frombuffer(bands, dtype=np.uint8).copy()).float().reshape(frames, BANDS) * (7 / 255)
     return pressure(levels.T)
@@ -251,6 +258,11 @@ def restore(path: Path, device: torch.device) -> tuple[Mouth, dict]:
     if state["format"] != "hearth-minecraft-mouth-v1":
         raise ValueError("Expected a Hearth mouth checkpoint")
     mouth = Mouth().to(device)
+    old_order = state["mouth"]["order"]
+    if old_order.size(0) < mouth.order.size(0):
+        extended = mouth.order.detach().clone()
+        extended[:old_order.size(0)].copy_(old_order)
+        state["mouth"]["order"] = extended
     mouth.load_state_dict(state["mouth"])
     return mouth, state
 
@@ -276,6 +288,12 @@ class VocalPractice:
         self.optimizer = torch.optim.AdamW(self.mouth.parameters(), lr=0.0003, fused=device.type == "cuda")
         if saved:
             self.optimizer.load_state_dict(saved["optimizer"])
+            positions = self.optimizer.state.get(self.mouth.order, {})
+            for key in ("exp_avg", "exp_avg_sq"):
+                if key in positions:
+                    missing = self.mouth.order.size(0) - positions[key].size(0)
+                    if missing > 0:
+                        positions[key] = F.pad(positions[key], (0, 0, 0, missing))
         self.optimizer.param_groups[0]["lr"] = 0.0003
         self.gate = nn.Linear(size, 1).to(device)
         nn.init.zeros_(self.gate.weight)
@@ -298,6 +316,8 @@ class VocalPractice:
         self.pending = None
         self.last_heard = -1000
         self.recent_clip = None
+        self.busy_until = -1
+        self.own_sound_until = -1
         self.expected = 0.0
         self.checkpoint = directory / "practice.pt"
         if self.checkpoint.is_file():
@@ -320,8 +340,7 @@ class VocalPractice:
         except (OSError, ValueError, wave.Error):
             self.condition = None
             return
-        window = heard[:, -MOTOR_STEPS:]
-        self.condition = F.pad(window, (0, MOTOR_STEPS - window.size(-1)))[None].to(self.mouth.start.device)
+        self.condition = normalize_length(heard)[None].to(self.mouth.start.device)
         if recorded.stem not in self.trained:
             self.trained.add(recorded.stem)
             self.experiences.append(heard)
@@ -340,7 +359,7 @@ class VocalPractice:
         if self.pending is not None:
             began, context, acted, copied, before, opening, warmth, peak, invitation = self.pending
             peak = max(peak, comfort - warmth)
-            if tick - began < 110 and (peak < 0.15 or tick - began < 18) and (acted or not fresh):
+            if tick < self.busy_until or (tick - began < 110 and (peak < 0.15 or tick - began < 18) and (acted or not fresh)):
                 self.pending = (began, context, acted, copied, before, opening, warmth, peak, invitation)
                 return None
             if 18 <= tick - began < 160:
@@ -379,6 +398,9 @@ class VocalPractice:
             self.recalls += 1
         else:
             commands = self.mouth.continue_sound(None)[0]
+        sounding_ticks = (4 * commands.size(-1) + 24) // 25
+        self.busy_until = tick + max(30, sounding_ticks + 10)
+        self.own_sound_until = self.busy_until + 6
         self.attempts += 1
         return {**voice_effort(commands, time_ns()), "until": tick + 22}
 

@@ -1,7 +1,9 @@
+from base64 import b64decode
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 import wave
 
 import numpy as np
@@ -12,7 +14,8 @@ from hearth.minecraft_ember import Ears, append_channels, effort, experiences
 from hearth.minecraft_grounding import VocalGrounding
 from hearth.minecraft_mind import Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, VISION_SIZE, native_resolution
 from hearth.minecraft_residents import spatial_audio
-from hearth.minecraft_voice import AudibleEvents, Mouth
+from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, heard_bands, normalize_length, render_effort,
+                                    save, voice_effort)
 
 
 class MinecraftSensesTest(TestCase):
@@ -82,6 +85,41 @@ class MinecraftSensesTest(TestCase):
             self.assertEqual(heard.mixed, 1)
             self.assertFalse(heard.completed)
             self.assertIsNone(heard.other)
+
+    def test_vocal_imitation_preserves_the_duration_and_order_of_long_heard_sound(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            clip = directory / "heard.wav"
+            time = np.arange(32_000) / 16_000
+            samples = 0.16 * np.sin(2 * np.pi * np.where(time < 1, 200, 420) * time)
+            clip.write_bytes(pcm(samples))
+            voice = VocalPractice(directory, torch.device("cpu"), 8)
+            with patch("hearth.minecraft_voice.fit"):
+                voice.listen(clip)
+            expected = normalize_length(heard_bands(clip))
+            torch.testing.assert_close(voice.condition[0], expected)
+            commands = voice.mouth.imitate(voice.condition)[0]
+            pulse = b64decode(voice_effort(commands, 1)["bands"])
+            with wave.open(BytesIO(render_effort(pulse)), "rb") as recording:
+                self.assertGreater(recording.getnframes() / recording.getframerate(), 1.9)
+
+    def test_phrase_context_restores_old_vocal_positions_and_optimizer_moments(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            mouth = Mouth()
+            mouth.order = torch.nn.Parameter(mouth.order[:32].detach().clone())
+            optimizer = torch.optim.AdamW(mouth.parameters())
+            mouth.order.square().mean().backward()
+            optimizer.step()
+            previous = optimizer.state[mouth.order]["exp_avg"]
+            save(mouth, optimizer, directory, 1, [])
+            continued = VocalPractice(directory, torch.device("cpu"), 8)
+            order = continued.mouth.order
+            moment = continued.optimizer.state[order]["exp_avg"]
+            torch.testing.assert_close(order[:32], mouth.order)
+            torch.testing.assert_close(moment[:32], previous)
+            self.assertEqual(moment.shape, order.shape)
+            self.assertFalse(moment[32:].count_nonzero())
 
     def test_scene_pair_keeps_the_onset_view_and_waits_for_hearing_to_finish(self):
         with TemporaryDirectory() as folder:

@@ -35,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.Base64;
 
 /** The optional learner client exchanges rendered light, bodily signals, and relative motor drives. */
@@ -224,10 +225,13 @@ public final class HearthClient implements ClientModInitializer {
         JsonObject turn = JsonParser.parseString(Files.readString(inbox)).getAsJsonObject();
         long sequence = turn.get("sequence").getAsLong();
         if (sequence <= newestVoice || client.world.getTime() > turn.get("until").getAsLong()) return;
-        VocalPulse pulse = new VocalPulse(sequence, Base64.getDecoder().decode(turn.get("bands").getAsString()));
-        if (!pulse.fitsBody()) return;
+        byte[] bands = Base64.getDecoder().decode(turn.get("bands").getAsString());
+        if (!VocalPulse.effortSize(bands.length)) return;
         newestVoice = sequence;
-        ClientPlayNetworking.send(pulse);
+        for (int offset = 0; offset < bands.length; offset += VocalPulse.FRAGMENT) {
+            int end = Math.min(offset + VocalPulse.FRAGMENT, bands.length);
+            ClientPlayNetworking.send(new VocalPulse(sequence, offset, bands.length, Arrays.copyOfRange(bands, offset, end)));
+        }
     }
 
     private void release(MinecraftClient client) {
