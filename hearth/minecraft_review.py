@@ -90,6 +90,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
     mara_grounded = (presented | shown_displays | referred_to_hand
                      | {when for who, when in heard_comparisons | heard_market if who == "Mara"}) & audible
+    mara_invitations = {event["tick"] for event in events
+                        if event.get("who") == "Mara" and event.get("kind") == "look invitation"} & audible
     heard_here = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
                   and event.get("ear") is not None}
     offered = {(event["who"], event["tick"]) for event in events if event.get("kind") == "offered object"} & heard_here
@@ -159,6 +161,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "recent_handoffs": [{"who": event["who"], "content": event["content"]} for event in handoffs[-3:]]},
             "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible),
                      "grounded_turns": len(mara_grounded),
+                     "look_invitations": len(mara_invitations),
                      "display_in_view": len(shown_displays & audible),
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
                      "referred_to_ember_hand": len(referred_to_hand & audible),

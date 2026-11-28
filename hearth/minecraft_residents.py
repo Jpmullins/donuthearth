@@ -70,19 +70,29 @@ def submit(home, message, prefix="turn"):
 
 
 def prepare_turn(teacher, folder, turn):
+    def record(line):
+        try:
+            spoken = teacher(turn["resident"], line)
+            with wave.open(BytesIO(spoken), "rb") as recording:
+                ticks = math.ceil(20 * recording.getnframes() / recording.getframerate())
+        except (OSError, RuntimeError, ValueError, WebSocketException, wave.Error) as failure:
+            print(f"Resident voice {turn['resident']}: {type(failure).__name__}", flush=True)
+            return "", 0
+        ticket = uuid4().hex
+        (folder / f"{ticket}.wav").write_bytes(spoken)
+        return ticket, ticks
+
     line = turn["say"].strip()
-    if not line:
-        return {**turn, "reference_hand": "", "compare_with": "", "show_display": ""}
-    try:
-        spoken = teacher(turn["resident"], line)
-        with wave.open(BytesIO(spoken), "rb") as recording:
-            speech_ticks = math.ceil(20 * recording.getnframes() / recording.getframerate())
-    except (OSError, RuntimeError, ValueError, WebSocketException, wave.Error) as failure:
-        print(f"Resident voice {turn['resident']}: {type(failure).__name__}", flush=True)
-        return {**turn, "say": "", "reference_hand": "", "compare_with": "", "show_display": ""}
-    ticket = uuid4().hex
-    (folder / f"{ticket}.wav").write_bytes(spoken)
-    return {**turn, "say": line, "audio": ticket, "speech_ticks": speech_ticks}
+    audio, ticks = record(line) if line else ("", 0)
+    if not audio:
+        return {**turn, "say": "", "reference_hand": "", "compare_with": "", "show_display": "",
+                "comparison_invitation": ""}
+    invitation = turn.get("comparison_invitation", "").strip()
+    if invitation:
+        cue_audio, cue_ticks = record(invitation)
+        turn = {**turn, "comparison_invitation": invitation if cue_audio else "",
+                "invitation_audio": cue_audio, "invitation_ticks": cue_ticks}
+    return {**turn, "say": line, "audio": audio, "speech_ticks": ticks}
 
 
 def spatial_audio(mono_wav, source, ear):
@@ -309,7 +319,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     hunger = (current.get("felt") or {}).get("hunger", 0)
     prop_in_hand = current.get("object_in_hand", "")
     ember_hand = current.get("ember_visible_object", "")
-    named_displays = objects.copy() if "Ember" in nearby and not meal else []
+    named_displays = current.get("showable_displays", objects) if "Ember" in nearby and not meal else []
     if ember_hand:
         audience.add("Ember")
     reachable_props = set(current.get("reachable_objects", [])[:18])
@@ -375,7 +385,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "reference_hand": {"type": "string", "enum": ["", ember_hand] if ember_hand else [""]},
         "compare_with": {"type": "string", "enum": ["", *comparison_names]},
         "guide_comparison": {"type": "boolean", "enum": [False, True] if actor.caregiver and can_share_view else [False]},
-        "comparison_invitation": ({"type": "string", "maxLength": 45} if can_share_view
+        "comparison_invitation": ({"type": "string", "maxLength": 45} if (
+            can_share_view or (actor.caregiver and "Ember" in nearby and not meal
+                               and (named_displays or props - {"put down", "put on market counter"})))
                                   else {"type": "string", "enum": [""]}),
     }
     instruction = (
@@ -451,7 +463,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         instruction += (
             " To name a single object on a stand, choose its name in show_display and address Ember. "
             "You'll point at it and speak when she can see it. Leave prop, lookAt, compare_with, reference_hand "
-            "and visit empty. This also works for things fixed to stands that you cannot pick up."
+            "and visit empty. This also works for things fixed to stands that you cannot pick up. "
+            "Use comparison_invitation for a short invitation to look if her attention is elsewhere."
         )
     if books:
         instruction += (
@@ -747,19 +760,25 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "or heard and keep the thing in the conversation. The action is performed in the world, then you give "
                 "her room to look, make a sound, or reach. If possible, offer a thing she can take or name what she is "
                 "already handling. A sound or reach alone does not mean she knows a word. "
-                "If you've already held something out, keep it available and respond to what just happened."
+                "If you've already held something out, keep it available and respond to what just happened. "
+                "For something you're showing or offering, include a short phrase to draw her attention if she is "
+                "looking elsewhere, such as 'Look over here.' You'll say the object's name separately."
             )
-            step = {"type": "object", "additionalProperties": False, "required": ["action", "say"],
+            step = {"type": "object", "additionalProperties": False, "required": ["action", "say", "invite"],
                     "properties": {"action": {"type": "string", "enum": list(choices)},
-                                   "say": {"type": "string", "minLength": 1, "maxLength": 45}}}
+                                   "say": {"type": "string", "minLength": 1, "maxLength": 45},
+                                   "invite": {"type": "string", "maxLength": 28}}}
             turn = giver.respond(prompt, json.dumps(evidence, ensure_ascii=False), step)
+            actions = choices[turn["action"]]
             return {
                 "resident": actor.name, "goal": turn["action"], "visit": "",
                 "outing": "stop" if properties["outing"]["enum"] == ["stop"] else "", "say": turn["say"],
                 "address": "Ember", "seek": False, "lookAt": "", "note": "", "carry": "", "food": "",
                 "encourage": recent_response, "welcome": True, "prop": "", "offer_prop": False,
                 "show_display": "", "tally_item": "", "tally_count": -1, "reference_hand": "", "compare_with": "",
-                "guide_comparison": False, "comparison_invitation": "", **choices[turn["action"]],
+                "guide_comparison": False,
+                "comparison_invitation": turn.get("invite", "") if "reference_hand" not in actions else "",
+                **actions,
             }
     reply = giver.respond(instruction, json.dumps(evidence, ensure_ascii=False), schema)
     if reply.get("offer_prop") and (not can_offer or reply.get("address") != "Ember"
@@ -934,8 +953,9 @@ def main():
                     try:
                         turn = pending[name].result()
                         if turn["reference_hand"] and turn["reference_hand"] != hand:
-                            if turn.get("audio"):
-                                (prepared / f"{turn['audio']}.wav").unlink(missing_ok=True)
+                            for track in ("audio", "invitation_audio"):
+                                if turn.get(track):
+                                    (prepared / f"{turn[track]}.wav").unlink(missing_ok=True)
                             continue
                         submit(home, turn)
                         recent[name] = tick

@@ -17,7 +17,7 @@ from hearth.minecraft_grounding import Encounter, SceneSound, VocalGrounding, sc
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
-from hearth.minecraft_residents import decision, interpretation, last_meal, local_hearing, shared_activity, spatial_audio
+from hearth.minecraft_residents import decision, interpretation, last_meal, local_hearing, prepare_turn, shared_activity, spatial_audio
 from hearth.minecraft_review import review
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     save, side_pressure, voice_effort)
@@ -301,7 +301,7 @@ class MinecraftSensesTest(TestCase):
                 actions = schema["properties"]
                 if "action" in actions:
                     self.options = actions["action"]["enum"]
-                    return {"action": "offer Apple for Ember to take", "say": "Apple."}
+                    return {"action": "offer Apple for Ember to take", "say": "Apple.", "invite": "Look over here."}
                 return {"visit": "Market", "address": "Ember", "say": "Let's go together."}
 
         mara = next(person for person in PEOPLE if person.name == "Mara")
@@ -311,8 +311,40 @@ class MinecraftSensesTest(TestCase):
         turn = decision(model, mara, current, {"places": []}, (), (), {})
         self.assertEqual(model.options, ["show Apple in your hand", "offer Apple for Ember to take"])
         self.assertEqual((turn["prop"], turn["offer_prop"], turn["say"], turn["visit"]), ("Apple", True, "Apple.", ""))
+        self.assertEqual(turn["comparison_invitation"], "Look over here.")
         request = (("Ember", "May have said: Let's go to the market."),)
         self.assertEqual(decision(model, mara, current, {"places": []}, request, (), {})["visit"], "Market")
+
+    def test_mara_only_selects_displays_she_can_plausibly_show_ember(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.choices = schema["properties"]["action"]["enum"]
+                return {"action": self.choices[0], "say": "Apple.", "invite": "Here."}
+
+        model = ResidentModel()
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
+                   "nearby_objects": ["apple", "blue cloth"], "showable_displays": ["apple"]}
+        result = decision(model, mara, current, {"places": []}, (), (), {})
+        self.assertEqual(model.choices, ["point to apple on its stand"])
+        self.assertEqual(result["show_display"], "apple")
+
+    def test_presentation_invitation_and_label_are_prepared_as_separate_audio(self):
+        def voice(_resident, text):
+            duration = {"Look over here.": 8000, "Apple.": 4000}[text]
+            with BytesIO() as buffer:
+                with wave.open(buffer, "wb") as clip:
+                    clip.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                    clip.writeframes(b"\x00\x00" * duration)
+                return buffer.getvalue()
+
+        with TemporaryDirectory() as directory:
+            prepared = Path(directory)
+            turn = prepare_turn(voice, prepared, {"resident": "Mara", "say": "Apple.", "comparison_invitation": "Look over here."})
+            self.assertEqual((turn["invitation_ticks"], turn["speech_ticks"]), (10, 5))
+            self.assertNotEqual(turn["invitation_audio"], turn["audio"])
+            self.assertEqual(set(prepared.glob("*.wav")),
+                             {prepared / f"{turn[key]}.wav" for key in ("audio", "invitation_audio")})
 
     def test_mara_can_choose_and_end_an_outing_using_the_visible_state(self):
         class ResidentModel:
@@ -401,6 +433,14 @@ class MinecraftSensesTest(TestCase):
         food = review(previous, current, events, [])["food"]
         self.assertEqual(food["ember_servings"], 1)
         self.assertEqual(food["ember_meals"], ["Ate Carrot."])
+
+    def test_review_does_not_count_an_invitation_to_look_as_a_presentation(self):
+        previous = {"world": {"tick": 0}, "learner": {}}
+        current = {"world": {"tick": 50, "ember": [0, 0, 0]}, "learner": {}, "observer_age": 1}
+        events = [{"tick": 10, "who": "Mara", "kind": "look invitation", "content": "Here."},
+                  {"tick": 10, "who": "Mara", "kind": "speech", "content": "Here.", "ear": [0, 0, 0, 0]}]
+        mara = review(previous, current, events, [])["mara"]
+        self.assertEqual((mara["look_invitations"], mara["grounded_turns"]), (1, 0))
 
     def test_hand_efforts_are_relative_and_old_motion_weights_keep_their_values(self):
         drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)

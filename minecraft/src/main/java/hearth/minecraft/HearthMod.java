@@ -126,7 +126,7 @@ public final class HearthMod implements ModInitializer {
                  String food, String address, boolean seek, boolean encourage, boolean welcome, String audio,
                  String prop, String reference_hand, String compare_with, int speech_ticks, boolean guide_comparison,
                  String comparison_invitation, String show_display, String tally_item, int tally_count, String outing,
-                 boolean offer_prop) {}
+                 boolean offer_prop, String invitation_audio, int invitation_ticks) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
                     boolean welcome, String audio, String prop, String handReference, DisplayPair comparison, int speechTicks,
                     ViewPreparation preparation, DisplayEntity.ItemDisplayEntity display, boolean withEmber,
@@ -164,13 +164,18 @@ public final class HearthMod implements ModInitializer {
     static final class ViewPreparation {
         final boolean guide;
         final String invitation;
+        final String audio;
+        final int speechTicks;
         BlockPos destination;
         boolean attempted;
         boolean invited;
+        long listenUntil;
 
-        ViewPreparation(boolean guide, String invitation) {
+        ViewPreparation(boolean guide, String invitation, String audio, int speechTicks) {
             this.guide = guide;
             this.invitation = invitation;
+            this.audio = audio;
+            this.speechTicks = speechTicks;
         }
     }
     static final class ComparisonChoice {
@@ -334,7 +339,7 @@ public final class HearthMod implements ModInitializer {
                         .then(CommandManager.argument("place", StringArgumentType.greedyString()).executes(context ->
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
                                 "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
-                                false, false, null, null, null, null, 0, false, "", "", "", -1, "", false)) ? 1 : 0))))));
+                                false, false, null, null, null, null, 0, false, "", "", "", -1, "", false, null, 0)) ? 1 : 0))))));
     }
 
     private boolean hearthBody(LivingEntity entity) {
@@ -516,6 +521,11 @@ public final class HearthMod implements ModInitializer {
         BlockPos destination = new BlockPos(door[0], door[1], door[2]);
         var path = navigation.findPathTo(destination, 0);
         if (path != null && path.reachesTarget() && navigation.startMovingAlong(path, speed)) return true;
+        return startPartialLeg(resident, destination, speed);
+    }
+
+    private boolean startPartialLeg(HearthResident resident, BlockPos destination, double speed) {
+        var navigation = resident.getNavigation();
         for (Place room : places.values()) {
             if (!room.rooms() || !inside(resident, room)) continue;
             // The reachable way out can be on the side opposite the eventual destination.
@@ -643,7 +653,9 @@ public final class HearthMod implements ModInitializer {
             } else if (turn.leaveAfter() == 0 && turn.prop() != null && !heldName(speaker).equals(turn.prop())) {
                 if (!errands.containsKey(name)) approachProp(world, speaker, turn.prop());
             } else if (turn.leaveAfter() == 0 && (canHear(speaker, ember)
-                    || (turn.preparation() != null && ember != null && ember.getVehicle() == speaker))) {
+                    || (turn.preparation() != null && turn.preparation().guide
+                        && ember != null && ember.getVehicle() == speaker))) {
+                if (turn.preparation() != null && now < turn.preparation().listenUntil) continue;
                 DisplayPair pair = turn.comparison();
                 boolean market = marketView(turn.referent());
                 if (market && !prepareViewing(world, speaker, ember, marketTargets(world, turn.referent()),
@@ -652,12 +664,19 @@ public final class HearthMod implements ModInitializer {
                 if (pair != null && !prepareViewing(world, speaker, ember,
                     java.util.List.of(pair.first().getPos(), pair.second().getPos()), 49, false, turn.preparation())) continue;
                 var display = turn.display();
-                if (display != null && (ember.squaredDistanceTo(display) > 20.25
-                        || !speaker.canSee(display) || !inView(world, ember, display.getPos()))) continue;
+                if (display != null && !displayInFrame(world, speaker, ember, display)) {
+                    if (showableDisplay(world, speaker, ember, display)) {
+                        inviteToView(world, speaker, ember, turn.preparation(), display.getPos());
+                    }
+                    continue;
+                }
                 if (turn.prop() != null) {
                     if (name.equals("Mara")) maraSearchingUntil = 0;
                     if (turn.offerProp() && (ember.hasVehicle() || !ember.getMainHandStack().isEmpty())) continue;
-                    if (!presentInView(world, speaker, ember, turn.prop())) continue;
+                    if (!presentInView(world, speaker, ember, turn.prop())) {
+                        inviteToView(world, speaker, ember, turn.preparation(), ember.getEyePos());
+                        continue;
+                    }
                 }
                 if (!errands.containsKey(name) && !(name.equals("Mara") && now < maraSearchingUntil)
                         && (turn.prop() != null || !journeys.containsKey(name))) {
@@ -724,7 +743,7 @@ public final class HearthMod implements ModInitializer {
         Vec3d facing = ember.getRotationVec(1);
         boolean allVisible = (market || !ember.hasVehicle()) && canHear(speaker, ember) && targets.stream()
             .allMatch(target -> ember.squaredDistanceTo(target) <= rangeSquared && (market
-                ? inMarketFrame(world, ember, eye, facing, target) : inView(world, ember, target)));
+                ? inCameraFrame(world, ember, eye, facing, target) : inView(world, ember, target)));
         if (allVisible) return true;
         Vec3d center = targets.stream().reduce(Vec3d.ZERO, Vec3d::add).multiply(1.0 / targets.size());
         if (preparation.guide && !preparation.attempted && withinFeedingReach(speaker, ember)
@@ -734,13 +753,20 @@ public final class HearthMod implements ModInitializer {
             preparation.destination = startViewGuide(world, speaker, ember, targets, center, rangeSquared, market);
             if (preparation.destination != null) return false;
         }
-        if (!preparation.invited && !preparation.invitation.isEmpty() && canHear(speaker, ember)) {
-            preparation.invited = true;
-            speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, center);
-            speaker.swingHand(Hand.MAIN_HAND);
-            event(world, speaker, "speech", preparation.invitation);
-        }
+        inviteToView(world, speaker, ember, preparation, center);
         return false;
+    }
+
+    private void inviteToView(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
+                              ViewPreparation preparation, Vec3d target) {
+        if (preparation != null && !preparation.invited && !preparation.invitation.isEmpty() && canHear(speaker, ember)) {
+            preparation.invited = true;
+            preparation.listenUntil = world.getTime() + preparation.speechTicks + 12;
+            speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, target);
+            speaker.swingHand(Hand.MAIN_HAND);
+            event(world, speaker, "look invitation", preparation.invitation);
+            event(world, speaker, "speech", preparation.invitation, preparation.audio);
+        }
     }
 
     private BlockPos startViewGuide(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
@@ -796,11 +822,11 @@ public final class HearthMod implements ModInitializer {
                                      java.util.List<Vec3d> targets, Vec3d center, double rangeSquared, boolean market) {
         Vec3d facing = center.subtract(eye).normalize();
         return targets.stream().allMatch(target -> eye.squaredDistanceTo(target) <= rangeSquared && (market
-            ? inMarketFrame(world, ember, eye, facing, target)
+            ? inCameraFrame(world, ember, eye, facing, target)
             : facing.dotProduct(target.subtract(eye).normalize()) >= 0.85 && visibleFrom(world, ember, eye, target)));
     }
 
-    private static boolean inMarketFrame(ServerWorld world, ServerPlayerEntity ember, Vec3d eye, Vec3d facing, Vec3d target) {
+    private static boolean inCameraFrame(ServerWorld world, ServerPlayerEntity ember, Vec3d eye, Vec3d facing, Vec3d target) {
         // The Hearth client renders its 70-degree field of view at 16:9.
         Vec3d offset = target.subtract(eye);
         double depth = offset.dotProduct(facing);
@@ -816,6 +842,18 @@ public final class HearthMod implements ModInitializer {
     private static boolean visibleFrom(ServerWorld world, LivingEntity viewer, Vec3d eye, Vec3d target) {
         return world.raycast(new RaycastContext(eye, target, RaycastContext.ShapeType.COLLIDER,
                              RaycastContext.FluidHandling.NONE, viewer)).getType() == HitResult.Type.MISS;
+    }
+
+    private static boolean showableDisplay(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
+                                           DisplayEntity.ItemDisplayEntity display) {
+        return ember.squaredDistanceTo(display) <= 20.25 && speaker.canSee(display)
+            && visibleFrom(world, ember, ember.getEyePos(), display.getPos());
+    }
+
+    private static boolean displayInFrame(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
+                                          DisplayEntity.ItemDisplayEntity display) {
+        return ember.squaredDistanceTo(display) <= 20.25 && speaker.canSee(display)
+            && inCameraFrame(world, ember, ember.getEyePos(), ember.getRotationVec(1), display.getPos());
     }
 
     private DisplayPair findComparison(ServerWorld world, HearthResident resident, String first, String second) {
@@ -932,13 +970,17 @@ public final class HearthMod implements ModInitializer {
         double handSide = actor.getMainArm() == Arm.RIGHT ? 0.31 : -0.31;
         Vec3d shoulder = new Vec3d(-toward.z, 0, toward.x).multiply(handSide);
         Vec3d hand = actor.getEyePos().add(0, -0.36, 0).add(toward.multiply(0.58)).add(shoulder);
-        if (actor.squaredDistanceTo(ember) <= 6.25 && inView(world, ember, hand)) {
+        Vec3d eye = ember.getEyePos();
+        if (actor.squaredDistanceTo(ember) <= 6.25 && visibleFrom(world, ember, eye, hand)) {
             actor.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
             actor.setBodyYaw(actor.getYaw());
-            actor.getNavigation().stop();
-            if (!actor.showHeldObject(world.getTime() + 20)) return false;
-            event(world, actor, "showed", prop);
-            return true;
+            boolean handUp = actor.showHeldObject(world.getTime() + 20);
+            if (inCameraFrame(world, ember, eye, ember.getRotationVec(1), hand)) {
+                actor.getNavigation().stop();
+                if (!handUp) return false;
+                event(world, actor, "showed", prop);
+                return true;
+            }
         }
         if (!actor.getNavigation().isIdle() || !canSeeEmber(actor, ember) || ember.getVehicle() == actor) return false;
         Vec3d ahead = ember.getRotationVec(1).multiply(1, 0, 1).normalize();
@@ -946,10 +988,11 @@ public final class HearthMod implements ModInitializer {
         var route = actor.getNavigation();
         for (int side : new int[]{0, -1, 1}) {
             Vec3d place = ember.getPos().add(ahead.multiply(1.8)).add(sideways.multiply(side));
-            if (!inView(world, ember, place.add(0, 1.0, 0))) continue;
+            if (!inCameraFrame(world, ember, eye, ember.getRotationVec(1), place.add(0, 1.0, 0))) continue;
             var path = route.findPathTo(BlockPos.ofFloored(place), 0);
-            if (path != null && path.reachesTarget() && route.startMovingAlong(path, 0.55)) break;
+            if (path != null && path.reachesTarget() && route.startMovingAlong(path, 0.55)) return false;
         }
+        if (actor.squaredDistanceTo(ember) > 6.25) approachPosition(actor, ember.getPos(), 0.55);
         return false;
     }
 
@@ -1107,7 +1150,10 @@ public final class HearthMod implements ModInitializer {
             route.stop();
             maraSearchTarget = null;
         } else if (route.isIdle() || maraSearchTarget == null || seen.squaredDistanceTo(maraSearchTarget) > 2) {
-            if (approachPosition(mara, seen, 0.78)) maraSearchTarget = seen;
+            if (approachPosition(mara, seen, 0.78)
+                    || (mara.squaredDistanceTo(seen) > 256 && startPartialLeg(mara, BlockPos.ofFloored(seen), 0.78))) {
+                maraSearchTarget = seen;
+            }
             else if (!visible && route.isIdle()) maraSearchStep = 1;
         }
     }
@@ -1302,7 +1348,11 @@ public final class HearthMod implements ModInitializer {
                         && world.getBlockState(step.up()).getCollisionShape(world, step.up()).isEmpty())
                     .map(BlockPos::toImmutable);
                 var path = navigation.findPathToAny(dryApproaches, 0);
-                if (path != null && path.reachesTarget()) navigation.startMovingAlong(path, 0.75);
+                if (path != null && path.reachesTarget()) {
+                    navigation.startMovingAlong(path, 0.75);
+                } else if (actor.squaredDistanceTo(remembered) > 256) {
+                    startPartialLeg(actor, target, 0.75);
+                }
             }
             errand.following = remembered;
         }
@@ -1513,6 +1563,7 @@ public final class HearthMod implements ModInitializer {
                 var viewer = canSeeEmber(resident, ember) ? ember : resident;
                 display = exhibits(world, resident).stream()
                     .filter(item -> item.getItemStack().getName().getString().equals(displayName))
+                    .filter(item -> viewer != ember || showableDisplay(world, resident, ember, item))
                     .min(Comparator.comparingDouble(viewer::squaredDistanceTo)).orElse(null);
             }
             if (display == null) {
@@ -1580,8 +1631,10 @@ public final class HearthMod implements ModInitializer {
         if (addressed) {
             boolean offerProp = order.offer_prop() && !prop.isEmpty() && !onErrand;
             if (offerProp) place = null;
-            ViewPreparation preparation = comparison == null && !marketView(order.lookAt()) ? null
-                : new ViewPreparation(mara && order.guide_comparison(), shortText(order.comparison_invitation(), 45));
+            boolean visualTurn = comparison != null || marketView(order.lookAt()) || display != null || !prop.isEmpty();
+            ViewPreparation preparation = visualTurn
+                ? new ViewPreparation(mara && order.guide_comparison(), shortText(order.comparison_invitation(), 45),
+                    order.invitation_audio(), Math.max(0, Math.min(100, order.invitation_ticks()))) : null;
             dialogues.put(order.resident(), new Dialogue(spoken, place, now + (prop.isEmpty() && display == null ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
                 handReference.isEmpty() ? null : handReference, comparison, Math.max(0, Math.min(120, order.speech_ticks())),
@@ -2383,6 +2436,9 @@ public final class HearthMod implements ModInitializer {
                 .filter(display -> actor.squaredDistanceTo(display) <= 10.24)
                 .map(display -> display.getItemStack().getName().getString());
             if (company.contains(new JsonPrimitive("Ember"))) {
+                person.add("showable_displays", JSON.toJsonTree(visibleObjects.stream()
+                    .filter(display -> showableDisplay(world, actor, ember, display))
+                    .map(display -> display.getItemStack().getName().getString()).distinct().sorted().toList()));
                 var options = new java.util.LinkedHashSet<java.util.List<String>>();
                 for (int i = 0; i < visibleObjects.size(); i++) {
                     var first = visibleObjects.get(i);

@@ -517,6 +517,9 @@ function showReview(panel, review) {
   if (review.mara.grounded_turns != null) {
     measure(panel,"Mara’s turns with something Ember could see or hold",review.mara.grounded_turns.toLocaleString());
   }
+  if (review.mara.look_invitations != null) {
+    measure(panel,"Mara’s invitations to look",review.mara.look_invitations.toLocaleString());
+  }
   measure(panel,"Mara pointed and spoke",review.mara.showed_and_spoke.toLocaleString());
   if (review.mara.held_in_view != null) {
     measure(panel,"Mara held an object in view and spoke",review.mara.held_in_view.toLocaleString());
