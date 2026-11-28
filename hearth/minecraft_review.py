@@ -17,6 +17,14 @@ def read_object(path: Path) -> dict:
         return {}
 
 
+def diagnostic_windows(home: Path) -> list[list[int]]:
+    return read_object(home / "diagnostic-windows.json").get("windows", [])
+
+
+def outside_diagnostics(event: dict, windows: list[list[int]]) -> bool:
+    return not any(first <= event["tick"] <= last for first, last in windows)
+
+
 def entries_since(path: Path, tick: int) -> list[dict]:
     try:
         with path.open("rb") as stream:
@@ -46,7 +54,7 @@ def sample(runs: Path) -> dict:
         age = None
     return {"world": read_object(observer), "sense": read_object(runs / "minecraft-client/config/hearth-agent/sense.json"),
             "learner": read_object(runs / "ember-minecraft/status.json"),
-            "observer_age": age}
+            "observer_age": age, "diagnostics": diagnostic_windows(observer.parent)}
 
 
 def review(previous: dict, current: dict, events: list[dict], turns: list[dict], *, recent: list[dict] | None = None) -> dict:
@@ -55,6 +63,11 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     prior_tick = previous["world"].get("tick", tick)
     learner = current["learner"]
     baseline = previous["learner"]
+    diagnostics = current.get("diagnostics", [])
+    if diagnostics:
+        events = [event for event in events if outside_diagnostics(event, diagnostics)]
+        if recent is not None:
+            recent = [event for event in recent if outside_diagnostics(event, diagnostics)]
     delta = {name: max(0, learner.get(name, 0) - baseline.get(name, 0))
              for name in ("frames", "updates", "heard", "heard_self", "pages")}
     voice = learner.get("voice", {})
@@ -66,15 +79,19 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                and event.get("ear") is not None}
     pointed = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "point"}
     presented = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "showed"}
-    compared = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "compared"}
+    compared = {(event["who"], event["tick"]) for event in events if event.get("kind") == "compared"}
+    heard_comparisons = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
+                         and event.get("ear") is not None} & compared
     referred_to_hand = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
     teaching_history = events if recent is None else recent
-    cues = {event["tick"]: event for event in teaching_history if event.get("who") == "Mara"
-            and event.get("kind") in ("point", "showed", "hand reference", "put down", "compared")}
-    exchanges = [{"tick": event["tick"], "said": event.get("content", ""), "cue": cues[event["tick"]]["kind"],
-                  "object": cues[event["tick"]]["content"]} for event in teaching_history if event.get("who") == "Mara"
-                 and event.get("kind") == "speech" and event.get("ear") is not None and event["tick"] in cues]
+    cues = {(event["who"], event["tick"]): event for event in teaching_history
+            if event.get("kind") == "compared" or (event.get("who") == "Mara"
+               and event.get("kind") in ("point", "showed", "hand reference", "put down"))}
+    exchanges = [{"tick": event["tick"], "speaker": event["who"], "said": event.get("content", ""),
+                  "cue": cues[key]["kind"], "object": cues[key]["content"]}
+                 for event in teaching_history if event.get("kind") == "speech" and event.get("ear") is not None
+                 and (key := (event["who"], event["tick"])) in cues]
     warmth = sum(event.get("who") == "Mara" and "reassuring touch" in event.get("content", "") for event in events)
     stalled_paths = Counter(event.get("who") for event in events if event.get("kind") == "walk"
                             and event.get("content", "").startswith("Route unavailable"))
@@ -101,7 +118,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                 flags.append("No new acknowledged learning transitions were saved.")
             if not audible:
                 flags.append("Mara’s speech did not reach Ember in this window.")
-            elif not (pointed | presented | referred_to_hand | compared) & audible:
+            elif not (pointed | presented | referred_to_hand) & audible and not any(
+                    who == "Mara" for who, _ in heard_comparisons):
                 flags.append("No audible Mara turn showed, pointed to, or responded to an object in Ember’s hand.")
             for name, actor in residents.items():
                 if actor["can_walk"] is False:
@@ -115,10 +133,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
             "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible),
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
                      "referred_to_ember_hand": len(referred_to_hand & audible),
-                     "compared_in_view": len(compared & audible),
-                     "missed_comparisons": kinds["Mara", "comparison missed"],
                      "missed_hand_references": kinds["Mara", "hand reference missed"],
                      "reassurance": warmth, "exchanges": exchanges[-4:]},
+            "comparisons": {"heard": len(heard_comparisons), "reaches": kinds["Ember", "comparison reach"]},
             "ember_attempts": {kind: kinds["Ember", kind] for kind in ("attention", "gesture", "vocal", "comparison reach")}}
 
 

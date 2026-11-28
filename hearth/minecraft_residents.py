@@ -24,6 +24,7 @@ from .english.caregiver import OpenAICaregiver
 from .english.hearing_stream import read_wave
 from .english.speak import hear_caregiver
 from .english.voice import RATE
+from .minecraft_review import diagnostic_windows, outside_diagnostics
 from .minecraft_voice import render_effort
 from .resident_voice import ResidentVoice
 from .town_content import notices
@@ -424,6 +425,7 @@ def main():
     seen_hands = {}
     last_hand_prompt = {}
     visited_events = deque(maxlen=256)
+    diagnostics = diagnostic_windows(home)
     completed = 0
     torch.set_num_threads(2)
     if args.teacher_voice:
@@ -456,6 +458,8 @@ def main():
                 sleep(0.5)
                 continue
             for event in state.get("events", []):
+                if diagnostics and not outside_diagnostics(event, diagnostics):
+                    continue
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
                 if identity in visited_events or event["kind"] not in ("speech", "vocal", "gesture", "attention", "comparison reach"):
                     continue

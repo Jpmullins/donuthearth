@@ -14,11 +14,29 @@ from hearth.minecraft_ember import Ears, append_channels, effort, experiences
 from hearth.minecraft_grounding import VocalGrounding
 from hearth.minecraft_mind import AcousticOutcome, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, VISION_SIZE, native_resolution
 from hearth.minecraft_residents import spatial_audio
+from hearth.minecraft_review import review
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, heard_bands, normalize_length, render_effort,
                                     save, voice_effort)
 
 
 class MinecraftSensesTest(TestCase):
+    def test_comparison_review_keeps_residents_separate_and_ignores_diagnostics(self):
+        previous = {"world": {"tick": 20}, "learner": {}}
+        current = {"world": {"tick": 110, "ember": [0, 0, 0]}, "learner": {}, "observer_age": 1,
+                   "diagnostics": [[30, 70]]}
+        events = [
+            {"tick": 40, "who": "Mara", "kind": "compared", "content": "red apple and golden apple"},
+            {"tick": 40, "who": "Mara", "kind": "speech", "content": "Touch the red apple.", "ear": [0, 0, 0, 0]},
+            {"tick": 60, "who": "Ember", "kind": "comparison reach", "content": "Reached toward the red apple."},
+            {"tick": 80, "who": "Iona", "kind": "compared", "content": "carrot and rye loaf"},
+            {"tick": 80, "who": "Iona", "kind": "speech", "content": "Which is the carrot?", "ear": [0, 0, 0, 0]},
+            {"tick": 80, "who": "Mara", "kind": "speech", "content": "I am here.", "ear": [0, 0, 0, 0]},
+        ]
+        result = review(previous, current, events, [], recent=events)
+        self.assertEqual(result["comparisons"], {"heard": 1, "reaches": 0})
+        self.assertEqual(result["mara"]["exchanges"], [{"tick": 80, "speaker": "Iona", "cue": "compared",
+                                                         "object": "carrot and rye loaf", "said": "Which is the carrot?"}])
+
     def test_hand_efforts_are_relative_and_old_motion_weights_keep_their_values(self):
         drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
         drive[-2:] = [1, 1]
