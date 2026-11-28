@@ -127,6 +127,9 @@ public final class HearthMod implements ModInitializer {
         final Place destination;
         final boolean withEmber;
         boolean waiting;
+        Vec3d lastFootstep;
+        double approach;
+        long welcomesStepsUntil = -1;
 
         Journey(Place destination, boolean withEmber) {
             this.destination = destination;
@@ -549,9 +552,12 @@ public final class HearthMod implements ModInitializer {
             boolean carrying = journey.withEmber && ember != null && ember.getVehicle() == actor;
             if (journey.withEmber) {
                 if (world.getTime() < maraSearchingUntil) {
+                    journey.lastFootstep = null;
+                    journey.approach = 0;
                     if (!withinFeedingReach(actor, ember)) continue;
                     maraSearchingUntil = 0;
                 }
+                observeOutingApproach(world, actor, ember, journey);
                 double range = journey.waiting ? 3.25 : 4.5;
                 boolean close = carrying || (canSeeEmber(actor, ember) && actor.squaredDistanceTo(ember) <= range * range);
                 if (!close) {
@@ -627,7 +633,15 @@ public final class HearthMod implements ModInitializer {
                     speaker.getNavigation().stop();
                 }
                 if (turn.encourage()) encourage(world, speaker, ember);
-                if (turn.welcome() && name.equals("Mara")) maraWelcomesUntil = now + 100;
+                if (turn.welcome() && name.equals("Mara")) {
+                    Journey outing = journeys.get(name);
+                    if (outing != null && outing.withEmber && outing.waiting && turn.prop() == null && display == null
+                            && pair == null && turn.handReference() == null) {
+                        outing.welcomesStepsUntil = now + turn.speechTicks() + 100;
+                    } else {
+                        maraWelcomesUntil = now + 100;
+                    }
+                }
                 if (turn.handReference() != null) {
                     speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
                     event(world, speaker, "hand reference", turn.handReference());
@@ -883,15 +897,43 @@ public final class HearthMod implements ModInitializer {
             Event response = recent.next();
             if (response.tick() <= lastEncouragedResponse || world.getTime() - response.tick() > 120) break;
             if (response.who().equals("Ember")
-                    && java.util.List.of("attention", "gesture", "vocal", "comparison reach", "comparison gaze").contains(response.kind())
+                    && java.util.List.of("attention", "gesture", "vocal", "comparison reach", "comparison gaze", "approach").contains(response.kind())
                     && java.util.Arrays.asList(response.audience()).contains("Mara")) {
                 lastEncouragedResponse = response.tick();
                 speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
                 speaker.swingHand(Hand.MAIN_HAND);
                 ServerPlayNetworking.send(ember, new ComfortPulse());
-                event(world, speaker, "care", "Gave Ember a reassuring touch.");
+                event(world, speaker, "care", response.kind().equals("approach")
+                    ? "Gave Ember a reassuring touch after she walked closer." : "Gave Ember a reassuring touch.");
                 return;
             }
+        }
+    }
+
+    private void observeOutingApproach(ServerWorld world, HearthResident mara, ServerPlayerEntity ember, Journey journey) {
+        if (!journey.waiting || !mara.getNavigation().isIdle() || !canHear(mara, ember) || ember.hasVehicle()) {
+            journey.lastFootstep = null;
+            journey.approach = 0;
+            return;
+        }
+        Vec3d previous = journey.lastFootstep;
+        Vec3d current = ember.getPos();
+        journey.lastFootstep = current;
+        if (previous == null || previous.squaredDistanceTo(current) > 12.25) {
+            journey.approach = 0;
+            return;
+        }
+        Vec3d anchor = mara.getPos();
+        double before = previous.subtract(anchor).horizontalLength();
+        double after = current.subtract(anchor).horizontalLength();
+        journey.approach = Math.max(0, journey.approach + before - after);
+        if (journey.approach < 0.7) return;
+        journey.approach = 0;
+        keep(new Event(world.getTime(), "Ember", "approach", "Came closer to Mara on foot during their outing.",
+            position(ember.getEyePos()), new String[]{"Mara"}, null, null));
+        if (world.getTime() <= journey.welcomesStepsUntil && withinFeedingReach(mara, ember)) {
+            journey.welcomesStepsUntil = -1;
+            encourage(world, mara, ember);
         }
     }
 

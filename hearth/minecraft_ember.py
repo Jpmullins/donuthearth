@@ -432,6 +432,12 @@ class Learner:
         listening = [index for index in starts if audible[index + span] - audible[index] >= 6]
         if listening:
             indexes.extend(self.rng.choice(listening, size=min(4, len(listening)), replace=False).tolist())
+        # A strong felt change can be rare. Include the efforts that preceded it in replay.
+        relief = np.r_[0, np.cumsum([moment.consequence and moment.reward >= 0.035 for moment in entries])]
+        felt = [index for index in starts if relief[index + span - 1] > relief[index + 4]]
+        felt_count = min(4, len(felt))
+        if felt_count:
+            indexes.extend(self.rng.choice(felt, size=felt_count, replace=False).tolist())
         batch = tensors([entries[index:index + span] for index in indexes], self.device)
         data = tuple(batch[key] for key in MODALITIES)
         seen = self.mind.senses(*data)
@@ -486,7 +492,8 @@ class Learner:
                         "sound_outcome_loss": float(sound_loss.detach()) if heard is not None else None,
                         "action_outcome_loss": float(action_loss.detach()) if len(actions[0]) else None,
                         "ink_loss": float(ink_loss.detach()) if writing.any() else None,
-                        "policy_loss": float(policy.detach()), "value_loss": float(utility.detach())}
+                        "policy_loss": float(policy.detach()), "value_loss": float(utility.detach()),
+                        "felt_replay_windows": felt_count}
 
     @staticmethod
     def event_loss(forecasts: Tensor, encoded: Tensor, batch: dict[str, Tensor]) -> tuple[Tensor, Tensor]:

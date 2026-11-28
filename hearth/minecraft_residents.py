@@ -217,7 +217,7 @@ def shared_activity(events, name, tick):
         if event["who"] != name or event["kind"] != "speech" or not event.get("ear") or when not in cues:
             continue
         replies = [reply["content"] for reply in events if reply["tick"] > when and reply["who"] == "Ember"
-                   and reply["kind"] in ("attention", "gesture", "vocal") and name in reply["audience"]]
+                   and reply["kind"] in ("attention", "gesture", "vocal", "approach") and name in reply["audience"]]
         target = cues[when]
         activity = {"object": target, "you_said": event["content"], "seconds_ago": (tick - when) // 20,
                     "ember_then_did": replies[-4:]}
@@ -445,6 +445,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "and do something else together. If she is catching up, give her a quiet moment. If she walked away, "
                 "look where you last saw her using seek. When she is near, answer a request or talk about something real along the way."
             )
+            if current.get("waiting_for_ember") and "Ember" in nearby:
+                instruction += (
+                    " You can make a short invitation to come closer and choose welcome. Give her time to try. "
+                    "When you actually see her come closer, recognize the effort. Use encourage to give a reassuring touch "
+                    "when she reaches your arms."
+                )
         elif waiting_for_choice:
             instruction += " Give her time to finish the choice you offered. Respond to an actual look or reach."
         elif "Ember" in nearby and not meal:
@@ -526,7 +532,10 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                                                          else "recent" if last_meal < 1350 else "a while ago"))
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     reply = giver.respond(instruction, json.dumps(evidence, ensure_ascii=False), schema)
-    if reply.get("welcome") and not any(reply.get(action) for action in ("prop", "show_display", "reference_hand", "compare_with")):
+    inviting_steps = (shared_outing and current.get("waiting_for_ember") and "Ember" in nearby
+                      and reply.get("address") == "Ember" and reply.get("outing") != "stop")
+    if reply.get("welcome") and not inviting_steps and not any(
+            reply.get(action) for action in ("prop", "show_display", "reference_hand", "compare_with")):
         reply["welcome"] = False
     return {**reply, "resident": actor.name}
 
@@ -592,7 +601,7 @@ def main():
                 if from_memory:
                     continue
                 ember_attempt = event["who"] == "Ember" and event["kind"] in (
-                    "vocal", "gesture", "attention", "comparison reach", "comparison gaze")
+                    "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "approach")
                 if not (roles[listener].caregiver and ember_attempt and event["kind"] == "vocal"
                         and not content.startswith("May have said: ")):
                     urgent.add(listener)
@@ -619,7 +628,7 @@ def main():
             for event in local_events:
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
                 if identity in visited_events or event["kind"] not in (
-                        "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "handoff",
+                        "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "approach", "handoff",
                         "counter item", "tally posted"):
                     continue
                 if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):

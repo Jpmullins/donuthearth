@@ -508,6 +508,10 @@ function showReview(panel, review) {
     measure(panel,"Ember reached toward one of the objects",review.comparisons.reaches.toLocaleString());
   }
   measure(panel,"Reassuring touches",review.mara.reassurance.toLocaleString());
+  if (review.outings) {
+    measure(panel,"Ember came closer on foot during an outing",review.outings.approaches.toLocaleString());
+    measure(panel,"Mara acknowledged an approach with a touch",review.outings.approach_touches.toLocaleString());
+  }
   const cues = {point:"Mara pointed to", showed:"Mara showed", "showed display":"Mara showed",
     "hand reference":"Ember held", "put down":"Mara set down"};
   if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));

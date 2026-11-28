@@ -133,7 +133,7 @@ class MinecraftSensesTest(TestCase):
             def respond(self, instruction, evidence, schema):
                 self.seek = schema["properties"]["seek"]["enum"]
                 self.props = schema["properties"]["prop"]["enum"]
-                return {"welcome": True, "prop": self.prop}
+                return {"welcome": True, "prop": self.prop, "address": "Ember"}
 
         mara = next(person for person in PEOPLE if person.name == "Mara")
         model = ResidentModel()
@@ -141,6 +141,8 @@ class MinecraftSensesTest(TestCase):
         model.prop = ""
         self.assertFalse(decision(model, mara, current, {"places": []}, (), (), {})["welcome"])
         self.assertEqual(model.seek, [False])
+        waiting = {**current, "shared_outing": "Market", "waiting_for_ember": True}
+        self.assertTrue(decision(model, mara, waiting, {"places": []}, (), (), {})["welcome"])
         model.prop = "Apple"
         self.assertTrue(decision(model, mara, current, {"places": []}, (), (), {})["welcome"])
         self.assertIn("put down", model.props)

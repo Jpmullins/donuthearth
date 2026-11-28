@@ -94,6 +94,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                  for event in teaching_history if event.get("kind") == "speech" and event.get("ear") is not None
                  and (key := (event["who"], event["tick"])) in cues]
     warmth = sum(event.get("who") == "Mara" and "reassuring touch" in event.get("content", "") for event in events)
+    approach_touches = sum(event.get("who") == "Mara" and event.get("kind") == "care"
+                           and event.get("content") == "Gave Ember a reassuring touch after she walked closer."
+                           for event in events)
     handoffs = [event for event in events if event.get("kind") == "handoff"]
     meals_eaten = sum(event.get("kind") == "food" and event.get("content", "").startswith("Ate ") for event in events)
     stalled_paths = Counter(event.get("who") for event in events if event.get("kind") == "walk"
@@ -145,6 +148,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                             "missed": sum(count for (_, kind), count in kinds.items() if kind == "comparison missed"),
                             "looks": kinds["Ember", "comparison gaze"],
                             "reaches": kinds["Ember", "comparison reach"]},
+            "outings": {"approaches": kinds["Ember", "approach"], "approach_touches": approach_touches},
             "ember_attempts": {kind: kinds["Ember", kind] for kind in
                                ("attention", "gesture", "vocal", "comparison reach", "comparison gaze")}}
 
