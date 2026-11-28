@@ -24,7 +24,8 @@ from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SID
                                   ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, SHORT_PRINT_BYTES, Senses,
                                   VISION_SIZE, hand_policy, native_resolution, policy_choices, policy_statistics)
 from hearth.minecraft_residents import (
-    decision, interpretation, last_meal, local_hearing, named_encounters, notices_for, prepare_turn, shared_activity, spatial_audio,
+    audible_speech_ticks, decision, interpretation, last_meal, local_hearing, named_encounters, notices_for, prepare_turn,
+    remember_servings, shared_activity, spatial_audio,
 )
 from hearth.minecraft_review import most_recent_meal, review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, LISTENING_LIMIT, LISTENING_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
@@ -252,6 +253,27 @@ class MinecraftSensesTest(TestCase):
             )) + "\n")
             result = observed_names(log, clips, [0, 1, 2], {"one": 20, "two": 72})
             self.assertEqual([(index, name) for index, _, name in result], [(1, "apple")])
+            clips[1].hearing_window = (102, 113)
+            log.with_name("speech-audio.jsonl").write_text('{"voice":"one","audible_ticks":[2,13]}\n')
+            result = observed_names(log, clips, [0, 1, 2], {"one": 20, "two": 72})
+            self.assertEqual([(index, name) for index, _, name in result], [(1, "apple")])
+
+    def test_observer_measures_the_audible_speech_without_the_padding(self):
+        samples = np.zeros((800 * 10, 2), dtype="<i2")
+        samples[800:800 * 3] = 1500
+        output = BytesIO()
+        with wave.open(output, "wb") as clip:
+            clip.setparams((2, 2, 16000, 0, "NONE", "not compressed"))
+            clip.writeframes(samples.tobytes())
+        self.assertEqual(audible_speech_ticks(output.getvalue()), (1, 2))
+
+    def test_a_resident_remembers_an_earlier_count_only_when_they_see_a_change(self):
+        before, changes = {}, {}
+        table = "Servings at Town Hall table"
+        self.assertEqual(remember_servings(before, changes, {table: {"Apple": 2}}, 500), {})
+        self.assertEqual(remember_servings(before, changes, {}, 600), {})
+        self.assertEqual(remember_servings(before, changes, {table: {"Apple": 1}}, 650), {table: {"Apple": 2}})
+        self.assertEqual(remember_servings(before, changes, {table: {"Apple": 1}}, 3000), {})
 
     def test_action_examples_use_acknowledged_efforts_at_the_next_observation(self):
         view = torch.arange(16, dtype=torch.float32).reshape(1, 4, 4)

@@ -137,6 +137,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     meals_eaten = sum(event.get("kind") == "food" and event.get("content", "").startswith("Ate ") for event in events)
     ember_servings = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "tray item"
                       and event.get("content", "").startswith("Took ")]
+    serving_placements = [event for event in events if event.get("kind") == "tray item"
+                          and event.get("who") != "Ember" and event.get("content", "").startswith("Put ")]
     ember_cupboard_takes = sum(event.get("who") == "Ember" and event.get("kind") == "cupboard item"
                               and event.get("content", "").startswith("Took ") for event in events)
     ember_meals = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "self meal"]
@@ -214,6 +216,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
             "market_checks": {"heard": len(heard_market),
                               "missed": sum(count for (_, kind), count in kinds.items() if kind == "counter missed")},
             "serving_checks": {"heard": len(heard_servings),
+                               "placements": [{"who": event["who"], "content": event["content"]}
+                                              for event in serving_placements[-3:]],
                                "missed": sum(count for (_, kind), count in kinds.items() if kind == "servings missed")},
             "outings": {"approaches": kinds["Ember", "approach"], "approach_touches": approach_touches},
             "ember_attempts": {kind: kinds["Ember", kind] for kind in

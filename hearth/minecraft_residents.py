@@ -26,11 +26,14 @@ from .english.hearing_stream import read_wave
 from .english.speak import hear_caregiver
 from .english.voice import RATE
 from .minecraft_review import diagnostic_windows, entries_since, outside_diagnostics
-from .minecraft_voice import render_effort
+from .minecraft_voice import EAR_BLOCK, render_effort
 from .minecraft_world import EAST_SHELTER, HALL_TABLE, PLAY_CUPBOARDS, PORTABLE_SUPPLIES, SERVING_TABLES
 from .resident_voice import ResidentVoice
 from .town_content import DAY_TICKS, notices
 from .town_people import PEOPLE
+
+
+PROP_PLACEMENTS = {"put down", "put on market counter", "put on serving tray"}
 
 
 def recognize_vocalization(path: Path, program: Path, model: Path) -> str:
@@ -121,6 +124,19 @@ def spatial_audio(mono_wav, source, ear):
         clip.setparams((2,2,RATE,0,"NONE","not compressed"))
         clip.writeframes((np.clip(waveform,-1,1)*32767).astype("<i2").tobytes())
     return target.getvalue()
+
+
+def audible_speech_ticks(recording):
+    """Measure a delivered voice's audible span for the observer."""
+    with wave.open(BytesIO(recording), "rb") as clip:
+        samples = np.frombuffer(clip.readframes(clip.getnframes()), dtype="<i2").astype(np.float32) / 32768
+    samples = samples.reshape(-1, 2)
+    length = len(samples) // EAR_BLOCK
+    blocks = samples[:length * EAR_BLOCK].reshape(length, EAR_BLOCK, 2)
+    active = np.flatnonzero(np.square(blocks).mean(axis=(1, 2)) >= 0.004 ** 2)
+    if not len(active):
+        return None
+    return tuple(int(block * EAR_BLOCK * 20 // RATE) for block in (active[0], active[-1]))
 
 
 class HearthAir:
@@ -218,6 +234,12 @@ class HearthAir:
         temporary.replace(clip)
         write_atomic(self.microphone / "sound.json", {"sequence": self.audio, "tick": event["tick"],
                                                      "wave": b64encode(heard_wave).decode()})
+        if not voice and event.get("voice") and (bounds := audible_speech_ticks(heard_wave)) is not None:
+            try:
+                with (self.home / "speech-audio.jsonl").open("a", encoding="utf-8") as observer:
+                    observer.write(json.dumps({"voice": event["voice"], "audible_ticks": bounds}) + "\n")
+            except OSError as failure:
+                print(f"Speech observer: {type(failure).__name__}", flush=True)
         if self.audio > 40:
             expired = folder / f"{self.audio - 40:09d}"
             expired.with_suffix(".wav").unlink(missing_ok=True)
@@ -320,6 +342,16 @@ def local_hearing(heard, tick, *, caregiver):
     """An older sound from Ember may be context, but it is no longer her current turn."""
     return tuple((speaker, content) for when, speaker, content in heard
                  if not caregiver or speaker != "Ember" or tick - when <= 180)
+
+
+def remember_servings(sightings, changes, visible, tick):
+    for table, now in visible.items():
+        before = sightings.get(table)
+        if before is not None and before != now:
+            changes[table] = (tick, before)
+        sightings[table] = now
+    return {table: earlier for table, (when, earlier) in changes.items()
+            if table in visible and tick - when <= DAY_TICKS and earlier != visible[table]}
 
 
 def possible_requests(heard, local_names):
@@ -428,6 +460,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             reachable_props.add("put down")
         if current.get("counter_space_within_reach"):
             reachable_props.add("put on market counter")
+        if current.get("serving_space_within_reach"):
+            reachable_props.add("put on serving tray")
     carryable = set(current.get("carryable_displays", objects))
     props = reachable_props | pocketed | (carryable if ember_visible else set())
     cupboard_choices = {place["name"]: PORTABLE_SUPPLIES[tuple(place["notice"])] for place in PLAY_CUPBOARDS
@@ -436,7 +470,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     offering = current.get("offering_object")
     can_offer = ("Ember" in nearby and not meal and not ember_hand and not offering
                  and not current.get("ember_is_being_carried", current.get("ember_in_arms"))
-                 and bool(props - {"put down", "put on market counter"}))
+                 and bool(props - PROP_PLACEMENTS))
     if held and held not in objects:
         objects.append(held)
     food = [""] if failed_meal else ["", "get a meal"]
@@ -478,7 +512,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "guide_comparison": {"type": "boolean", "enum": [False, True] if actor.caregiver and can_share_view else [False]},
         "comparison_invitation": ({"type": "string", "maxLength": 45} if (
             can_share_view or labels or (actor.caregiver and "Ember" in nearby and not meal
-                               and (named_displays or props - {"put down", "put on market counter"})))
+                               and (named_displays or props - PROP_PLACEMENTS)))
                                   else {"type": "string", "enum": [""]}),
     }
     if actor.caregiver and ember_visible and position and not meal:
@@ -632,7 +666,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " To count together, choose a 'Servings at' entry in lookAt and address Ember. You will wait until she can "
             "see the whole row. Model the count aloud or ask about what is there. The counts in visible_serving_counts "
             "are your current view. A book or earlier spoken count can describe a different moment. Leave other "
-            "pointing, carrying, and travel actions empty."
+            "pointing, carrying, and travel actions empty. If earlier_serving_counts shows a change you noticed, "
+            "compare your earlier sighting with what you see now."
+        )
+    if "put on serving tray" in reachable_props:
+        instruction += (
+            " There is an empty tray within reach. Choose 'put on serving tray' in prop to set down the real thing "
+            "in your hand. This changes what people who come to the table will find."
         )
     if counter is not None or tally_in_reach:
         instruction += (
@@ -936,6 +976,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "last_shared_activity": activity, "holding_out_to_ember": offering,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
                 "visible_serving_counts": serving_counts,
+                "earlier_serving_counts": current.get("earlier_serving_counts", {}),
                 "counter_contents": counter, "counter_open_slots": current.get("counter_open_slots"), "readable_tally": written_tally,
                 "tally_within_reach": tally_in_reach,
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
@@ -990,7 +1031,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         elif named_her_hand and activity["seconds_ago"] < 8:
             choices["stay near Ember while she handles the object"] = {}
         elif not ember_hand and (not activity or activity["seconds_ago"] >= 5 or recent_response):
-            available = (reachable_props | pocketed) - {"put down", "put on market counter"}
+            available = (reachable_props | pocketed) - PROP_PLACEMENTS
             if offering:
                 available &= {offering}
             blocked = current.get("recent_presentation", "")
@@ -1005,6 +1046,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 if can_offer and not (prop == repeated and activity.get("already_offered")):
                     choices[f"offer {prop} for Ember to take"] = {"prop": prop, "offer_prop": True}
             if not offering:
+                if "put on serving tray" in reachable_props:
+                    choices[f"set {prop_in_hand} on an empty tray"] = {"prop": "put on serving tray"}
                 if not current.get("recent_servings_view"):
                     for key in serving_counts:
                         choices[f"count the portions together at {key.removeprefix('Servings at ')}"] = {
@@ -1067,8 +1110,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             if serving_counts:
                 prompt += (
                     " For a count, use the counts you can see in visible_serving_counts. Say a short example "
-                    "such as 'One, two apples.' or ask a simple question and let Ember check the real row."
+                    "such as 'One, two apples.' or ask a simple question and let Ember check the real row. "
+                    "If earlier_serving_counts shows a change you noticed, you can tell Ember what you saw before "
+                    "and invite her to check what is here now."
                 )
+            if "put on serving tray" in reachable_props:
+                prompt += " You can put something down on the tray and let Ember look or reach."
             step = {"type": "object", "additionalProperties": False, "required": ["action", "say", "invite", "when_taken"],
                     "properties": {"action": {"type": "string", "enum": list(choices)},
                                    "say": {"type": "string", "minLength": 1, "maxLength": 45},
@@ -1085,9 +1132,10 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     line = f"Could you touch the {target.casefold()}?"
             elif target in labels:
                 line = f"{labels[target]}."
-            elif target and target not in serving_counts:
+            elif target and target not in serving_counts and target not in PROP_PLACEMENTS:
                 line = f"{target[0].upper()}{target[1:]}."
-            invitation = turn.get("invite", "").strip() if "prop" in actions or "show_display" in actions or "lookAt" in actions else ""
+            invitation = (turn.get("invite", "").strip() if target not in PROP_PLACEMENTS
+                          and any(key in actions for key in ("prop", "show_display", "lookAt")) else "")
             if "ask_for" in actions:
                 invitation = "Look at these."
             elif invitation and (not invitation.endswith((".", "?", "!")) or ("prop" in actions and words_in(target, invitation))):
@@ -1099,7 +1147,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "resident": actor.name, "goal": turn["action"], "visit": "",
                 "outing": "stop" if properties["outing"]["enum"] == ["stop"] else "", "say": line,
                 "address": "Ember", "seek": False, "lookAt": "", "note": "", "carry": "", "food": "",
-                "encourage": recent_response and "reference_hand" in actions, "welcome": bool(target), "prop": "", "offer_prop": False,
+                "encourage": recent_response and "reference_hand" in actions,
+                "welcome": bool(target) and target not in PROP_PLACEMENTS, "prop": "", "offer_prop": False,
                 "show_display": "", "tally_item": "", "tally_count": -1, "reference_hand": "", "compare_with": "", "ask_for": "",
                 "guide_comparison": False,
                 "comparison_invitation": invitation,
@@ -1114,7 +1163,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         if reply["ask_for"] not in pair or (pair not in familiar_pairs and pair[::-1] not in familiar_pairs):
             reply["ask_for"] = ""
     if reply.get("offer_prop") and (not can_offer or reply.get("address") != "Ember"
-                                   or reply.get("prop") not in props - {"put down", "put on market counter"}
+                                   or reply.get("prop") not in props - PROP_PLACEMENTS
                                    or any(reply.get(key) for key in ("visit", "outing", "carry", "food", "seek"))):
         reply["offer_prop"] = False
     inviting_steps = (shared_outing and current.get("waiting_for_ember") and "Ember" in nearby
@@ -1155,6 +1204,8 @@ def main():
     listening = []
     seen_hands = {}
     seen_labels = {}
+    serving_sightings = {name: {} for name in roles}
+    serving_changes = {name: {} for name in roles}
     last_hand_prompt = {}
     visited_events = deque(maxlen=256)
     diagnostics = diagnostic_windows(home)
@@ -1354,7 +1405,10 @@ def main():
                     last_response = responses.get(name, -1000)
                     response = tick - last_response <= 100 and last_response > answered.get(name, -1000)
                     activity = shared_activity(local_events, name, tick)
-                    resident = {**resident, "names_you_shared": sorted(names_shared[name])}
+                    previous_servings = remember_servings(serving_sightings[name], serving_changes[name],
+                                                         resident.get("visible_serving_counts", {}), tick)
+                    resident = {**resident, "names_you_shared": sorted(names_shared[name]),
+                                "earlier_serving_counts": previous_servings}
                     if caregiver and (destination := resident.get("shared_outing")):
                         walk_events = [event for event in local_events if event["who"] == name
                                        and event["kind"] == "walk" and tick - event["tick"] <= 900]

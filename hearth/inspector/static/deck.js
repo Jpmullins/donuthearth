@@ -521,7 +521,8 @@ function showLearner(panel, learner, recognition) {
   if (recognition?.isolated_complete_names) {
     panel.append(text("h4","Offline name-matching test"));
     measure(panel,"Held-out recordings of an isolated name that passed the audio check",recognition.name_examples.toLocaleString());
-    if (!acoustic?.tested) measure(panel,"Independent name comparisons","Waiting for comparable recordings");
+    if (!acoustic?.tested) measure(panel,"Independent name comparisons",
+      recognition.comparable_pairs?.toLocaleString() ?? "Waiting for comparable recordings");
   }
   if (acoustic?.tested) {
     if (!recognition.isolated_complete_names) panel.append(text("h4","Offline name-matching test"));
@@ -627,6 +628,9 @@ function showReview(panel, review) {
     measure(panel,"Table counts shared in view and within earshot",review.serving_checks.heard.toLocaleString());
     if (review.serving_checks.missed) {
       measure(panel,"Table counts waiting for a view of the row that never arrived",review.serving_checks.missed.toLocaleString());
+    }
+    for (const placement of review.serving_checks.placements ?? []) {
+      measure(panel,placement.who,placement.content);
     }
   }
   measure(panel,"Reassuring touches",review.mara.reassurance.toLocaleString());

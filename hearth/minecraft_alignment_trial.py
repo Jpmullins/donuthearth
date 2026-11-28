@@ -58,6 +58,19 @@ def prepared_durations(path: Path) -> dict[str, int]:
     return recordings
 
 
+def observed_speech_spans(path: Path) -> dict[str, tuple[int, int]]:
+    spans = {}
+    if path.is_file():
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                    spans[entry["voice"]] = tuple(entry["audible_ticks"])
+                except (ValueError, KeyError):
+                    continue
+    return spans
+
+
 def observed_names(path: Path, episodes: list[Encounter], held: list[int], durations: dict[str, int] | None = None
                    ) -> list[tuple[int, dict, str]]:
     """Link observer annotations to the physical onset of held-out sensory recordings."""
@@ -69,6 +82,7 @@ def observed_names(path: Path, episodes: list[Encounter], held: list[int], durat
     indexed = sorted((episodes[index].hearing_window[0], index) for index in held
                      if episodes[index].hearing_window is not None)
     onsets = [onset for onset, _ in indexed]
+    spans = observed_speech_spans(path.with_name("speech-audio.jsonl")) if durations is not None else {}
     named = []
     for event in events:
         if event["kind"] != "speech" or event.get("ear") is None or not outside_diagnostics(event, windows):
@@ -80,13 +94,19 @@ def observed_names(path: Path, episodes: list[Encounter], held: list[int], durat
         first, last = bisect_left(onsets, when - 1), bisect_right(onsets, when + 7)
         clips = indexed[first:last]
         if durations is not None:
-            duration = durations.get(event.get("voice"))
-            if not duration or not words_in(event["content"], name):
+            if not words_in(event["content"], name):
                 continue
-            # Leave room for quiet leading and trailing samples. Reject partial or merged clips.
-            clips = [(onset, index) for onset, index in clips if onset <= when + 4
-                     and when + max(duration - 5, 0.75 * duration) <= episodes[index].hearing_window[1] + 1
-                     <= when + duration + 4]
+            voice = event.get("voice")
+            if voice in spans:
+                start, stop = spans[voice]
+                clips = [(onset, index) for onset, index in clips if when + start - 2 <= onset <= when + start + 2
+                         and when + stop - 2 <= episodes[index].hearing_window[1] <= when + stop + 4]
+            elif duration := durations.get(voice):
+                clips = [(onset, index) for onset, index in clips if onset <= when + 4
+                         and when + max(duration - 5, 0.75 * duration) <= episodes[index].hearing_window[1] + 1
+                         <= when + duration + 4]
+            else:
+                continue
         if clips:
             _, index = min(clips, key=lambda item: abs(item[0] - when))
             named.append((index, event, name.casefold()))
@@ -237,6 +257,8 @@ def main():
     parser.add_argument("--resident-log", type=Path,
                         help="Limit the name test to isolated names with a near-complete audible recording")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--coverage-only", action="store_true",
+                        help="Check how many held-out names can be scored without training a model")
     parser.add_argument("--steps", type=int, default=600)
     parser.add_argument("--seed", type=int, nargs="+", default=[241, 318, 427])
     parser.add_argument("--recordings", type=int, help="Limit to this many earliest recordings to repeat an earlier split")
@@ -263,6 +285,19 @@ def main():
     cutoff = episodes[boundary].onset
     past = [index for index, episode in enumerate(episodes[:boundary]) if episode.finished < cutoff - HOLDOUT_GAP]
     held = list(range(boundary, len(episodes)))
+    # Observer annotations are used only by the evaluation functions.
+    durations = prepared_durations(args.resident_log) if args.resident_log else None
+    named = observed_names(args.events, episodes, held, durations)
+    pairs = grounded_pairs(named)
+    transfers = transfer_pairs(named, pairs)
+    coverage = {"recordings": len(episodes), "cutoff": cutoff, "training_recordings": len(past),
+                "held_recordings": len(held), "name_examples": len(named),
+                "isolated_complete_names": durations is not None, "comparable_pairs": len(transfers)}
+    if args.coverage_only:
+        if args.output:
+            args.output.write_text(json.dumps(coverage, indent=2) + "\n")
+        print(json.dumps(coverage))
+        return
     eye, mouth, encoder_history = encoders(args.run, device)
     width = mouth.start.size(-1)
     features = encode_archive(eye, mouth, device, episodes, detail=args.detail)
@@ -276,18 +311,11 @@ def main():
             parser.error("No early recordings with acoustic recurrences.")
         candidates = early[repeated_early].numpy()
     neutral, repeated = neutral.to(device), repeated.to(device)
-    # Observer annotations are used only by the evaluation functions below.
-    durations = prepared_durations(args.resident_log) if args.resident_log else None
-    named = observed_names(args.events, episodes, held, durations)
-    pairs = grounded_pairs(named)
-    transfers = transfer_pairs(named, pairs)
     order = np.random.default_rng(19).permutation(held)
     groups = [torch.as_tensor(order[start:start + 16], device=device) for start in range(0, len(order), 16)
               if len(order[start:start + 16]) >= 4]
-    result = {"recordings": len(episodes), "cutoff": cutoff, "training_recordings": len(past), "held_recordings": len(held),
-              "encoder_history": encoder_history, "steps_per_run": args.steps,
+    result = {**coverage, "encoder_history": encoder_history, "steps_per_run": args.steps,
               "training_recurrences": len(candidates) if candidates is not None else None,
-              "name_examples": len(named), "isolated_complete_names": durations is not None,
               "sensory_transfer": sensory_transfer(episodes, features, transfers, neutral), "runs": []}
     for seed in args.seed:
         rng = np.random.default_rng(seed)
