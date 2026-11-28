@@ -622,6 +622,17 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "or choose 'bring Ember a snack' to get a portion and return. Give her a chance to handle it; she "
                 "doesn't need to eat it. If you are apart, find her before planning another walk."
             )
+            if (ember_reachable and not (props or named_displays or ember_hand or cupboard_choices or counter or activity)
+                    and hunger < 0.65 and current.get("can_walk", True) and "bring Ember a snack" in food):
+                # The adult needs something to share before another round of invitations.
+                properties["food"]["enum"] = ["bring Ember a snack"]
+                properties["visit"]["enum"] = [""]
+                properties["outing"]["enum"] = [""]
+                properties["carry"]["enum"] = [""]
+                instruction += (
+                    " You're beside Ember and neither of you has anything to handle here. Go get a portion and "
+                    "bring it back to share. Leave carry, visit, and outing empty for this errand."
+                )
         if hunger >= 0.65 and not meal and not failed_meal:
             instruction += (
                 " Eat while you can still get to food. Use 'eat' if carrying food or 'get a meal' otherwise. "

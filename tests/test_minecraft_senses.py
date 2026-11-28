@@ -409,6 +409,7 @@ class MinecraftSensesTest(TestCase):
             def respond(self, instruction, evidence, schema):
                 properties = schema["properties"]
                 self.destinations = properties["visit"]["enum"]
+                self.food = properties["food"]["enum"]
                 return {"outing": properties["outing"]["enum"][-1]}
 
         model = ResidentModel()
@@ -426,6 +427,11 @@ class MinecraftSensesTest(TestCase):
         request = (("Ember", "May have said: I want to go to the Market."),)
         decision(model, mara, current, town, request, (), {})
         self.assertIn("Market", model.destinations)
+        together = {**current, "nearby_people": ["Ember"]}
+        decision(model, mara, together, town, (), (), {})
+        self.assertEqual(model.food, ["bring Ember a snack"])
+        decision(model, mara, together, town, request, (), {})
+        self.assertIn("get Ember a meal", model.food)
 
     def test_old_body_observations_remain_usable_without_replaying_their_control_credit(self):
         with TemporaryDirectory() as folder:
