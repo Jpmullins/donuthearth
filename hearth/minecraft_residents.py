@@ -467,7 +467,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         not any(turn.get(action) for action in ("visit", "prop", "food", "show_display", "compare_with", "note"))
         for turn in prior[-4:]
     )
-    another_stop = (not actor.caregiver and position and nearby and "Ember" not in nearby and familiar_talk
+    another_stop = (not actor.caregiver and position and "Ember" not in nearby and familiar_talk
                     and not meal and hunger < 0.65 and current.get("can_walk", True)
                     and not current.get("destination_on_foot") and host_site != current.get("place"))
     if another_stop:

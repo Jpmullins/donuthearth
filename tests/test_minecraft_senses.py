@@ -599,6 +599,8 @@ class MinecraftSensesTest(TestCase):
         current = {"plan": {}, "position": [217, 65, -5], "place": "East shelter", "nearby_people": ["Iona"]}
         repeated = ({"lookAt": "apple", "say": "I can see the apple."},) * 4
         self.assertEqual(decision(model, nell, current, town, (), repeated, {})["visit"], ["Music Room"])
+        alone = {**current, "nearby_people": []}
+        self.assertEqual(decision(model, nell, alone, town, (), repeated, {})["visit"], ["Music Room"])
         hosting = {"community_host": "Nell", "community_table": "East shelter"}
         self.assertIn("", decision(model, nell, current, town, (), repeated, hosting)["visit"])
         together = {**current, "nearby_people": ["Iona", "Ember"]}
