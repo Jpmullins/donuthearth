@@ -199,6 +199,7 @@ def comparison_displays():
     """Maintain stable displays beside the places where Ember spends time."""
     stands = (("Orchard", 80, 22, ("red apple", "golden apple", "rye loaf")),
               ("Market", 37, 12, ("carrot", "rye loaf", "red apple")),
+              ("Garden", 33, 52, ("carrot", "pumpkin", "radish")),
               (HOME, 33, 9, ("red apple", "rye loaf", "toy boat")))
     for site, start, z, names in stands:
         for x, name in enumerate(names, start):

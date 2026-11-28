@@ -255,6 +255,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "prop": {"type": "string", "enum": ["", *sorted(props)] if not meal else [""]},
         "reference_hand": {"type": "string", "enum": ["", ember_hand] if ember_hand else [""]},
         "compare_with": {"type": "string", "enum": ["", *comparison_names]},
+        "guide_comparison": {"type": "boolean", "enum": [False, True] if actor.caregiver and comparison_names else [False]},
+        "comparison_invitation": ({"type": "string", "maxLength": 45} if comparison_names
+                                  else {"type": "string", "enum": [""]}),
     }
     instruction = (
         f"You are {actor.name}, a resident of Hearth. {actor.personality} Your long-term aim is {actor.aim} "
@@ -291,10 +294,17 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "and leave prop, reference_hand, and visit empty. Either object can be mentioned first. "
             "The question waits for both to come into view. Notice which object she looked at or reached toward, "
             "and help her look again if she chose another. If no comparison has happened recently, try a short one "
-            "while you are together. You can also count items on the stands together."
+            "while you are together. If she is looking elsewhere, write a brief invitation in comparison_invitation "
+            "to draw her attention before the question. You can also count items on the stands together."
         )
+        if actor.caregiver:
+            instruction += (
+                " Choose guide_comparison when Ember is in your arms or needs help getting a little room to see both stands. "
+                "Leave carry empty on this turn. You'll use your arms to take her to a clear place and put her down. "
+                "Let her look for the objects on her own."
+            )
     if waiting_for_choice:
-        instruction += " You have offered a comparison. Give Ember time to look and reach before another question."
+        instruction += " You have offered a comparison. Let any move finish and give Ember time to look before another question."
     if actor.caregiver:
         instruction += (
             " You and Ember live together at Mara's Home. She can make only very short efforts and needs you nearby. "
@@ -393,6 +403,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
                 "presenting_object": current.get("presenting_object"),
                 "presenting_comparison": current.get("presenting_comparison"),
+                "guiding_comparison": current.get("guiding_comparison", False),
                 "waiting_for_comparison_response": current.get("waiting_for_comparison_response", False),
                 "comparison_pairs": pairs, "recent_comparison": current.get("recent_comparison"),
                 "recent_presentation": current.get("recent_presentation"),

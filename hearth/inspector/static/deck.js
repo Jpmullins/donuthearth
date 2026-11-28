@@ -426,6 +426,9 @@ function showReview(panel, review) {
   }
   if (review.comparisons) {
     measure(panel,"Comparisons with both objects in view",review.comparisons.heard.toLocaleString());
+    if (review.comparisons.missed != null) {
+      measure(panel,"Comparisons that could not be shown",review.comparisons.missed.toLocaleString());
+    }
     if (review.comparisons.looks != null) {
       measure(panel,"Ember turned to look at one of the objects",review.comparisons.looks.toLocaleString());
     }
