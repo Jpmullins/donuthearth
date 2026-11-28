@@ -413,15 +413,16 @@ class MinecraftSensesTest(TestCase):
 
         model = ResidentModel()
         mara = next(person for person in PEOPLE if person.name == "Mara")
-        town = {"places": [{"name": "Market"}, {"name": "Workshop"}]}
+        town = {"places": [{"name": "Market", "door": [20, 65, 5]}, {"name": "Workshop", "door": [30, 65, 5]},
+                           {"name": "Pottery", "door": [3, 65, 5]}]}
         current = {"plan": {}, "ember_in_view": True, "shared_outing": "Market",
                    "waiting_for_ember": True, "waited_for_ember_seconds": 7}
         result = decision(model, mara, current, town, (), (), {})
         self.assertEqual(result["outing"], "stop")
         self.assertEqual(model.destinations, [""])
-        current = {"plan": {}, "ember_in_view": True, "recent_ended_outing": "Market"}
+        current = {"plan": {}, "ember_in_view": True, "recent_ended_outing": "Market", "position": [5, 65, 5]}
         decision(model, mara, current, town, (), (), {})
-        self.assertEqual(model.destinations, ["", "Workshop"])
+        self.assertEqual(model.destinations, ["", "Pottery"])
         request = (("Ember", "May have said: I want to go to the Market."),)
         decision(model, mara, current, town, request, (), {})
         self.assertIn("Market", model.destinations)

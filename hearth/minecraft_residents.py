@@ -306,7 +306,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     ember_reachable = current.get("ember_within_reach", "Ember" in nearby)
     recent_words = any(speaker == "Ember" and line.startswith("May have said: ") for speaker, line in heard)
     ended_outing = current.get("recent_ended_outing")
-    if actor.caregiver and not recent_words:
+    recovering_outing = actor.caregiver and ended_outing and not recent_words
+    if recovering_outing:
         known.discard(ended_outing)
     known = sorted(known)
     can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
@@ -611,10 +612,15 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "portion back to her, fetch a nearby toy, or look for her using seek if you need to get closer. Stay nearby with her "
                 "before choosing a new outing. Honor a new request from Ember."
             )
-        if ended_outing and not recent_words:
+        if recovering_outing and not shared_outing and not meal:
+            nearby_visits = {place["name"] for place in town["places"]
+                             if position and place.get("door") and math.dist(position, place["door"]) <= 10}
+            properties["visit"]["enum"] = ["", *(name for name in known if name in nearby_visits or name in cupboard_choices)]
             instruction += (
                 " You just ended an outing. When you are with Ember, stay and use what you have together. "
-                "If you are apart, find her before planning another walk."
+                "If you're empty-handed and there's nothing to show here, take something from a nearby play cupboard "
+                "or choose 'bring Ember a snack' to get a portion and return. Give her a chance to handle it; she "
+                "doesn't need to eat it. If you are apart, find her before planning another walk."
             )
         if hunger >= 0.65 and not meal and not failed_meal:
             instruction += (
