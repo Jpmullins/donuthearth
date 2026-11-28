@@ -45,6 +45,7 @@ EAST_SHELTER = {"name": "East shelter", "bounds": [210, -10, 224, -3], "door": [
                 "original_stock": ["red apple", "red apple", "carrot", "blue cloth", "mixing bowl"]}
 EAST_CUPBOARD = tuple(EAST_SHELTER["containers"][0])
 HALL_TABLE = "Town Hall table"
+HALL_NORTH_TRAYS = "Town Hall north trays"
 HALL_CUPBOARD = (229, 65, 52)
 COMMUNITY_PANTRIES = {
     "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
@@ -87,6 +88,7 @@ SERVING_TABLES = {
     "Music Room table": ((149, 42), ("carrot", "apple", "bread")),
     "East shelter table": ((211, -7), ("carrot", "bread", "apple")),
     HALL_TABLE: ((225, 49), ("apple", "apple", "bread", "carrot")),
+    HALL_NORTH_TRAYS: ((234, 39), ("bread", "apple")),
 }
 
 
@@ -402,9 +404,10 @@ def serving_trays():
     for name, ((start, z), foods) in SERVING_TABLES.items():
         yield f"execute if block {start-1} {y} {z} minecraft:air run {sign(start-1, z, name, 'Help yourself')}"
         for x, food in enumerate(foods, start=start):
-            label = sign(x, z-1, food.replace("_", " ").title(), two_sided=True)
-            yield (f"execute if block {x} {y} {z-1} minecraft:air positioned {x+.5} {y} {z-.5} "
-                   f"unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] run {label}")
+            if name != HALL_NORTH_TRAYS:
+                label = sign(x, z-1, food.replace("_", " ").title(), two_sided=True)
+                yield (f"execute if block {x} {y} {z-1} minecraft:air positioned {x+.5} {y} {z-.5} "
+                       f"unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] run {label}")
             center = f"positioned {x+.5} {y} {z+.5}"
             yield (f"execute {center} if block {x} {y} {z} minecraft:air "
                    "unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] "

@@ -434,6 +434,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         if first.casefold() in familiar_names and second.casefold() in familiar_names
         and not words_in(first, second) and not words_in(second, first)
     ] if comparison_names and not current.get("recent_comparison") else []
+    within_view = {frozenset(pair) for pair in current.get("comparison_pairs_in_view", ())}
+    ready_pairs = [pair for pair in familiar_pairs if frozenset(pair) in within_view]
     can_share_view = bool(comparison_names or serving_counts or (counter is not None and ember_visible and not meal))
     failed_meal = current.get("recent_meal_failure", False)
     held = current.get("carrying_food")
@@ -987,6 +989,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "waiting_for_comparison_response": current.get("waiting_for_comparison_response", False),
                 "comparison_pairs": pairs, "recent_comparison": current.get("recent_comparison"),
                 "pairs_you_have_named_together": familiar_pairs,
+                "named_pairs_in_view_and_reach": ready_pairs,
                 "recent_presentation": current.get("recent_presentation"),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
                 "food_you_are_carrying": held, "recent_meal": eaten, "meal_errand":meal,
@@ -1069,8 +1072,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                                 }
                     if not choices:
                         choices["stay near Ember and give her a quiet turn"] = {}
-        if (recent_response or activity) and not offering and not ember_hand:
-            for first, second in familiar_pairs:
+        if (ready_pairs or recent_response or activity) and not offering and not ember_hand:
+            for first, second in ready_pairs or familiar_pairs:
                 for target, other in ((first, second), (second, first)):
                     choices[f"ask Ember to touch {target} beside {other}"] = {
                         "lookAt": first, "compare_with": second, "ask_for": target,
@@ -1102,6 +1105,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     " If she is still playing with you, you can ask her to touch one of two things you have "
                     "already named together. Say 'Could you touch the apple?' with the actual name. Let her choose."
                 )
+            if ready_pairs:
+                prompt += " Ember can see and reach the pairs in named_pairs_in_view_and_reach now."
             if labels:
                 prompt += (
                     " You can read a tray label aloud with Ember. Point to the actual writing and give her "

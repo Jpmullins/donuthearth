@@ -30,7 +30,7 @@ from hearth.minecraft_residents import (
 from hearth.minecraft_review import most_recent_meal, review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, LISTENING_LIMIT, LISTENING_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     listening_pressure, save, voice_effort)
-from hearth.minecraft_world import EAST_SHELTER, HALL_CUPBOARD, HALL_TABLE, export
+from hearth.minecraft_world import EAST_SHELTER, HALL_CUPBOARD, HALL_NORTH_TRAYS, HALL_TABLE, export
 from hearth.town_people import PEOPLE
 
 
@@ -62,6 +62,8 @@ class MinecraftSensesTest(TestCase):
                 self.assertTrue(any(f"positioned {x+.5} 65.75 {z+.5}" in line
                                     and f'minecraft:{food}"' in line for line in delivery.splitlines()))
             self.assertEqual(tables[HALL_TABLE]["original_stock"], ["apple", "apple", "bread", "carrot"])
+            self.assertEqual(tables[HALL_NORTH_TRAYS]["door"], [234, 65, 40])
+            self.assertEqual(tables[HALL_NORTH_TRAYS]["original_stock"], ["bread", "apple"])
             self.assertIn(list(HALL_CUPBOARD), tables["Town Hall"]["containers"])
             self.assertIn("Town Hall", atlas["meal_pantries"])
             hall = (root / "world/datapacks/hearth/data/hearth/function/hall_table.mcfunction").read_text()
@@ -646,6 +648,12 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(result["say"], "Could you touch the apple?")
         self.assertTrue(result["guide_comparison"])
         self.assertFalse(result["seek"])
+        ready = {**current, "names_you_shared": ["apple", "bread", "carrot"],
+                 "comparison_pairs_in_view": [["Bread", "Apple"]]}
+        result = decision(model, mara, ready, {"places": []}, (), (), {})
+        self.assertEqual([action for action in model.options if action.startswith("ask Ember")],
+                         ["ask Ember to touch Apple beside Bread", "ask Ember to touch Bread beside Apple"])
+        self.assertEqual((result["compare_with"], result["ask_for"]), ("Bread", "Apple"))
         decision(model, mara, {**current, "recent_comparison": "Apple and Carrot"}, {"places": []},
                  (), (), {}, recent_response=True)
         self.assertFalse(any(action.startswith("ask Ember") for action in model.options))

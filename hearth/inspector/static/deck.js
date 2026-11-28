@@ -614,8 +614,11 @@ function showReview(panel, review) {
         }
         for (const trial of [...recent].reverse()) {
           const reach = trial.reachedFor ? `Reached for ${trial.reachedFor}` : trial.outcome === "interrupted" ? "Interrupted" : "No reach";
+          const detail = [reach];
+          if (trial.lookedAt) detail.push(`Looked at ${trial.lookedAt}`);
+          if (trial.visibleChecks != null) detail.push(`Both objects in view and reach at ${trial.visibleChecks} checks after speech`);
           measure(panel,`Tick ${trial.askedAt.toLocaleString()} · ${trial.speaker} asked for ${trial.requested}`,
-            trial.lookedAt ? `${reach} · Looked at ${trial.lookedAt}` : reach);
+            detail.join(" · "));
         }
       }
     }
