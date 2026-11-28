@@ -343,7 +343,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "When you are together, look for a shared activity before following the town agenda: show something, "
             "offer it for her to handle, name what she picks up, or help her do something with it. "
             "For hands-on play, choose a nearby object's name in prop, address Ember, and say its short name. "
-            "Use your own pocketed objects again when useful. You may need to walk to an object first. "
+            "If you meet Ember away from the displays, start with a toy you carry. Name it while showing it with prop. "
+            "Once she has seen it, you can repeat its name or set it down when she is close enough to try reaching. "
+            "Use prop to show food too, before choosing whether to offer it. You may need to walk to an object first. "
             "You will bring the actual object into view before the naming turn. "
             "If you are already bringing something into view, give that presentation time before starting another. "
             "Use 'put down' in prop to give Ember a chance to reach or move toward what you were holding. "
@@ -383,6 +385,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     " You are carrying Ember and already moving. Give the walk time to finish. "
                     "At your destination, put her down near something safe she can try. "
                     "Keep speaking in response to what happens along the way."
+                )
+            elif current.get("ember_in_arms"):
+                instruction += (
+                    " Ember is in your arms. For hands-on play, choose set down first so she can see your hands "
+                    "and reach for the object. Then offer it from where she can see it. If your route just failed, "
+                    "play where you are when the ground is safe."
                 )
             elif waiting_for_choice:
                 instruction += " Stay close and let Ember finish looking or reaching. A short pause is an action you can take."

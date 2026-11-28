@@ -35,6 +35,7 @@ VANILLA = {
 RESIDENTS = {
     "Mara": (26, 6), "Iona": (46, 10), "Nell": (10, 27), "Idris": (45, 27),
 }
+MARA_TOYS = ("cloth ball", "toy boat", "wooden fox")
 HOME = "Mara's Home"
 COMMUNITY_PANTRIES = {
     "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
@@ -351,9 +352,10 @@ def export(root):
              *orchard_and_water(), "function hearth:community_pantries", "function hearth:comparison_displays",
              "kill @e[tag=hearth_resident]"]
     for name,(x,z) in RESIDENTS.items():
+        pockets = ",HearthStock:[" + ",".join(display_stack(KINDS[toy]) for toy in MARA_TOYS) + "]" if name == "Mara" else ""
         build.append(f"summon hearth:resident {x}.5 {FLOOR+1} {z}.5 "
                      f"{{Tags:[\"hearth_resident\",\"hearth_{key(name)}\"],"
-                     f"PersistenceRequired:1b,CustomName:{snbt_text(name)}}}")
+                     f"PersistenceRequired:1b,CustomName:{snbt_text(name)}{pockets}}}")
     build.append('say Hearth has opened.')
     (functions / "build.mcfunction").write_text("\n".join(init)+"\n")
     (functions / "construct.mcfunction").write_text("\n".join(build)+"\n")
