@@ -510,6 +510,10 @@ function showReview(panel, review) {
     }
     measure(panel,"Ember reached toward one of the objects",review.comparisons.reaches.toLocaleString());
   }
+  if (review.market_checks) {
+    measure(panel,"Market explanations in view and within earshot",review.market_checks.heard.toLocaleString());
+    measure(panel,"Market displays that missed Ember’s view",review.market_checks.missed.toLocaleString());
+  }
   measure(panel,"Reassuring touches",review.mara.reassurance.toLocaleString());
   if (review.outings) {
     measure(panel,"Ember came closer on foot during an outing",review.outings.approaches.toLocaleString());
@@ -519,7 +523,8 @@ function showReview(panel, review) {
     "hand reference":"Ember held", "put down":"Mara set down"};
   if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));
   for (const exchange of [...(review.mara.exchanges ?? [])].reverse()) {
-    const cue = exchange.cue === "compared" ? `${exchange.speaker || "Mara"} compared` : cues[exchange.cue];
+    const cue = exchange.cue === "compared" ? `${exchange.speaker || "Mara"} compared`
+      : exchange.cue === "counter view" ? `${exchange.speaker} showed` : cues[exchange.cue];
     measure(panel,`Tick ${exchange.tick.toLocaleString()} · ${cue} ${exchange.object}`,`“${exchange.said}”`);
   }
   const detected = review.flags.length ? review.flags : [review.paused ? "World paused." : "No stalls flagged in this window."];

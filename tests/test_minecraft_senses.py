@@ -115,6 +115,22 @@ class MinecraftSensesTest(TestCase):
         decision(model, mara, bare, town, (), (), {})
         self.assertNotIn("stock counter", model.choices)
 
+    def test_a_market_check_can_include_the_sign_and_a_caregiver_guide(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.actions = schema["properties"]
+                return {"lookAt": "Market tally and counter"}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        model = ResidentModel()
+        current = {"plan": {}, "nearby_people": ["Ember"], "counter_contents": {"apple": 1},
+                   "tally_within_reach": True, "readable_tally": {"item": "All items", "count": 0}}
+        decision(model, mara, current, {"places": []}, (), (), {})
+        self.assertIn("Market tally and counter", model.actions["lookAt"]["enum"])
+        self.assertIn(True, model.actions["guide_comparison"]["enum"])
+        decision(model, mara, {**current, "readable_tally": None}, {"places": []}, (), (), {})
+        self.assertNotIn("Market tally and counter", model.actions["lookAt"]["enum"])
+
     def test_padded_signs_keep_their_encoding_with_long_pages_in_the_same_batch(self):
         senses = Senses(width=32)
         sign = torch.full((1, SHORT_PRINT_BYTES + 2), PAD)
@@ -229,6 +245,19 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(result["comparisons"], {"heard": 1, "missed": 0, "looks": 0, "reaches": 0})
         self.assertEqual(result["mara"]["exchanges"], [{"tick": 80, "speaker": "Iona", "cue": "compared",
                                                          "object": "carrot and rye loaf", "said": "Which is the carrot?"}])
+
+    def test_market_review_requires_both_the_view_and_heard_speech(self):
+        previous = {"world": {"tick": 20}, "learner": {}}
+        current = {"world": {"tick": 110, "ember": [0, 0, 0]}, "learner": {}, "observer_age": 1}
+        events = [{"tick": 40, "who": "Iona", "kind": "counter view", "content": "Market tally and counter."},
+                  {"tick": 40, "who": "Mara", "kind": "speech", "content": "Look.", "ear": [0, 0, 0, 0]},
+                  {"tick": 50, "who": "Iona", "kind": "speech", "content": "Can you count the apples?"},
+                  {"tick": 60, "who": "Iona", "kind": "counter missed", "content": "The display was outside her view."},
+                  {"tick": 80, "who": "Iona", "kind": "counter view", "content": "Market tally and counter."},
+                  {"tick": 80, "who": "Iona", "kind": "speech", "content": "Count the apples.", "ear": [0, 0, 0, 0]}]
+        result = review(previous, current, events, [])
+        self.assertEqual(result["market_checks"], {"heard": 1, "missed": 1})
+        self.assertEqual(result["mara"]["exchanges"][0]["said"], "Count the apples.")
 
     def test_hand_efforts_are_relative_and_old_motion_weights_keep_their_values(self):
         drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)

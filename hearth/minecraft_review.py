@@ -83,11 +83,14 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     compared = {(event["who"], event["tick"]) for event in events if event.get("kind") == "compared"}
     heard_comparisons = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
                          and event.get("ear") is not None} & compared
+    counter_views = {(event["who"], event["tick"]) for event in events if event.get("kind") == "counter view"}
+    heard_market = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
+                    and event.get("ear") is not None} & counter_views
     referred_to_hand = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
     teaching_history = events if recent is None else recent
     cues = {(event["who"], event["tick"]): event for event in teaching_history
-            if event.get("kind") == "compared" or (event.get("who") == "Mara"
+            if event.get("kind") in ("compared", "counter view") or (event.get("who") == "Mara"
                and event.get("kind") in ("point", "showed", "showed display", "hand reference", "put down"))}
     exchanges = [{"tick": event["tick"], "speaker": event["who"], "said": event.get("content", ""),
                   "cue": cues[key]["kind"], "object": cues[key]["content"]}
@@ -125,7 +128,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
             if not audible:
                 flags.append("Mara’s speech did not reach Ember in this window.")
             elif not (presented | shown_displays | referred_to_hand) & audible and not any(
-                    who == "Mara" for who, _ in heard_comparisons):
+                    who == "Mara" for who, _ in heard_comparisons | heard_market):
                 flags.append("Mara spoke within earshot without a confirmed shared view of an object or a reference to Ember’s hand.")
             for name, actor in residents.items():
                 if actor["can_walk"] is False:
@@ -148,6 +151,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                             "missed": sum(count for (_, kind), count in kinds.items() if kind == "comparison missed"),
                             "looks": kinds["Ember", "comparison gaze"],
                             "reaches": kinds["Ember", "comparison reach"]},
+            "market_checks": {"heard": len(heard_market),
+                              "missed": sum(count for (_, kind), count in kinds.items() if kind == "counter missed")},
             "outings": {"approaches": kinds["Ember", "approach"], "approach_touches": approach_touches},
             "ember_attempts": {kind: kinds["Ember", kind] for kind in
                                ("attention", "gesture", "vocal", "comparison reach", "comparison gaze")}}

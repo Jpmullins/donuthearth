@@ -257,9 +257,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     tally_in_reach = current.get("tally_within_reach", False)
     written_tally = current.get("readable_tally")
     can_post_tally = tally_in_reach and counter is not None
+    can_show_market_record = can_post_tally and written_tally is not None
     can_stock_counter = (actor.name == "Iona" and "Market counter" in known and current.get("can_walk", True)
                          and current.get("counter_open_slots") != 0 and not current.get("recent_meal_failure"))
     table_targets = (["Market counter"] if counter is not None else []) + (["Market tally"] if tally_in_reach else [])
+    if can_show_market_record:
+        table_targets.append("Market tally and counter")
     nearby = current.get("nearby_people", [])
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
     ember_reachable = current.get("ember_within_reach", "Ember" in nearby)
@@ -276,6 +279,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     pairs = current.get("comparison_pairs", [])
     waiting_for_choice = current.get("presenting_comparison") or current.get("waiting_for_comparison_response")
     comparison_names = sorted({name for pair in pairs for name in pair}) if not meal and not waiting_for_choice else []
+    can_share_view = bool(comparison_names or (counter is not None and ember_visible and not meal))
     failed_meal = current.get("recent_meal_failure", False)
     held = current.get("carrying_food")
     hunger = (current.get("felt") or {}).get("hunger", 0)
@@ -330,8 +334,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                         else {"type": "integer", "enum": [-1]}),
         "reference_hand": {"type": "string", "enum": ["", ember_hand] if ember_hand else [""]},
         "compare_with": {"type": "string", "enum": ["", *comparison_names]},
-        "guide_comparison": {"type": "boolean", "enum": [False, True] if actor.caregiver and comparison_names else [False]},
-        "comparison_invitation": ({"type": "string", "maxLength": 45} if comparison_names
+        "guide_comparison": {"type": "boolean", "enum": [False, True] if actor.caregiver and can_share_view else [False]},
+        "comparison_invitation": ({"type": "string", "maxLength": 45} if can_share_view
                                   else {"type": "string", "enum": [""]}),
     }
     instruction = (
@@ -388,6 +392,19 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "counter to talk about what's there now. When speaking to Ember about the count, set lookAt to Market "
             "counter and leave other pointing and prop actions empty. The turn waits until she can see all the slots."
         )
+        if can_show_market_record:
+            instruction += (
+                " To check a dated count with Ember, set lookAt to Market tally and counter, address Ember, and ask her "
+                "to check what is on the counter now. You will speak once both the sign and row are in her view. "
+                "Use comparison_invitation for a brief invitation to look before the question. If Mara is here and Ember "
+                "is away, you can invite Mara to bring Ember for the recount."
+            )
+        if actor.caregiver and can_share_view and counter is not None:
+            instruction += (
+                " If Ember is in your arms or is too close or too far to see the whole row, choose guide_comparison "
+                "and leave carry empty. Give her time to turn toward the display while you hold her. "
+                "She can try handling an item once you set her down."
+            )
         if not tally_in_reach:
             instruction += " Visit Market counter if you need to get closer to the tally sign."
         elif can_post_tally and written_tally is None:
@@ -450,13 +467,14 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " Choose a visit with outing set to 'together' to walk somewhere with Ember. An invitation addressed to Ember "
             "also starts a shared outing. You will walk slowly and wait for her to come close. "
             "You can pick her up if she can't keep up. For a solo visit, leave outing and address empty."
+            " If Iona invites you to check a market tally and Ember is taking part, you can change your outing to the Market counter."
         )
         if current.get("ember_in_arms") and current.get("moving"):
             instruction += (
                 " Your walk together is underway. Leave visit empty to keep walking, or change course for a new reason. "
                 "Talk about something you pass or answer her if she speaks. Give her a chance to handle things when you arrive."
             )
-        elif current.get("ember_in_arms") and not meal:
+        elif current.get("ember_in_arms") and not meal and counter is None:
             instruction += " Set her down when you reach the place you chose, so she can see your hands and reach."
         elif shared_outing and not meal:
             instruction += (
@@ -730,7 +748,7 @@ def main():
                     continue
                 together = roles[name].caregiver and "Ember" in resident.get("nearby_people", [])
                 caregiver = roles[name].caregiver
-                if caregiver and (resident.get("speaking") or resident.get("presenting_object")
+                if resident.get("presenting_counter") or caregiver and (resident.get("speaking") or resident.get("presenting_object")
                                   or resident.get("presenting_display") or resident.get("presenting_comparison")):
                     continue
                 interval = 100 if together else 150 if caregiver else 350

@@ -75,6 +75,7 @@ public final class HearthMod implements ModInitializer {
     private static final String FIXED_DISPLAY = "hearth_comparison";
     private static final String COUNTER_SLOT = "hearth_market_slot";
     private static final String MARKET_COUNTER = "Market counter";
+    private static final String MARKET_CHECK = "Market tally and counter";
     private static final String MARKET_TALLY = "Market tally";
     private static final String ALL_ITEMS = "All items";
 
@@ -122,7 +123,7 @@ public final class HearthMod implements ModInitializer {
                  String comparison_invitation, String show_display, String tally_item, int tally_count, String outing) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
                     boolean welcome, String audio, String prop, String handReference, DisplayPair comparison, int speechTicks,
-                    ComparisonPreparation preparation, DisplayEntity.ItemDisplayEntity display, boolean withEmber) {}
+                    ViewPreparation preparation, DisplayEntity.ItemDisplayEntity display, boolean withEmber) {}
     static final class Journey {
         final Place destination;
         final boolean withEmber;
@@ -146,18 +147,15 @@ public final class HearthMod implements ModInitializer {
             return first.getItemStack().getName().getString() + " and " + second.getItemStack().getName().getString();
         }
 
-        Vec3d center() {
-            return first.getPos().lerp(second.getPos(), 0.5);
-        }
     }
-    static final class ComparisonPreparation {
+    static final class ViewPreparation {
         final boolean guide;
         final String invitation;
         BlockPos destination;
         boolean attempted;
         boolean invited;
 
-        ComparisonPreparation(boolean guide, String invitation) {
+        ViewPreparation(boolean guide, String invitation) {
             this.guide = guide;
             this.invitation = invitation;
         }
@@ -589,7 +587,7 @@ public final class HearthMod implements ModInitializer {
             Dialogue turn = incoming.getValue();
             HearthResident speaker = cast.get(name);
             if (speaker == null || (turn.leaveAfter() == 0 && now >= turn.deadline())) {
-                finishComparisonGuide(world, speaker, ember, turn.preparation());
+                finishViewGuide(world, speaker, ember, turn.preparation(), true);
                 if (speaker != null && turn.leaveAfter() == 0 && turn.prop() != null) {
                     event(world, speaker, "show missed", "Could not bring " + turn.prop() + " into view.");
                 }
@@ -599,15 +597,15 @@ public final class HearthMod implements ModInitializer {
                 if (speaker != null && turn.comparison() != null) {
                     event(world, speaker, "comparison missed", "Both objects did not come into Ember’s view.");
                 }
-                if (speaker != null && MARKET_COUNTER.equals(turn.referent())) {
-                    event(world, speaker, "counter missed", "The counter did not come into Ember’s view.");
+                if (speaker != null && marketView(turn.referent())) {
+                    event(world, speaker, "counter missed", "The market display did not come into Ember’s view.");
                 }
                 dialogues.remove(name);
             } else if (turn.display() != null && (turn.display().isRemoved() || turn.display().getItemStack().isEmpty())) {
                 event(world, speaker, "show missed", "The display object was moved.");
                 dialogues.remove(name);
             } else if (turn.comparison() != null && !turn.comparison().intact()) {
-                finishComparisonGuide(world, speaker, ember, turn.preparation());
+                finishViewGuide(world, speaker, ember, turn.preparation(), true);
                 event(world, speaker, "comparison missed", "One of the objects was moved.");
                 dialogues.remove(name);
             } else if (turn.handReference() != null && !turn.handReference().equals(visibleEmberHand(world, speaker, ember))) {
@@ -616,11 +614,14 @@ public final class HearthMod implements ModInitializer {
             } else if (turn.leaveAfter() == 0 && turn.prop() != null && !heldName(speaker).equals(turn.prop())) {
                 if (!errands.containsKey(name)) approachProp(world, speaker, turn.prop());
             } else if (turn.leaveAfter() == 0 && (canHear(speaker, ember)
-                    || (turn.comparison() != null && ember != null && ember.getVehicle() == speaker))) {
+                    || (turn.preparation() != null && ember != null && ember.getVehicle() == speaker))) {
                 DisplayPair pair = turn.comparison();
-                if (MARKET_COUNTER.equals(turn.referent()) && !marketInView(world, ember)) continue;
+                boolean market = marketView(turn.referent());
+                if (market && !prepareViewing(world, speaker, ember, marketTargets(world, turn.referent()),
+                                               36, true, turn.preparation())) continue;
                 if (pair != null && comparisonChoice != null && now < comparisonChoice.until) continue;
-                if (pair != null && !prepareComparison(world, speaker, ember, pair, turn.preparation())) continue;
+                if (pair != null && !prepareViewing(world, speaker, ember,
+                    java.util.List.of(pair.first().getPos(), pair.second().getPos()), 49, false, turn.preparation())) continue;
                 var display = turn.display();
                 if (display != null && (ember.squaredDistanceTo(display) > 20.25
                         || !speaker.canSee(display) || !inView(world, ember, display.getPos()))) continue;
@@ -657,6 +658,9 @@ public final class HearthMod implements ModInitializer {
                     long ready = now + Math.max(20, turn.speechTicks() + 12);
                     comparisonChoice = new ComparisonChoice(speaker, pair, ready);
                     event(world, speaker, "compared", pair.names());
+                } else if (market) {
+                    point(world, speaker, turn.referent(), ember);
+                    event(world, speaker, "counter view", marketViewRecord(world, turn.referent()));
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 event(world, speaker, "speech", turn.line(), turn.audio());
                 long afterSpeech = now + turn.speechTicks() + 20;
@@ -670,41 +674,48 @@ public final class HearthMod implements ModInitializer {
         }
     }
 
-    private boolean prepareComparison(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
-                                      DisplayPair pair, ComparisonPreparation preparation) {
+    private boolean prepareViewing(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
+                                   java.util.List<Vec3d> targets, double rangeSquared, boolean market,
+                                   ViewPreparation preparation) {
+        if (targets.size() < 2) return false;
         if (preparation.destination != null) {
             if (ember.getVehicle() == speaker && !speaker.getNavigation().isIdle()
                     && speaker.squaredDistanceTo(Vec3d.ofBottomCenter(preparation.destination)) > 0.8) return false;
-            finishComparisonGuide(world, speaker, ember, preparation);
+            finishViewGuide(world, speaker, ember, preparation, !market);
         }
-        boolean bothVisible = !ember.hasVehicle() && canHear(speaker, ember)
-            && ember.squaredDistanceTo(pair.first()) <= 49 && ember.squaredDistanceTo(pair.second()) <= 49
-            && inView(world, ember, pair.first().getPos()) && inView(world, ember, pair.second().getPos());
-        if (bothVisible) return true;
+        Vec3d eye = ember.getEyePos();
+        Vec3d facing = ember.getRotationVec(1);
+        boolean allVisible = (market || !ember.hasVehicle()) && canHear(speaker, ember) && targets.stream()
+            .allMatch(target -> ember.squaredDistanceTo(target) <= rangeSquared && (market
+                ? inMarketFrame(world, ember, eye, facing, target) : inView(world, ember, target)));
+        if (allVisible) return true;
+        Vec3d center = targets.stream().reduce(Vec3d.ZERO, Vec3d::add).multiply(1.0 / targets.size());
         if (preparation.guide && !preparation.attempted && withinFeedingReach(speaker, ember)
                 && (ember.getVehicle() == null || ember.getVehicle() == speaker)
-                && (ember.getVehicle() == speaker || !roomToSeeBoth(world, ember, ember.getEyePos(), pair))) {
+                && (ember.getVehicle() == speaker || !roomToSee(world, ember, eye, targets, center, rangeSquared, market))) {
             preparation.attempted = true;
-            preparation.destination = startComparisonGuide(world, speaker, ember, pair);
+            preparation.destination = startViewGuide(world, speaker, ember, targets, center, rangeSquared, market);
             if (preparation.destination != null) return false;
         }
         if (!preparation.invited && !preparation.invitation.isEmpty() && canHear(speaker, ember)) {
             preparation.invited = true;
-            speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, pair.center());
+            speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, center);
             speaker.swingHand(Hand.MAIN_HAND);
             event(world, speaker, "speech", preparation.invitation);
         }
         return false;
     }
 
-    private BlockPos startComparisonGuide(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember, DisplayPair pair) {
-        Vec3d axis = pair.second().getPos().subtract(pair.first().getPos()).multiply(1, 0, 1).normalize();
+    private BlockPos startViewGuide(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
+                                    java.util.List<Vec3d> targets, Vec3d center, double rangeSquared, boolean market) {
+        Vec3d axis = targets.getLast().subtract(targets.getFirst()).multiply(1, 0, 1).normalize();
         Vec3d side = new Vec3d(-axis.z, 0, axis.x);
         var candidates = new java.util.ArrayList<BlockPos>();
-        for (double distance : new double[]{2.7, 3.7}) {
+        for (double distance : new double[]{2.7, 3.7, 4.7}) {
             for (int sign : new int[]{1, -1}) {
                 for (int offset : new int[]{0, -1, 1}) {
-                    BlockPos pos = BlockPos.ofFloored(pair.center().add(side.multiply(sign * distance)).add(axis.multiply(offset)));
+                    Vec3d foot = center.add(side.multiply(sign * distance)).add(axis.multiply(offset));
+                    BlockPos pos = BlockPos.ofFloored(foot);
                     if (!candidates.contains(pos)) candidates.add(pos);
                 }
             }
@@ -715,7 +726,7 @@ public final class HearthMod implements ModInitializer {
             if (!world.getBlockState(pos.down()).isSideSolidFullSquare(world, pos.down(), Direction.UP)
                     || !world.getBlockState(pos).getCollisionShape(world, pos).isEmpty()
                     || !world.getBlockState(pos.up()).getCollisionShape(world, pos.up()).isEmpty()
-                    || !roomToSeeBoth(world, ember, Vec3d.ofBottomCenter(pos).add(0, 1.62, 0), pair)) continue;
+                    || !roomToSee(world, ember, Vec3d.ofBottomCenter(pos).add(0, 1.62, 0), targets, center, rangeSquared, market)) continue;
             var path = navigation.findPathTo(pos, 0);
             if (path == null || !path.reachesTarget()) continue;
             if (!navigation.startMovingAlong(path, 0.58)) continue;
@@ -731,25 +742,38 @@ public final class HearthMod implements ModInitializer {
         return null;
     }
 
-    private void finishComparisonGuide(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
-                                       ComparisonPreparation preparation) {
+    private void finishViewGuide(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
+                                 ViewPreparation preparation, boolean setDown) {
         if (preparation == null || preparation.destination == null) return;
         preparation.destination = null;
         if (speaker == null) return;
         if (!errands.containsKey(speaker.getName().getString()) && !journeys.containsKey(speaker.getName().getString())) {
             speaker.getNavigation().stop();
         }
-        if (ember == null || ember.getVehicle() != speaker) return;
+        if (!setDown || ember == null || ember.getVehicle() != speaker) return;
         ember.stopRiding();
         event(world, speaker, "carry", "Mara set Ember down near the displays.");
     }
 
-    private static boolean roomToSeeBoth(ServerWorld world, ServerPlayerEntity ember, Vec3d eye, DisplayPair pair) {
-        Vec3d first = pair.first().getPos();
-        Vec3d second = pair.second().getPos();
-        return eye.squaredDistanceTo(first) <= 49 && eye.squaredDistanceTo(second) <= 49
-            && first.subtract(eye).normalize().dotProduct(second.subtract(eye).normalize()) >= 0.50
-            && visibleFrom(world, ember, eye, first) && visibleFrom(world, ember, eye, second);
+    private static boolean roomToSee(ServerWorld world, ServerPlayerEntity ember, Vec3d eye,
+                                     java.util.List<Vec3d> targets, Vec3d center, double rangeSquared, boolean market) {
+        Vec3d facing = center.subtract(eye).normalize();
+        return targets.stream().allMatch(target -> eye.squaredDistanceTo(target) <= rangeSquared && (market
+            ? inMarketFrame(world, ember, eye, facing, target)
+            : facing.dotProduct(target.subtract(eye).normalize()) >= 0.85 && visibleFrom(world, ember, eye, target)));
+    }
+
+    private static boolean inMarketFrame(ServerWorld world, ServerPlayerEntity ember, Vec3d eye, Vec3d facing, Vec3d target) {
+        // The Hearth client renders its 70-degree field of view at 16:9.
+        Vec3d offset = target.subtract(eye);
+        double depth = offset.dotProduct(facing);
+        if (depth <= 0) return false;
+        Vec3d right = new Vec3d(facing.z, 0, -facing.x).normalize();
+        if (right.lengthSquared() < 0.5) right = Vec3d.fromPolar(0, ember.getYaw() - 90);
+        Vec3d up = facing.crossProduct(right);
+        double height = depth * Math.tan(Math.toRadians(35));
+        return Math.abs(right.dotProduct(offset)) <= height * 16 / 9
+            && Math.abs(up.dotProduct(offset)) <= height && visibleFrom(world, ember, eye, target);
     }
 
     private static boolean visibleFrom(ServerWorld world, LivingEntity viewer, Vec3d eye, Vec3d target) {
@@ -1394,7 +1418,7 @@ public final class HearthMod implements ModInitializer {
         if (previousTurn != null && previousTurn.comparison() != null && !onErrand && place == null
                 && prop.isEmpty() && handReference.isEmpty() && display == null
                 && (comparison == null || comparison.equals(previousTurn.comparison()))) return true;
-        if (previousTurn != null) finishComparisonGuide(world, resident, ember, previousTurn.preparation());
+        if (previousTurn != null) finishViewGuide(world, resident, ember, previousTurn.preparation(), true);
         if (previousTurn != null && previousTurn.leaveAfter() == 0 && previousTurn.prop() != null) {
             event(world, resident, "show missed", "Set aside the presentation of " + previousTurn.prop() + ".");
             dialogues.remove(order.resident());
@@ -1418,8 +1442,8 @@ public final class HearthMod implements ModInitializer {
             postTally(world, resident, order.tally_item(), order.tally_count());
         }
         if (addressed) {
-            ComparisonPreparation preparation = comparison == null ? null
-                : new ComparisonPreparation(mara && order.guide_comparison(), shortText(order.comparison_invitation(), 45));
+            ViewPreparation preparation = comparison == null && !marketView(order.lookAt()) ? null
+                : new ViewPreparation(mara && order.guide_comparison(), shortText(order.comparison_invitation(), 45));
             dialogues.put(order.resident(), new Dialogue(spoken, place, now + (prop.isEmpty() && display == null ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
                 handReference.isEmpty() ? null : handReference, comparison, Math.max(0, Math.min(120, order.speech_ticks())),
@@ -1434,7 +1458,7 @@ public final class HearthMod implements ModInitializer {
                 resident.swingHand(Hand.MAIN_HAND);
                 event(world, resident, "point", displayName);
             }
-            if (MARKET_COUNTER.equals(order.lookAt())) point(world, resident, MARKET_COUNTER, null);
+            if (marketView(order.lookAt())) point(world, resident, order.lookAt(), null);
             if (!seeking && !onErrand && canHear(resident, ember)) {
                 if (comparison != null || display != null || !prop.isEmpty() || !journeys.containsKey(order.resident())) {
                     resident.getNavigation().stop();
@@ -1538,10 +1562,29 @@ public final class HearthMod implements ModInitializer {
             item -> item.getCommandTags().contains(COUNTER_SLOT));
     }
 
-    private boolean marketInView(ServerWorld world, ServerPlayerEntity ember) {
-        var slots = marketSlots(world);
-        return !slots.isEmpty() && slots.stream().allMatch(slot -> ember.squaredDistanceTo(slot) <= 36
-            && inView(world, ember, slot.getPos()));
+    private static boolean marketView(String target) {
+        return MARKET_COUNTER.equals(target) || MARKET_CHECK.equals(target);
+    }
+
+    private java.util.List<Vec3d> marketTargets(ServerWorld world, String target) {
+        var slots = marketSlots(world).stream().sorted(Comparator.comparingDouble(slot -> slot.getX())).toList();
+        if (slots.isEmpty()) return java.util.List.of();
+        var targets = new java.util.ArrayList<Vec3d>();
+        for (var slot : slots) targets.add(slot.getPos());
+        if (MARKET_CHECK.equals(target)) {
+            BlockPos mark = tallyPosition();
+            if (mark == null || !(world.getBlockEntity(mark) instanceof SignBlockEntity)) return java.util.List.of();
+            targets.add(Vec3d.ofBottomCenter(mark).add(0, 0.85, 0));
+        }
+        return targets;
+    }
+
+    private String marketViewRecord(ServerWorld world, String target) {
+        var counts = marketCounts(marketSlots(world));
+        Tally tally = MARKET_CHECK.equals(target) ? readTally(world) : null;
+        if (tally == null) return "Market counter with " + counts.values().stream().mapToInt(Integer::intValue).sum() + " items";
+        return "Market tally and counter. " + tally.date() + " tally for " + tally.item() + " is " + tally.count()
+            + ". Current count " + countForTally(tally, counts) + ".";
     }
 
     private DisplayEntity.ItemDisplayEntity openMarketSlot(ServerWorld world, HearthResident actor) {
@@ -1605,6 +1648,12 @@ public final class HearthMod implements ModInitializer {
             && resident.canSee(slot));
     }
 
+    private static int countForTally(Tally tally, Map<String, Integer> counts) {
+        return ALL_ITEMS.equalsIgnoreCase(tally.item()) ? counts.values().stream().mapToInt(Integer::intValue).sum()
+            : counts.entrySet().stream().filter(item -> item.getKey().equalsIgnoreCase(tally.item()))
+                .mapToInt(Map.Entry::getValue).sum();
+    }
+
     private boolean tallyInReach(ServerWorld world, HearthResident resident) {
         BlockPos pos = tallyPosition();
         if (pos == null || !(world.getBlockEntity(pos) instanceof SignBlockEntity)) return false;
@@ -1628,10 +1677,10 @@ public final class HearthMod implements ModInitializer {
 
     private void point(ServerWorld world, HearthResident resident, String target, ServerPlayerEntity listener) {
         if (target == null || target.isBlank()) return;
-        if (MARKET_COUNTER.equals(target) || MARKET_TALLY.equals(target)) {
+        if (marketView(target) || MARKET_TALLY.equals(target)) {
             BlockPos mark = tallyPosition();
             if (mark == null) return;
-            Vec3d toward = Vec3d.ofBottomCenter(mark).add(MARKET_COUNTER.equals(target) ? -2.5 : 0, 0.8, 0);
+            Vec3d toward = Vec3d.ofBottomCenter(mark).add(marketView(target) ? -2.5 : 0, 0.8, 0);
             if (resident.squaredDistanceTo(toward) <= 49 && visibleFrom(world, resident, resident.getEyePos(), toward)) {
                 resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, toward);
                 resident.swingHand(Hand.MAIN_HAND);
@@ -1970,10 +2019,7 @@ public final class HearthMod implements ModInitializer {
             stock.addProperty("open_slots", (int)counter.stream().filter(slot -> slot.getItemStack().isEmpty()).count());
             if (tally != null) {
                 stock.add("written", JSON.toJsonTree(tally));
-                stock.addProperty("current_count", ALL_ITEMS.equalsIgnoreCase(tally.item())
-                    ? observedCounts.values().stream().mapToInt(Integer::intValue).sum()
-                    : observedCounts.entrySet().stream().filter(item -> item.getKey().equalsIgnoreCase(tally.item()))
-                        .mapToInt(Map.Entry::getValue).sum());
+                stock.addProperty("current_count", countForTally(tally, observedCounts));
             }
             state.add("market_counter", stock);
         }
@@ -2109,6 +2155,9 @@ public final class HearthMod implements ModInitializer {
                 person.addProperty("presenting_display", ongoing.display().getItemStack().getName().getString());
             }
             if (ongoing != null && ongoing.leaveAfter() > tick) person.addProperty("speaking", true);
+            if (ongoing != null && ongoing.leaveAfter() == 0 && marketView(ongoing.referent())) {
+                person.addProperty("presenting_counter", ongoing.referent());
+            }
             if (ongoing != null && ongoing.comparison() != null) {
                 person.addProperty("presenting_comparison", ongoing.comparison().names());
                 if (ongoing.preparation().destination != null) person.addProperty("guiding_comparison", true);
