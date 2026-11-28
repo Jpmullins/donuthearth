@@ -159,6 +159,27 @@ class MinecraftSensesTest(TestCase):
         decision(model, mara, {**current, "readable_tally": None}, {"places": []}, (), (), {})
         self.assertNotIn("Market tally and counter", model.actions["lookAt"]["enum"])
 
+    def test_nearby_cupboard_contents_can_be_chosen_as_portable_objects(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.options = schema["properties"]["prop"]["enum"]
+                self.evidence = json.loads(evidence)
+                return {"prop": self.options[-1]}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        model = ResidentModel()
+        current = {"plan": {}, "nearby_people": ["Ember"], "cupboard_objects": ["cloth ball", "map sheet"]}
+        decision(model, mara, current, {"places": []}, (), (), {})
+        self.assertEqual(model.options, ["", "cloth ball", "map sheet"])
+        self.assertEqual(model.evidence["cupboard_objects"], ["cloth ball", "map sheet"])
+        decision(model, mara, {**current, "meal_errand": "Getting food"}, {"places": []}, (), (), {})
+        self.assertEqual(model.options, [""])
+        near_home = {"plan": {}, "position": [23, 65, 14]}
+        decision(model, mara, near_home, {"places": [{"name": "Home cupboard"}]}, (), (), {})
+        self.assertIn("cloth ball", model.options)
+        self.assertIn("Home cupboard", model.evidence["nearby_play_cupboards"])
+        self.assertEqual(model.evidence["cupboard_objects"], [])
+
     def test_padded_signs_keep_their_encoding_with_long_pages_in_the_same_batch(self):
         senses = Senses(width=32)
         sign = torch.full((1, SHORT_PRINT_BYTES + 2), PAD)

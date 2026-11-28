@@ -41,6 +41,19 @@ COMMUNITY_PANTRIES = {
     "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
     "School": (52, 65, 63), "Garden": (26, 65, 58),
 }
+PORTABLE_SUPPLIES = {
+    (24, 65, 6): ("cloth ball", "toy boat", "wooden fox"),
+    (28, 65, 20): ("cloth ball", "red counter", "wooden fox"),
+    COMMUNITY_PANTRIES["Workshop"]: ("blue spool", "wooden peg", "hammer"),
+    COMMUNITY_PANTRIES["Market"]: ("ledger", "red counter", "green apple"),
+    COMMUNITY_PANTRIES["Library"]: ("picture book", "map sheet", "toy boat"),
+}
+PLAY_CUPBOARDS = (
+    {"name": "Home cupboard", "bounds": [24, 5, 26, 7], "door": [25, 65, 6], "notice": [24, 65, 6],
+     "rooms": False, "containers": [], "original_stock": []},
+    {"name": "Square cupboard", "bounds": [28, 18, 30, 21], "door": [29, 65, 19], "notice": [28, 65, 20],
+     "rooms": False, "containers": [], "original_stock": []},
+)
 MARKET_COUNTER = {"name": "Market counter", "bounds": [43, 8, 47, 10], "door": [44, 65, 10],
                   "notice": [47, 65, 8], "rooms": False, "containers": [],
                   "original_stock": ["red apple", "red apple", "carrot"]}
@@ -306,13 +319,19 @@ def community_pantries():
 
 
 def pantry_deliveries():
-    """Deliver a few portions to public cupboards each Hearth day."""
+    """Restock empty pantry slots with food and small portable objects each Hearth day."""
     cupboards = (*COMMUNITY_PANTRIES.values(), (24, 65, 6), (28, 65, 20), (45, 65, 4), (5, 65, 24))
     for x, y, z in cupboards:
         at = f"{x} {y} {z}"
         for slot, food in enumerate(("bread", "apple", "carrot")):
             yield (f"execute if block {at} minecraft:barrel unless data block {at} Items[{{Slot:{slot}b}}] "
                    f"run item replace block {at} container.{slot} with minecraft:{food}")
+    for (x, y, z), objects in PORTABLE_SUPPLIES.items():
+        at = f"{x} {y} {z}"
+        for slot, name in enumerate(objects, start=24):
+            item = f"{asset(KINDS[name])}[minecraft:custom_name={snbt_text(name)}]"
+            yield (f"execute if block {at} minecraft:barrel unless data block {at} Items[{{Slot:{slot}b}}] "
+                   f"run item replace block {at} container.{slot} with {item}")
     yield f"schedule function hearth:pantry_deliveries {DAY_TICKS}t replace"
 
 
@@ -420,6 +439,7 @@ def export(root):
     (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
     overview["places"].append(MARKET_COUNTER)
     overview["places"].append(ORCHARD_STANDS)
+    overview["places"].extend(PLAY_CUPBOARDS)
     (functions / "market_counter.mcfunction").write_text("\n".join(market_counter())+"\n")
     overview["places"].append({"name":HOME,"bounds":[23,3,31,12],"door":[28,65,12],"notice":[30,65,11],
                                 "rooms":True,"containers":[[24,65,6]],"original_stock":["apple", "bread", "carrot"]})

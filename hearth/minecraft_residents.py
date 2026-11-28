@@ -26,6 +26,7 @@ from .english.speak import hear_caregiver
 from .english.voice import RATE
 from .minecraft_review import diagnostic_windows, entries_since, outside_diagnostics
 from .minecraft_voice import render_effort
+from .minecraft_world import PLAY_CUPBOARDS, PORTABLE_SUPPLIES
 from .resident_voice import ResidentVoice
 from .town_content import DAY_TICKS, notices
 from .town_people import PEOPLE
@@ -289,7 +290,15 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if ember_hand:
         audience.add("Ember")
     reachable_props = set(current.get("reachable_objects", [])[:18])
+    cupboard_objects = set(current.get("cupboard_objects", []))
+    reachable_props.update(cupboard_objects)
     pocketed = set(current.get("pocketed_objects", []))
+    position = current.get("position")
+    nearby_cupboards = []
+    if actor.caregiver and position:
+        distances = sorted((math.dist(position, place["door"]), place["name"]) for place in PLAY_CUPBOARDS
+                           if place["name"] in known)
+        nearby_cupboards = [name for distance, name in distances if distance <= 18]
     if prop_in_hand:
         reachable_props.add(prop_in_hand)
         if not actor.caregiver or ember_reachable or "Ember" not in nearby:
@@ -298,6 +307,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             reachable_props.add("put on market counter")
     carryable = set(current.get("carryable_displays", objects))
     props = reachable_props | pocketed | (carryable if actor.caregiver and ember_visible else set())
+    cupboard_choices = {place["name"]: PORTABLE_SUPPLIES[tuple(place["notice"])] for place in PLAY_CUPBOARDS
+                        if place["name"] in nearby_cupboards and not props}
+    planned_props = {item for stock in cupboard_choices.values() for item in stock}
     if held and held not in objects:
         objects.append(held)
     food = [""] if failed_meal else ["", "get a meal"]
@@ -327,7 +339,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "food": {"type": "string", "enum": food},
         "encourage": {"type": "boolean", "enum": [False, True] if actor.caregiver and recent_response else [False]},
         "welcome": {"type": "boolean", "enum": [False, True] if actor.caregiver and ember_visible else [False]},
-        "prop": {"type": "string", "enum": ["", *sorted(props)] if not meal else [""]},
+        "prop": {"type": "string", "enum": ["", *sorted(props | planned_props)] if not meal else [""]},
         "show_display": {"type": "string", "enum": ["", *named_displays]},
         "tally_item": ({"type": "string", "maxLength": 19} if can_post_tally else {"type": "string", "enum": [""]}),
         "tally_count": ({"type": "integer", "minimum": -1, "maximum": 99} if can_post_tally
@@ -359,6 +371,16 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "If you can see what Ember is holding, you can address her and use reference_hand to name it very briefly. "
         "Leave prop empty for this, since Ember is the one holding the thing."
     )
+    if cupboard_objects:
+        instruction += (
+            " cupboard_objects lists real things you can reach inside a nearby shared cupboard. "
+            "Choose a name in prop to take one and carry it. You can show it to someone beside you or keep it for later."
+        )
+    if not actor.caregiver and "Ember" in nearby and (props or named_displays):
+        instruction += (
+            " Ember can join in something you are doing. When she is interested, show a real thing from the activity "
+            "and name it briefly where she can see it. Give her time to look or try handling it."
+        )
     if any(action.startswith("bring food to ") for action in food):
         instruction += (
             " When someone asks you for food, use 'bring food to NAME' to help them. You will use a portion you "
@@ -462,6 +484,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "Welcome is an invitation to try during a demonstration. Repeated reassurance in place can stall the activity. "
             "Look at recent_decisions and change what you do if your last invitation accomplished little. "
             "Let her try with objects before asking her to choose or count them."
+            " Carry a small object from a nearby cupboard when you pass one, so you have something to share on walks. "
+            "At the Square, Mara's Home, the Workshop, the Market, and the Library, check the public cupboards for things you can bring."
             " If a meal is needed, use 'get Ember a meal' to fetch one or 'feed Ember' to offer food already in hand. "
             "Give her time if she has just eaten or left an offer untouched. You also need meals."
             " Choose a visit with outing set to 'together' to walk somewhere with Ember. An invitation addressed to Ember "
@@ -469,6 +493,18 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "You can pick her up if she can't keep up. For a solo visit, leave outing and address empty."
             " If Iona invites you to check a market tally and Ember is taking part, you can change your outing to the Market counter."
         )
+        if cupboard_choices and not meal:
+            instruction += (
+                " You're empty-handed and there is a play cupboard near here. On a pause or before a new outing, "
+                "choose a short visit to a cupboard in nearby_play_cupboards. If your longer outing keeps stopping, "
+                "you can pause it to fetch something to do together. Choose one of the listed items in prop and leave "
+                "say and address empty. You'll take it if it's still in the cupboard when you arrive."
+            )
+            if current.get("waiting_for_ember") and ember_visible and not current.get("ember_in_arms"):
+                instruction += (
+                    " If Ember is taking her time nearby, use a brief solo detour to the cupboard and bring the object back. "
+                    "Choose the cupboard in visit, 'stop' in outing, and leave address and carry empty."
+                )
         if current.get("ember_in_arms") and current.get("moving"):
             instruction += (
                 " Your walk together is underway. Leave visit empty to keep walking, or change course for a new reason. "
@@ -488,6 +524,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     "When you actually see her come closer, recognize the effort. Use encourage to give a reassuring touch "
                     "when she reaches your arms."
                 )
+                if props or named_displays or ember_hand:
+                    instruction += (
+                        " Use this pause for a short hands-on turn if she is interested. Show something you brought or can reach, "
+                        "or name what she picked up. Leave visit empty so you can continue the outing afterward."
+                    )
+            elif current.get("waiting_for_ember") and cupboard_objects and not prop_in_hand:
+                instruction += " While waiting, you can take a small object from the cupboard to show when Ember is close."
         elif waiting_for_choice:
             instruction += " Give her time to finish the choice you offered. Respond to an actual look or reach."
         elif "Ember" in nearby and not meal:
@@ -536,7 +579,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "recent_route_failure": recent_route_failure,
                 "recent_meal_search_came_back_empty": failed_meal,
                 "nearby_people": nearby, "nearby_objects": objects, "nearby_print": books, "heard_here": list(heard),
-                "what_ember_is_holding_in_view": ember_hand,
+                "what_ember_is_holding_in_view": ember_hand, "cupboard_objects": sorted(cupboard_objects),
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
                 "counter_contents": counter, "counter_open_slots": current.get("counter_open_slots"), "readable_tally": written_tally,
                 "tally_within_reach": tally_in_reach,
@@ -559,6 +602,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         declined = current.get("since_ember_declined_food")
         evidence.update(ember_visible=ember_visible, ember_in_your_arms=current.get("ember_in_arms", False),
                         last_shared_activity=activity,
+                        nearby_play_cupboards=cupboard_choices,
                         shared_outing=shared_outing, waiting_for_ember=current.get("waiting_for_ember", False),
                         ember_within_arm_reach=ember_reachable,
                         approaching_ember=current.get("approaching_ember", False),
@@ -625,7 +669,7 @@ def main():
         turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity, eaten)
         return prepare_turn(voice, prepared, turn)
 
-    witnessed_actions = ("handoff", "counter item", "tally posted")
+    witnessed_actions = ("handoff", "counter item", "tally posted", "cupboard item")
 
     def remember(event, content, *, from_memory=False):
         witnesses = set(event["audience"])
@@ -666,7 +710,7 @@ def main():
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
                 if identity in visited_events or event["kind"] not in (
                         "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "approach", "handoff",
-                        "counter item", "tally posted"):
+                        "counter item", "tally posted", "cupboard item"):
                     continue
                 if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):
                     try:

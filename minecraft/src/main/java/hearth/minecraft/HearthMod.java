@@ -128,6 +128,7 @@ public final class HearthMod implements ModInitializer {
         final Place destination;
         final boolean withEmber;
         boolean waiting;
+        String cupboardPickup;
         Vec3d lastFootstep;
         double approach;
         long welcomesStepsUntil = -1;
@@ -571,6 +572,9 @@ public final class HearthMod implements ModInitializer {
             if ((turn != null && turn.next() != null) || !actor.getNavigation().isIdle()) continue;
             if (inside(actor, destination)) {
                 journeys.remove(name);
+                if (journey.cupboardPickup != null && !holdProp(world, actor, journey.cupboardPickup)) {
+                    event(world, actor, "cupboard item missing", "Could not find " + journey.cupboardPickup + " at the cupboard.");
+                }
                 event(world, actor, "walk", "Arrived at " + destination.name() + (journey.withEmber ? " with Ember." : ""));
             } else if (!startLeg(actor, destination, journey.withEmber && !carrying ? 0.38 : 0.68)) {
                 routeUnavailable(world, actor, destination);
@@ -665,7 +669,7 @@ public final class HearthMod implements ModInitializer {
                 event(world, speaker, "speech", turn.line(), turn.audio());
                 long afterSpeech = now + turn.speechTicks() + 20;
                 dialogues.put(name, new Dialogue(turn.line(), turn.next(), turn.deadline(),
-                    afterSpeech, null, false, false, null, null, null, null, 0, null, null, turn.withEmber()));
+                    afterSpeech, null, false, false, null, turn.prop(), null, null, 0, null, null, turn.withEmber()));
                 if (name.equals("Mara") && turn.next() != null) maraSearchingUntil = 0;
             } else if (turn.leaveAfter() != 0 && now >= turn.leaveAfter()) {
                 if (turn.next() != null && !errands.containsKey(name)) walk(world, speaker, turn.next(), turn.withEmber());
@@ -1423,6 +1427,7 @@ public final class HearthMod implements ModInitializer {
             event(world, resident, "show missed", "Set aside the presentation of " + previousTurn.prop() + ".");
             dialogues.remove(order.resident());
         }
+        Journey trip = journeys.get(order.resident());
         if (!onErrand && prop.equals("put down")) {
             putDown(world, resident);
             prop = "";
@@ -1431,6 +1436,10 @@ public final class HearthMod implements ModInitializer {
             if (open == null || !placeMarketItem(resident, open)) return true;
             event(world, resident, "counter item", "Put " + open.getItemStack().getName().getString() + " on the counter.");
             prop = "";
+        } else if (!onErrand && !addressed && !prop.isEmpty() && trip != null && place == trip.destination
+                && ("Home cupboard".equals(place.name()) || "Square cupboard".equals(place.name()))) {
+            dialogues.remove(order.resident());
+            trip.cupboardPickup = prop;
         } else if (!prop.isEmpty() && (onErrand || (!addressed && !holdProp(world, resident, prop)))) {
             event(world, resident, "show missed", "Could not pick up " + prop + ".");
             return true;
@@ -1519,6 +1528,18 @@ public final class HearthMod implements ModInitializer {
             item.discard();
             event(world, resident, "picked up", name);
             return true;
+        }
+        for (BarrelBlockEntity cupboard : reachableCupboards(world, resident)) {
+            for (int slot = 0; slot < cupboard.size(); slot++) {
+                ItemStack stack = cupboard.getStack(slot);
+                if (stack.isEmpty() || !stack.getName().getString().equals(name)) continue;
+                if (!clearHand(resident)) return false;
+                resident.equipStack(EquipmentSlot.MAINHAND, cupboard.removeStack(slot, 1));
+                cupboard.markDirty();
+                resident.swingHand(Hand.MAIN_HAND);
+                event(world, resident, "cupboard item", "Took " + name + " from a cupboard.");
+                return true;
+            }
         }
         return false;
     }
@@ -1865,6 +1886,13 @@ public final class HearthMod implements ModInitializer {
         return sight.getType() == HitResult.Type.MISS || sight.getBlockPos().equals(cupboard);
     }
 
+    private java.util.List<BarrelBlockEntity> reachableCupboards(ServerWorld world, HearthResident resident) {
+        return places.values().stream().flatMap(place -> java.util.Arrays.stream(place.containers()))
+            .map(at -> new BlockPos(at[0], at[1], at[2])).distinct()
+            .filter(pos -> withinCupboardReach(world, resident, pos)).map(world::getBlockEntity)
+            .filter(BarrelBlockEntity.class::isInstance).map(BarrelBlockEntity.class::cast).toList();
+    }
+
     private static ItemStack foodStack(HearthResident resident, int slot) {
         return slot == resident.getInventory().size() ? resident.getMainHandStack() : resident.getInventory().getStack(slot);
     }
@@ -2076,13 +2104,21 @@ public final class HearthMod implements ModInitializer {
             person.add("nearby_people", company);
             remembered.entrySet().removeIf(seen -> !remembers(seen.getValue(), tick));
             person.add("remembered_neighbors", JSON.toJsonTree(remembered.keySet().stream().sorted().toList()));
+            var cupboards = reachableCupboards(world, actor);
             if (portion < 0) {
-                boolean nearPantry = places.values().stream().flatMap(place -> java.util.Arrays.stream(place.containers()))
-                    .map(at -> new BlockPos(at[0], at[1], at[2]))
-                    .anyMatch(at -> withinCupboardReach(world, actor, at) && world.getBlockEntity(at) instanceof BarrelBlockEntity);
-                person.addProperty("pantry_within_reach", nearPantry);
+                person.addProperty("pantry_within_reach", !cupboards.isEmpty());
                 person.addProperty("food_on_ground", floorProps(world, actor).stream()
                     .anyMatch(item -> item.getStack().contains(DataComponentTypes.FOOD)));
+            }
+            if (!cupboards.isEmpty()) {
+                var supplies = new java.util.TreeSet<String>();
+                for (BarrelBlockEntity cupboard : cupboards) {
+                    for (int slot = 0; slot < cupboard.size(); slot++) {
+                        ItemStack stack = cupboard.getStack(slot);
+                        if (!stack.isEmpty()) supplies.add(stack.getName().getString());
+                    }
+                }
+                person.add("cupboard_objects", JSON.toJsonTree(supplies));
             }
             String emberHand = visibleEmberHand(world, actor, ember);
             if (!emberHand.isEmpty()) person.addProperty("ember_visible_object", emberHand);
