@@ -203,17 +203,19 @@ public final class HearthMod implements ModInitializer {
         final ArrayDeque<Pantry> options;
         final long ends;
         final String recipient;
+        final boolean keepForOffering;
         Pantry goingTo;
         Vec3d lastSawRecipient;
         Vec3d following;
         long review;
         int search;
 
-        Meal(ArrayDeque<Pantry> options, long ends, String recipient, Vec3d lastSawRecipient) {
+        Meal(ArrayDeque<Pantry> options, long ends, String recipient, Vec3d lastSawRecipient, boolean keepForOffering) {
             this.options = options;
             this.ends = ends;
             this.recipient = recipient;
             this.lastSawRecipient = lastSawRecipient;
+            this.keepForOffering = keepForOffering;
         }
     }
     static final class Physiology {
@@ -1109,6 +1111,10 @@ public final class HearthMod implements ModInitializer {
     }
 
     private void beginMeal(ServerWorld world, HearthResident actor, String recipient, Vec3d lastSawRecipient) {
+        beginMeal(world, actor, recipient, lastSawRecipient, false);
+    }
+
+    private void beginMeal(ServerWorld world, HearthResident actor, String recipient, Vec3d lastSawRecipient, boolean keepForOffering) {
         String name = actor.getName().getString();
         if (errands.containsKey(name)) return;
         boolean dismounted = stepOutOfBoat(world, actor);
@@ -1128,7 +1134,7 @@ public final class HearthMod implements ModInitializer {
         }
         options.sort(Comparator.comparingDouble(pantry -> actor.squaredDistanceTo(Vec3d.ofCenter(pantry.cupboard()))));
         if (name.equals("Mara")) maraSearchingUntil = 0;
-        var meal = new Meal(new ArrayDeque<>(options), world.getTime() + 4200, recipient, lastSawRecipient);
+        var meal = new Meal(new ArrayDeque<>(options), world.getTime() + 4200, recipient, lastSawRecipient, keepForOffering);
         if (dismounted) meal.review = world.getTime() + 20;
         errands.put(name, meal);
         event(world, actor, "care", stock ? "Went to fetch stock for the Market counter."
@@ -1160,7 +1166,13 @@ public final class HearthMod implements ModInitializer {
                 useFood(world, actor, null, "eat");
                 finishMeal(world, actor, null);
             } else if (forEmber && withinFeedingReach(actor, ember)) {
-                if (ember.canConsume(false)) {
+                if (errand.keepForOffering) {
+                    String food = foodStack(actor, portion).getName().getString();
+                    if (holdProp(world, actor, food)) {
+                        event(world, actor, "snack ready", "Brought " + food + " to offer Ember.");
+                        finishMeal(world, actor, null);
+                    } else finishMeal(world, actor, "Kept " + food + " in a pocket for later.");
+                } else if (ember.canConsume(false)) {
                     useFood(world, actor, ember, "feed Ember");
                     finishMeal(world, actor, null);
                 } else {
@@ -1406,6 +1418,7 @@ public final class HearthMod implements ModInitializer {
         boolean withEmber = mara && !stopOuting && (addressed || "together".equals(order.outing())
             || (ember != null && ember.getVehicle() == resident) || "pick up".equals(order.carry()));
         if (mara && "get Ember a meal".equals(order.food())) beginMeal(world, resident, "Ember", maraLastSawEmber);
+        if (mara && "bring Ember a snack".equals(order.food())) beginMeal(world, resident, "Ember", maraLastSawEmber, true);
         if (order.resident().equals("Iona") && "stock counter".equals(order.food())) {
             beginMeal(world, resident, MARKET_COUNTER, null);
         }
@@ -2189,7 +2202,8 @@ public final class HearthMod implements ModInitializer {
             Meal meal = errands.get(name);
             if (meal != null) {
                 if (meal.recipient != null) person.addProperty("meal_recipient", meal.recipient);
-                String task = MARKET_COUNTER.equals(meal.recipient) ? (portion >= 0 ? "Carrying stock to the Market counter"
+                String task = meal.keepForOffering ? (portion >= 0 ? "Carrying a snack to offer Ember" : "Fetching a snack to offer Ember")
+                    : MARKET_COUNTER.equals(meal.recipient) ? (portion >= 0 ? "Carrying stock to the Market counter"
                     : "Fetching stock for the Market counter") : meal.recipient == null ? "Getting food from a pantry"
                     : (portion >= 0 ? "Bringing food to " : "Getting food for ") + meal.recipient;
                 person.addProperty("meal_errand", task);

@@ -344,7 +344,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if current.get("can_walk", True) and (held or not failed_meal):
         food.extend(f"bring food to {name}" for name in known_neighbors)
     if actor.caregiver and can_seek and not failed_meal:
-        food.append("get Ember a meal")
+        food.extend(("get Ember a meal", "bring Ember a snack"))
     if actor.caregiver and held and ember_reachable:
         food.append("feed Ember")
     if can_stock_counter:
@@ -543,7 +543,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "Let her try with objects before asking her to choose or count them."
             " Carry a small object from a nearby cupboard when you pass one, so you have something to share on walks. "
             "At the Square, Mara's Home, the Workshop, the Market, and the Library, check the public cupboards for things you can bring."
-            " If a meal is needed, use 'get Ember a meal' to fetch one or 'feed Ember' to offer food already in hand. "
+            " If Ember needs help eating, use 'get Ember a meal' or 'feed Ember'. When she can try taking and eating food "
+            "on her own, choose 'bring Ember a snack' to fetch a real portion and come back holding it. "
+            "Then offer the food by its name using prop and offer_prop, or set the food down within her reach. "
             "Give her time if she has just eaten or left an offer untouched. You also need meals."
             " Choose a visit with outing set to 'together' to walk somewhere with Ember. An invitation addressed to Ember "
             "also starts a shared outing. You will walk slowly and wait for her to come close. "
@@ -733,7 +735,7 @@ def main():
         turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity, eaten)
         return prepare_turn(voice, prepared, turn)
 
-    witnessed_actions = ("handoff", "food placement", "counter item", "tally posted", "cupboard item", "received object")
+    witnessed_actions = ("handoff", "food placement", "counter item", "tally posted", "cupboard item", "received object", "snack ready")
 
     def remember(event, content, *, from_memory=False, words="", events=()):
         witnesses = set(event["audience"])
