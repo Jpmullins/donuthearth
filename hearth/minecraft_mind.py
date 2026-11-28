@@ -20,6 +20,7 @@ MODALITIES = ("light", "body", "air", "ink")
 HORIZONS = ((1, 2, 3), (5, 6, 7, 8))
 BODY_CHANNELS = 10
 HUNGER, COMFORT, FATIGUE = 6, 7, 8
+SUPPORTED = 5
 VISION_SIZE = (160, 90)
 CUE_SAMPLES = 3
 CUE_AFTER = (4, 5, 6)
@@ -199,6 +200,50 @@ class AcousticOutcome(nn.Module):
         context = past[:, None].expand_as(candidates)
         prediction = self.change(torch.cat((context, candidates), dim=-1))
         return (prediction - wanted[:, None]).square().mean(-1)
+
+
+class ActionConsequences(nn.Module):
+    """Predict next-observation changes from a view, sensations, and a candidate effort."""
+
+    def __init__(self, width: int, hidden: int = 192):
+        super().__init__()
+        self.situation = nn.Linear(width + BODY_CHANNELS, hidden)
+        self.effort = nn.Linear(sum(MOTOR_SIZES), hidden, bias=False)
+        self.change = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, hidden), nn.GELU())
+        self.body_change = nn.Linear(hidden, BODY_CHANNELS)
+        self.proprioception = nn.Sequential(nn.Linear(BODY_CHANNELS + sum(MOTOR_SIZES), hidden), nn.GELU(),
+                                          nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, BODY_CHANNELS))
+        self.view_change = nn.Linear(hidden, width)
+        self.preference = nn.Linear(width, BODY_CHANNELS)
+        nn.init.zeros_(self.preference.weight)
+        nn.init.zeros_(self.preference.bias)
+        self.register_buffer("axes", torch.tensor([axis for axis, size in enumerate(MOTOR_SIZES) for _ in range(size)]),
+                             persistent=False)
+        self.register_buffer("options", torch.tensor([choice for size in MOTOR_SIZES for choice in range(size)]),
+                             persistent=False)
+
+    def forward(self, view: Tensor, body: Tensor, drive: Tensor) -> tuple[Tensor, Tensor]:
+        state = self.situation(torch.cat((view, body), dim=-1))
+        issued = motor_bits(drive).float()
+        effect = self.change(state + self.effort(issued))
+        return body + self.predict_body(body, issued, effect), self.view_change(effect)
+
+    def predict_body(self, body: Tensor, drive: Tensor, expected: Tensor) -> Tensor:
+        sensation = torch.cat((body[..., :3] * 8, body[..., 3:], drive), dim=-1)
+        return self.proprioception(sensation) + 0.25 * self.body_change(expected)
+
+    def policy_offsets(self, memory: Tensor, view: Tensor, body: Tensor, previous: Tensor) -> tuple[Tensor, ...]:
+        # Compare one muscle group at a time, with other commands held at their last settings.
+        with torch.no_grad():
+            choices = previous.unsqueeze(-2).expand(*previous.shape[:-1], self.axes.numel(), previous.shape[-1]).clone()
+            choices[..., torch.arange(self.axes.numel(), device=choices.device), self.axes] = self.options
+            state = self.situation(torch.cat((view, body), dim=-1)).unsqueeze(-2)
+            issued = motor_bits(choices).float()
+            candidate_body = body.unsqueeze(-2).expand(*choices.shape[:-1], BODY_CHANNELS)
+            prediction = self.predict_body(candidate_body, issued, self.change(state + self.effort(issued)))
+        weight = self.preference(memory).tanh()
+        unsupported = body[..., SUPPORTED].lt(0.5).unsqueeze(-1)
+        return (unsupported * (prediction * weight.unsqueeze(-2)).sum(-1)).split(MOTOR_SIZES, dim=-1)
 
 
 def policy_statistics(logits: tuple[Tensor, ...], drive: Tensor) -> tuple[Tensor, Tensor]:

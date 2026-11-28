@@ -23,8 +23,8 @@ from torch.nn import functional as F
 from .english.model import BEGIN, END, PAD
 from .minecraft_grounding import LOOKS, VocalGrounding
 from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
-                             PRINT_BYTES, VISION_SIZE, AcousticOutcome, Ember, attention_heads, native_resolution,
-                             policy_statistics)
+                             PRINT_BYTES, SUPPORTED, VISION_SIZE, AcousticOutcome, ActionConsequences, Ember, attention_heads,
+                             native_resolution, policy_statistics)
 from .minecraft_voice import AudibleEvents, VocalPractice
 
 
@@ -173,6 +173,15 @@ def append_channels(tensor: Tensor, full_shape: torch.Size, axis: int) -> Tensor
     return torch.cat((tensor, tensor.new_zeros(shape)), dim=axis)
 
 
+def action_examples(batch: dict[str, Tensor], view: Tensor) -> tuple[Tensor, ...]:
+    """Pair an acknowledged effort with the next sensations at the usual motor cadence."""
+    elapsed = batch["tick"].diff(dim=1)
+    valid = batch["consequence"][:, :-1] & elapsed.ge(4) & elapsed.le(6)
+    body = batch["body"]
+    return (view[:, :-1][valid], body[:, :-1][valid], batch["drive"][:, :-1][valid],
+            body[:, 1:][valid], view.diff(dim=1)[valid])
+
+
 class Learner:
     def __init__(self, directory: Path, device: torch.device, seed: int, config: dict | None = None):
         torch.manual_seed(seed)
@@ -191,6 +200,11 @@ class Learner:
         self.optimizer = torch.optim.AdamW(self.mind.parameters(), lr=0.0003, fused=device.type == "cuda")
         self.acoustic = AcousticOutcome(self.mind.width).to(device)
         self.acoustic_optimizer = torch.optim.AdamW(self.acoustic.parameters(), lr=0.0003, fused=device.type == "cuda")
+        self.actions = ActionConsequences(self.mind.width).to(device)
+        self.action_optimizer = torch.optim.AdamW(self.actions.parameters(), lr=0.001, fused=device.type == "cuda")
+        self.action_updates = 0
+        self.action_checks = {}
+        self.actions_in_policy = False
         self.sound_checks = {"checks": 0, "pairs": 0}
         self.history = deque(maxlen=HISTORY)
         self.unwritten = []
@@ -236,6 +250,12 @@ class Learner:
                 self.acoustic.load_state_dict(saved["acoustic_outcome"]["weights"])
                 self.acoustic_optimizer.load_state_dict(saved["acoustic_outcome"]["optimizer"])
                 self.sound_checks = saved["sound_checks"]
+            if saved.get("action_outcome", {}).get("version") == 2:
+                self.actions.load_state_dict(saved["action_outcome"]["weights"])
+                self.action_optimizer.load_state_dict(saved["action_outcome"]["optimizer"])
+                self.action_updates = saved["action_outcome"]["updates"]
+                self.action_checks = saved["action_outcome"]["checks"]
+                self.actions_in_policy = saved.get("actions_in_policy", False)
         self.checked_through = self.frames
         self.grounding = VocalGrounding(voice_path, self.target.light, self.voice.mouth, self.mind.width, device)
 
@@ -244,6 +264,13 @@ class Learner:
         self.recent.clear()
         self.segment += 1
 
+    def motor_logits(self, memory: Tensor, previous: Tensor, sight: Tensor, body: Tensor) -> tuple[Tensor, ...]:
+        logits = self.mind.policy(memory, previous)
+        if not self.actions_in_policy:
+            return logits
+        offsets = self.actions.policy_offsets(memory, sight, body, previous)
+        return tuple(base + bias for base, bias in zip(logits, offsets, strict=True))
+
     @torch.inference_mode()
     def choose(self, moment: Moment) -> tuple[np.ndarray, float, Tensor]:
         batch = tensors([[moment]], self.device)
@@ -251,7 +278,8 @@ class Learner:
         self.trace.append(self.mind.events(seen, batch["previous"]))
         self.recent.append(moment)
         memory = self.mind.remember(torch.cat(tuple(self.trace), dim=1))[:, -1]
-        logits = self.mind.policy(memory, batch["previous"][:, -1])
+        sight = self.target.light(batch["light"][:, -1].float() / 255) if self.actions_in_policy else seen[:, -1, 0]
+        logits = self.motor_logits(memory, batch["previous"][:, -1], sight, batch["body"][:, -1])
         drive = torch.cat([torch.multinomial(head.softmax(-1), 1) for head in logits], dim=-1)
         logp, _ = policy_statistics(logits, drive)
         return drive[0].cpu().numpy(), float(logp[0]), memory
@@ -293,12 +321,83 @@ class Learner:
             "latest": {"tick": edge[-1].tick, "pairs": len(errors), "heard": heard, "swapped": swapped, "silent": silent},
         }
 
+    @staticmethod
+    def action_loss(network: ActionConsequences, examples: tuple[Tensor, ...]) -> Tensor:
+        view, prior, drive, observed, change = examples
+        body, sight_change = network(view, prior, drive)
+        motion = F.smooth_l1_loss(8 * body[:, :3], 8 * observed[:, :3], beta=0.1)
+        other = F.smooth_l1_loss(body[:, 3:], observed[:, 3:], beta=0.1)
+        return motion + other + 0.5 * F.smooth_l1_loss(sight_change, change, beta=0.2)
+
+    @torch.no_grad()
+    def check_action_outcomes(self, examples: tuple[Tensor, ...], tick: int) -> None:
+        scene, body, drive, actual, change = examples
+        alternative = drive.roll(len(drive) // 2, dims=0)
+        meaningful = drive.ne(alternative).any(-1)
+        if int(meaningful.sum()) < 24:
+            return
+        scene, body, drive, actual, change, alternative = (
+            value[meaningful] for value in (*examples, alternative))
+        predicted_body, predicted_sight = self.actions(scene, body, drive)
+        shuffled_body, shuffled_sight = self.actions(scene, body, alternative)
+        motion = lambda value: float(F.mse_loss(value[:, :3], actual[:, :3]))
+        issued, swapped, still = [motion(value) for value in (predicted_body, shuffled_body, body)]
+        self.action_checks = {"tick": tick, "pairs": len(actual), "issued": issued, "swapped": swapped,
+                              "previous": still, "sight_issued": float(F.mse_loss(predicted_sight, change)),
+                              "sight_swapped": float(F.mse_loss(shuffled_sight, change))}
+        carried = body[:, SUPPORTED].gt(0.5)
+        for state, mask in (("independent", ~carried), ("carried", carried)):
+            if not mask.any():
+                continue
+            errors = {key: float(F.mse_loss(value[mask, :3], actual[mask, :3])) for key, value in
+                      (("issued", predicted_body), ("swapped", shuffled_body), ("previous", body))}
+            self.action_checks[state] = {"pairs": int(mask.sum()), **errors}
+            if state == "independent" and len(actual[mask]) >= 24:
+                self.actions_in_policy = errors["issued"] < 0.9 * min(errors["swapped"], errors["previous"])
+
+    def rehearse_action_outcomes(self) -> bool:
+        """Fit the added predictor on this body's own earlier experience, holding back the newest trials."""
+        if self.action_updates or len(self.history) < 512:
+            return False
+        entries = list(self.history)[-3072:]
+        combined = tensors([entries], self.device)
+        same_life = torch.tensor([a.segment == b.segment for a, b in zip(entries, entries[1:])], device=self.device)
+        combined["consequence"][:, :-1] &= same_life
+        with torch.no_grad():
+            sight = torch.cat([self.target.light(part.float() / 255)
+                               for part in combined["light"][0].split(128)]).unsqueeze(0)
+        cut = len(entries) - 160
+        training = action_examples({key: value[:, :cut] for key, value in combined.items()}, sight[:, :cut])
+        held = action_examples({key: value[:, cut:] for key, value in combined.items()}, sight[:, cut:])
+        if len(training[0]) < 256:
+            return False
+        conditions = (training[1][:, 3:6].round().long() * torch.tensor([1, 2, 4], device=self.device)).sum(-1)
+        frequencies = conditions.bincount()
+        weights = 1 / frequencies[conditions].float()
+        probabilities = (0.5 / len(conditions) + 0.5 * weights / weights.sum()).cpu().numpy().astype(np.float64)
+        probabilities /= probabilities.sum()
+        for _ in range(192):
+            rows = torch.as_tensor(self.rng.choice(len(training[0]), 64, replace=False, p=probabilities), device=self.device)
+            loss = self.action_loss(self.actions, tuple(values[rows] for values in training))
+            self.action_optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            self.action_optimizer.step()
+            self.action_updates += 1
+        self.check_action_outcomes(held, entries[-1].tick)
+        return True
+
     def train(self, new_encounters: bool = False) -> None:
         entries = list(self.history)
         span = self.mind.context
         if new_encounters and self.frames > self.checked_through:
             fresh = min(64, span, self.frames - self.checked_through)
             self.check_acoustic_outcomes(entries[-fresh:])
+            edge = [moment for moment in entries[-fresh:] if moment.segment == entries[-1].segment]
+            if len(edge) >= 25:
+                recent = tensors([edge], self.device)
+                with torch.no_grad():
+                    sight = self.target.light(recent["light"][0].float() / 255).unsqueeze(0)
+                self.check_action_outcomes(action_examples(recent, sight), edge[-1].tick)
             self.checked_through = self.frames
         starts = [index for index in range(len(entries) - span + 1)
                   if entries[index].segment == entries[index + span - 1].segment]
@@ -324,7 +423,9 @@ class Learner:
         with torch.no_grad():
             encoded = self.target(*data)
         world_loss, margin = self.event_loss(forecasts, encoded, batch)
-        policy, utility = self.control_loss(memory, batch)
+        actions = action_examples(batch, encoded[:, :, 0])
+        action_loss = self.action_loss(self.actions, actions) if len(actions[0]) else memory.sum() * 0
+        policy, utility = self.control_loss(memory, batch, encoded[:, :, 0])
         writing = batch["printed"]
         ink_loss = memory.sum() * 0
         if writing.any():
@@ -339,12 +440,17 @@ class Learner:
         if heard is not None:
             matched, swapped, silent = heard.unbind(-1)
             sound_loss = matched.mean() + 0.35 * silent.mean() + 0.2 * F.relu(0.01 + matched - swapped).mean()
-        loss = world_loss + 0.4 * ink_loss + 0.2 * policy + 0.1 * utility + 0.2 * sound_loss
+        loss = world_loss + 0.4 * ink_loss + 0.2 * policy + 0.1 * utility + 0.2 * sound_loss + action_loss
         self.optimizer.zero_grad(set_to_none=True)
         self.acoustic_optimizer.zero_grad(set_to_none=True)
+        self.action_optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(self.mind.parameters(), 1.0)
         self.optimizer.step()
+        if len(actions[0]):
+            torch.nn.utils.clip_grad_norm_(self.actions.parameters(), 1)
+            self.action_optimizer.step()
+            self.action_updates += 1
         if heard is not None:
             torch.nn.utils.clip_grad_norm_(self.acoustic.parameters(), 1.0)
             self.acoustic_optimizer.step()
@@ -360,6 +466,7 @@ class Learner:
         self.grounding.fit()
         self.metrics = {"event_loss": float(world_loss.detach()), "event_margin": float(margin.detach()),
                         "sound_outcome_loss": float(sound_loss.detach()) if heard is not None else None,
+                        "action_outcome_loss": float(action_loss.detach()) if len(actions[0]) else None,
                         "ink_loss": float(ink_loss.detach()) if writing.any() else None,
                         "policy_loss": float(policy.detach()), "value_loss": float(utility.detach())}
 
@@ -383,7 +490,7 @@ class Learner:
             margins.append(gap.mean())
         return torch.stack(losses).mean(), torch.stack(margins).mean()
 
-    def control_loss(self, memory: Tensor, batch: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
+    def control_loss(self, memory: Tensor, batch: dict[str, Tensor], sight: Tensor) -> tuple[Tensor, Tensor]:
         horizon = min(32, memory.size(1) - 1)
         latest = memory.size(1) - horizon
         values = self.mind.value(memory).squeeze(-1)
@@ -395,7 +502,8 @@ class Learner:
         gain = (batch["reward"].unfold(1, horizon, 1)[:, :latest] * discounts).sum(-1)
         gain = gain + (0.985 ** horizon) * returns
         advantage = (gain - values[:, :latest]).detach()
-        drives = self.mind.policy(memory[:, :latest], batch["previous"][:, :latest])
+        drives = self.motor_logits(memory[:, :latest], batch["previous"][:, :latest],
+                                   sight[:, :latest], batch["body"][:, :latest])
         logp, entropy = policy_statistics(drives, batch["drive"][:, :latest])
         ratio = (logp - batch["logp"][:, :latest]).exp()
         objective = torch.minimum(ratio * advantage, ratio.clamp(0.85, 1.15) * advantage)
@@ -419,10 +527,12 @@ class Learner:
                  "print_bytes": PRINT_BYTES,
                  "motor_sizes": MOTOR_SIZES,
                  "body_channels": BODY_CHANNELS,
-                 "parameters": sum(parameter.numel() for model in (self.mind, self.acoustic)
+                 "parameters": sum(parameter.numel() for model in (self.mind, self.acoustic, self.actions)
                                    for parameter in model.parameters()),
                  "segment": self.segment, "metrics": self.metrics, "replayed": self.replayed,
                  "sound_checks": self.sound_checks,
+                 "action_checks": self.action_checks, "actions_in_policy": self.actions_in_policy,
+                 "action_updates": self.action_updates,
                  "architecture": {"width": self.mind.width, "depth": self.mind.depth, "context": self.mind.context},
                  "attention_heads": attention_heads(self.mind.width)}
         state["voice"] = {"updates": self.voice.steps, "attempts": self.voice.attempts,
@@ -438,7 +548,8 @@ class Learner:
         torch.save({"format": "ember-minecraft-v1", "weights": self.mind.state_dict(), "target": self.target.state_dict(),
                     "optimizer": self.optimizer.state_dict(), "acoustic_outcome": {
                         "weights": self.acoustic.state_dict(), "optimizer": self.acoustic_optimizer.state_dict(),
-                    }, **state}, stage)
+                    }, "action_outcome": {"version": 2, "weights": self.actions.state_dict(), "optimizer": self.action_optimizer.state_dict(),
+                                          "updates": self.action_updates, "checks": self.action_checks}, **state}, stage)
         stage.replace(self.checkpoint)
         publish(self.directory / "status.json", state)
         print(json.dumps(state), flush=True)
@@ -560,6 +671,8 @@ def main() -> None:
                 parser.error("Recorded scenes are too short for the configured context")
             learner.save()
         elif not learner.checkpoint.exists():
+            learner.save()
+        if learner.rehearse_action_outcomes():
             learner.save()
         live(args.client, learner, args.frames)
 

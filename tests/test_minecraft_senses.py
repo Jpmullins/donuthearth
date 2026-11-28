@@ -11,9 +11,9 @@ import torch
 
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
-from hearth.minecraft_ember import Ears, append_channels, effort, experiences
+from hearth.minecraft_ember import Ears, action_examples, append_channels, effort, experiences
 from hearth.minecraft_grounding import VocalGrounding
-from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
+from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
 from hearth.minecraft_residents import decision, shared_activity, spatial_audio
 from hearth.minecraft_review import review
@@ -23,6 +23,30 @@ from hearth.town_people import PEOPLE
 
 
 class MinecraftSensesTest(TestCase):
+    def test_action_examples_use_acknowledged_efforts_at_the_next_observation(self):
+        view = torch.arange(16, dtype=torch.float32).reshape(1, 4, 4)
+        body = torch.arange(4, dtype=torch.float32).reshape(1, 4, 1).expand(-1, -1, BODY_CHANNELS)
+        drives = torch.zeros((1, 4, len(MOTOR_SIZES)), dtype=torch.long)
+        drives[0, 0, 2] = 1
+        batch = {"body": body, "drive": drives, "tick": torch.tensor([[5, 10, 15, 25]]),
+                 "consequence": torch.tensor([[True, False, True, True]])}
+        start, before, issued, after, changes = action_examples(batch, view)
+        torch.testing.assert_close(start, view[0, :1])
+        torch.testing.assert_close(before, body[0, :1])
+        torch.testing.assert_close(issued, drives[0, :1])
+        torch.testing.assert_close(after, body[0, 1:2])
+        torch.testing.assert_close(changes, view[0, 1:2] - view[0, :1])
+
+    def test_action_forecasts_start_with_zero_influence_on_the_policy(self):
+        model = ActionConsequences(width=8)
+        memory = torch.randn(2, 5, 8)
+        view = torch.randn_like(memory)
+        body = torch.randn(2, 5, BODY_CHANNELS)
+        previous = torch.zeros((2, 5, len(MOTOR_SIZES)), dtype=torch.long)
+        offsets = model.policy_offsets(memory, view, body, previous)
+        self.assertEqual([bias.shape[-1] for bias in offsets], list(MOTOR_SIZES))
+        self.assertTrue(all(not bias.count_nonzero() for bias in offsets))
+
     def test_a_resident_can_write_a_tally_only_where_the_counter_and_sign_are_accessible(self):
         class ResidentModel:
             def respond(self, instruction, evidence, schema):

@@ -397,6 +397,23 @@ function showLearner(panel, learner) {
     measure(panel,"Error with swapped sound",check.swapped.toFixed(4));
     measure(panel,"Error without sound",check.silent.toFixed(4));
   }
+  if (learner.action_checks?.pairs) {
+    const check = learner.action_checks;
+    panel.append(text("h4","Predicting the effect of an effort"));
+    measure(panel,"Checked transitions",check.pairs.toLocaleString());
+    measure(panel,"Motion error with issued effort",check.issued.toFixed(6));
+    measure(panel,"Motion error with swapped effort",check.swapped.toFixed(6));
+    measure(panel,"Motion error using the previous velocity",check.previous.toFixed(6));
+    for (const [key,label] of [["independent","Moving on her own"],["carried","Being carried"]]) {
+      if (check[key]) {
+        const group = check[key];
+        measure(panel,label,`${group.issued.toFixed(6)} issued · ${group.swapped.toFixed(6)} swapped · ${group.pairs} trials`);
+      }
+    }
+    measure(panel,"Sight change error with issued effort",check.sight_issued.toFixed(4));
+    measure(panel,"Sight change error with swapped effort",check.sight_swapped.toFixed(4));
+    measure(panel,"Forecast available to the motor policy",learner.actions_in_policy ? "Yes" : "Awaiting stronger results");
+  }
   if (learner.voice) {
     measure(panel,"Vocal practice updates",learner.voice.updates.toLocaleString());
     if (learner.voice.perceived != null) {
@@ -525,10 +542,11 @@ const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bod
   },
   move: {
     title:"Movement", shape:`${width} → ${motorScores} scores across ${motorGroups} groups`,
-    description:"A linear policy gives a separate distribution for each control group. The learner samples one choice per group, then sends relative efforts to the Minecraft body.",
-    pipeline:[["Latest state", `${width} features`],["Linear policy",`${motorScores} scores`],["Group softmax",`${motorGroups} distributions`],["Sample efforts","5 game ticks per command"]],
+    description:"The learner samples one effort per control group. When its motion forecast passes a recent check, the policy can also use the predicted bodily changes for each choice.",
+    pipeline:[["Latest state", `${width} features`],["Learned policy",`${motorScores} scores`],["Group softmax",`${motorGroups} distributions`],["Sample efforts","5 game ticks per command"]],
     details:[["Neutral and continuation","Neutral has a fixed score bias in each group. The previous forward/back and sideways choices get an extra continuation bias. The learned scores can outweigh either bias."],
-             ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. Minecraft resolves locomotion and contact, so attempted movement can be blocked. A separate linear value head predicts expected return for training."]],
+             ["Body response","Head choices turn by up to 6° sideways or 5° vertically per command. Minecraft resolves locomotion and contact, so attempted movement can be blocked. A separate linear value head predicts expected return for training."],
+             ["Forecast feedback","The forecast tries each choice in one control group while holding the others at their previous settings. The current encounter supplies learned weights for those predicted changes."]],
   },
   voice: {
     title:"Voice", shape:"36-feature steps → 257 pressure bands",
