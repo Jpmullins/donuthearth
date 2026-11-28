@@ -929,6 +929,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "She is just beginning to connect words with things. Use one real object and its ordinary short name. "
             "Choose prop while addressing her to bring a thing into view and say its name, show_display to show a stand, "
             "or reference_hand to name what she's holding. Choose the object and activity yourself. "
+            " Say she is eating only when what_ember_is_eating_right_now names food. Holding it or hearing a sound "
+            "isn't evidence she started eating. After she has had a quiet turn, let the current scene guide what you try. "
             "After she sees it, repeat the name once or give her a turn. "
             "If she loses interest, choose a different thing. "
             "Follow a clear request or something she actually reaches for. If a sound resembles a line you just said, "
@@ -1150,6 +1152,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "label_ember_appears_to_be_looking_at": seen_label,
                 "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand, "what_you_saw_ember_pick_up": pickup,
+                "what_ember_is_eating_right_now": current.get("ember_eating_in_view"),
                 "last_name_you_heard_someone_share_with_ember": current.get("witnessed_name"),
                 "what_someone_is_holding_out_to_ember": neighbor_offers,
                 "cupboard_objects": sorted(cupboard_objects),
@@ -1255,7 +1258,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                             action = f"count {item} portions together at {key.removeprefix('Servings at ')}"
                             counts_to_say[action] = (item, number)
                             choices[action] = {
-                                "lookAt": key, "guide_comparison": True, "observed_servings": counts,
+                                "lookAt": key, "guide_comparison": True, "observed_servings": {item: number},
                             }
                 for key, label in labels.items():
                     choices[f"read the {label} tray label aloud"] = {"lookAt": key}

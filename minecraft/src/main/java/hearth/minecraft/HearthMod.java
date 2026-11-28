@@ -904,13 +904,22 @@ public final class HearthMod implements ModInitializer {
                 if (market && !prepareViewing(world, speaker, ember, marketTargets(world, turn.referent()),
                                                36, true, turn.preparation())) continue;
                 var trayRow = table == null ? java.util.List.<DisplayEntity.ItemDisplayEntity>of() : servingSlots(world, table);
-                if (table != null && (!counterVisible(world, speaker, trayRow) || !prepareViewing(world, speaker, ember,
-                        trayRow.stream().map(slot -> slot.getPos()).toList(), 36, true, turn.preparation()))) continue;
                 var observedServings = table == null ? null : turn.preparation().observedServings;
-                if (observedServings != null && !observedServings.equals(marketCounts(trayRow))) {
-                    event(world, speaker, "servings changed", table.name());
-                    dialogues.remove(name);
-                    continue;
+                var countTargets = trayRow;
+                if (table != null) {
+                    if (!counterVisible(world, speaker, trayRow)) continue;
+                    if (observedServings != null) {
+                        if (!marketCounts(trayRow).entrySet().containsAll(observedServings.entrySet())) {
+                            finishViewGuide(world, speaker, ember, turn.preparation(), true);
+                            event(world, speaker, "servings changed", table.name());
+                            dialogues.remove(name);
+                            continue;
+                        }
+                        countTargets = trayRow.stream().filter(slot -> !slot.getItemStack().isEmpty()
+                            && observedServings.containsKey(itemName(slot))).toList();
+                    }
+                    if (!prepareViewing(world, speaker, ember, countTargets.stream().map(slot -> slot.getPos()).toList(),
+                            36, true, turn.preparation())) continue;
                 }
                 if (pair != null && comparisonChoice != null) continue;
                 if (pair != null && !prepareViewing(world, speaker, ember,
@@ -974,11 +983,11 @@ public final class HearthMod implements ModInitializer {
                     point(world, speaker, turn.referent(), ember);
                     event(world, speaker, "counter view", marketViewRecord(world, turn.referent()));
                 } else if (table != null) {
-                    Vec3d center = trayRow.getFirst().getPos().lerp(trayRow.getLast().getPos(), 0.5);
+                    Vec3d center = countTargets.getFirst().getPos().lerp(countTargets.getLast().getPos(), 0.5);
                     speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, center);
                     speaker.swingHand(Hand.MAIN_HAND);
                     event(world, speaker, observedServings == null ? "servings view" : "counted portions",
-                        table.name() + " " + marketCounts(trayRow));
+                        table.name() + " " + (observedServings == null ? marketCounts(trayRow) : observedServings));
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 speak(world, speaker, turn.line(), turn.audio(), turn.speechTicks());
                 // Keep the raised prop visible while the buffered speech actually reaches Ember.
@@ -1006,7 +1015,7 @@ public final class HearthMod implements ModInitializer {
     private boolean prepareViewing(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
                                    java.util.List<Vec3d> targets, double rangeSquared, boolean market,
                                    ViewPreparation preparation) {
-        if (targets.size() < 2) return false;
+        if (targets.isEmpty()) return false;
         if (preparation.destination != null) {
             if (ember.getVehicle() == speaker && !speaker.getNavigation().isIdle()
                     && speaker.squaredDistanceTo(Vec3d.ofBottomCenter(preparation.destination)) > 0.8) return false;
@@ -1047,7 +1056,8 @@ public final class HearthMod implements ModInitializer {
 
     private BlockPos startViewGuide(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember,
                                     java.util.List<Vec3d> targets, Vec3d center, double rangeSquared, boolean market) {
-        Vec3d axis = targets.getLast().subtract(targets.getFirst()).multiply(1, 0, 1).normalize();
+        Vec3d axis = targets.size() == 1 ? new Vec3d(1, 0, 0)
+            : targets.getLast().subtract(targets.getFirst()).multiply(1, 0, 1).normalize();
         Vec3d side = new Vec3d(-axis.z, 0, axis.x);
         var candidates = new java.util.ArrayList<BlockPos>();
         for (double distance : new double[]{2.7, 3.7, 4.7}) {
@@ -3159,6 +3169,10 @@ public final class HearthMod implements ModInitializer {
             }
             String emberHand = visibleEmberHand(world, actor, ember);
             if (!emberHand.isEmpty()) person.addProperty("ember_visible_object", emberHand);
+            if (!emberHand.isEmpty() && ember.isUsingItem() && ember.getActiveHand() == Hand.MAIN_HAND
+                    && ember.getActiveItem().contains(DataComponentTypes.FOOD)) {
+                person.addProperty("ember_eating_in_view", emberHand);
+            }
             var offer = propOffers.get(name);
             if (offer != null && !offer.received()) person.addProperty("offering_object", offer.name());
             if (canHear(actor, ember) && !propOffers.isEmpty()) {

@@ -113,7 +113,7 @@ class MinecraftSensesTest(TestCase):
                    "other_east_table_counts": earlier}
         turn = decision(model, mara, current, {"places": []}, (), (), {})
         self.assertEqual((turn["lookAt"], turn["say"], turn["address"]), (row, "One apple, two apples. See?", "Ember"))
-        self.assertEqual(turn["observed_servings"], {"Apple": 2, "Bread": 1})
+        self.assertEqual(turn["observed_servings"], {"Apple": 2})
         self.assertEqual(model.counts[row]["Apple"], 2)
         self.assertEqual(model.earlier_counts, earlier)
         decision(model, mara, {**current, "nearby_people": []}, {"places": []}, (), (), {})
