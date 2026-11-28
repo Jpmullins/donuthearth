@@ -22,7 +22,7 @@ from torch.nn import functional as F
 
 from .english.model import BEGIN, END, PAD
 from .minecraft_grounding import VocalGrounding, scene_at
-from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HAND_EFFORTS, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
+from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, CUE_SAMPLES, FATIGUE, HAND_EFFORTS, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
                              PRINT_BYTES, SIDE_CONTACT, SUPPORTED, VISION_SIZE, AcousticOutcome, ActionConsequences, Ember, attention_heads,
                              hand_policy, native_resolution, policy_choices, policy_statistics)
 from .minecraft_voice import EAR_BLOCK, EAR_LIMIT, EAR_PAUSE, AudibleEvents, VocalPractice, side_pressure
@@ -210,6 +210,38 @@ def action_examples(batch: dict[str, Tensor], view: Tensor) -> tuple[Tensor, ...
     body = batch["body"]
     return (view[:, :-1][valid], body[:, :-1][valid], batch["drive"][:, :-1][valid],
             body[:, 1:][valid], view.diff(dim=1)[valid])
+
+
+def heard_then_felt_starts(recent: list[Moment], starts: list[int], audibility: np.ndarray, span: int) -> list[int]:
+    """Keep a heard stretch and its later felt change inside one acknowledged experience."""
+    horizon = min(32, span - 1)
+    if span - horizon <= CUE_SAMPLES:
+        return []
+    lead = 4 if span - horizon > 4 + CUE_SAMPLES else 1
+    valid_starts = set(starts)
+    breaks = np.r_[0, np.cumsum([
+        not first.consequence or first.segment != second.segment or not 0 < second.tick - first.tick < 24
+        for first, second in zip(recent, recent[1:])
+    ])]
+    selected = set()
+    for after, (before, response) in enumerate(zip(recent, recent[1:]), start=1):
+        if before.reward < 0.035 or not before.consequence:
+            continue
+        first = max(lead, after - horizon)
+        for cue in range(after - CUE_SAMPLES, first - 1, -1):
+            last_heard = recent[cue + CUE_SAMPLES - 1]
+            gap = response.tick - last_heard.tick
+            if gap > 80:
+                break
+            start = cue - lead
+            end = cue + horizon
+            if (gap < 5 or start not in valid_starts or end >= start + span
+                    or breaks[end] != breaks[start]
+                    or audibility[cue + CUE_SAMPLES] - audibility[cue] < 2):
+                continue
+            selected.add(start)
+            break
+    return sorted(selected)
 
 
 def contact_checks(recent: list[Moment]) -> dict[str, int]:
@@ -475,12 +507,17 @@ class Learner:
         if reading:
             indexes.extend(self.rng.choice(reading, size=min(4, len(reading)), replace=False).tolist())
         audible = np.r_[0, np.cumsum([moment.senses["air"].any() for moment in entries])]
-        listening = [index for index in starts if audible[index + span] - audible[index] >= 6]
+        linked = heard_then_felt_starts(entries, starts, audible, span)
+        available = [index for index in linked if index not in indexes]
+        linked_count = min(2, len(available))
+        if linked_count:
+            indexes.extend(self.rng.choice(available, size=linked_count, replace=False).tolist())
+        listening = [index for index in starts if audible[index + span] - audible[index] >= 6 and index not in indexes]
         if listening:
-            indexes.extend(self.rng.choice(listening, size=min(4, len(listening)), replace=False).tolist())
+            indexes.extend(self.rng.choice(listening, size=min(4 - linked_count, len(listening)), replace=False).tolist())
         # A strong felt change can be rare. Include the efforts that preceded it in replay.
         relief = np.r_[0, np.cumsum([moment.consequence and moment.reward >= 0.035 for moment in entries])]
-        felt = [index for index in starts if relief[index + span - 1] > relief[index + 4]]
+        felt = [index for index in starts if relief[index + span - 1] > relief[index + 4] and index not in indexes]
         felt_count = min(4, len(felt))
         if felt_count:
             indexes.extend(self.rng.choice(felt, size=felt_count, replace=False).tolist())
@@ -539,7 +576,8 @@ class Learner:
                         "action_outcome_loss": float(action_loss.detach()) if len(actions[0]) else None,
                         "ink_loss": float(ink_loss.detach()) if writing.any() else None,
                         "policy_loss": float(policy.detach()), "value_loss": float(utility.detach()),
-                        "felt_replay_windows": felt_count}
+                        "felt_replay_windows": felt_count, "heard_then_felt_replay_windows": linked_count,
+                        "heard_then_felt_available": len(linked)}
 
     @staticmethod
     def event_loss(forecasts: Tensor, encoded: Tensor, batch: dict[str, Tensor]) -> tuple[Tensor, Tensor]:

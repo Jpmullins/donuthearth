@@ -13,7 +13,7 @@ import torch
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
 from hearth.minecraft_ember import (HEARING_DELAY, Ears, Moment, action_examples, append_channels, contact_checks, effort,
-                                   expand_action_tensor, experiences)
+                                   expand_action_tensor, experiences, heard_then_felt_starts)
 from hearth.minecraft_grounding import (
     Encounter, SceneSound, VocalGrounding, alignment_loss, ambiguous_pairs, encode_scene_sound, match_scores,
     print_while_listening, rehearsal_excerpts, scene_while_listening,
@@ -203,6 +203,21 @@ class MinecraftSensesTest(TestCase):
         torch.testing.assert_close(issued, drives[0, :1])
         torch.testing.assert_close(after, body[0, 1:2])
         torch.testing.assert_close(changes, view[0, 1:2] - view[0, :1])
+
+    def test_replay_links_hearing_to_later_feedback_only_with_acknowledged_efforts(self):
+        drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
+        entries = [Moment({}, drive, drive, 0, 1, 5 * index, False,
+                          reward=0.2 if index in (10, 28) else 0.0, consequence=True) for index in range(80)]
+        sounds = np.zeros(len(entries), dtype=np.int64)
+        sounds[15:18] = 1
+        audible = np.r_[0, sounds.cumsum()]
+        starts = list(range(len(entries) - 63))
+        self.assertEqual(heard_then_felt_starts(entries, starts, audible, 64), [12])
+        entries[21].consequence = False
+        self.assertEqual(heard_then_felt_starts(entries, starts, audible, 64), [])
+        entries[21].consequence = True
+        entries[40].consequence = False
+        self.assertEqual(heard_then_felt_starts(entries, starts, audible, 64), [])
 
     def test_action_forecasts_start_with_zero_influence_on_the_policy(self):
         model = ActionConsequences(width=8)

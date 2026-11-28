@@ -398,6 +398,10 @@ function showLearner(panel, learner) {
   measure(panel,"Weight updates",learner.updates.toLocaleString());
   measure(panel,"Nearby audio packets",learner.heard.toLocaleString());
   measure(panel,"Print encounters",learner.pages.toLocaleString());
+  if (learner.metrics?.heard_then_felt_replay_windows != null) {
+    measure(panel,"Replay windows linking heard sound to later feedback",
+      `${learner.metrics.heard_then_felt_replay_windows} used · ${learner.metrics.heard_then_felt_available} available`);
+  }
   if (learner.sound_checks?.latest) {
     const check = learner.sound_checks.latest;
     panel.append(text("h4","Predicting what comes into view"));
