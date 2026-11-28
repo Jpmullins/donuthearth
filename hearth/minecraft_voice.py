@@ -21,6 +21,66 @@ MOTOR_STEPS = 96
 STRIDE = 4
 HISTORY = 32
 TRAIN_CLIPS = 256
+EAR_BLOCK = RATE // 100
+EAR_PAUSE = 16
+EAR_LIMIT = 400
+
+
+class AudibleEvents:
+    """Retain stretches of the actual stereo input using only its energy and Ember's own effort."""
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+        directory.mkdir(parents=True, exist_ok=True)
+        self.blocks: list[np.ndarray] = []
+        self.path: Path | None = None
+        self.quiet = self.active = self.serial = 0
+        self.after_effort = False
+        self.arrivals: list[Path] = []
+        self.completed: list[Path] = []
+        self.other: Path | None = None
+        self.mixed = len(list(directory.glob("*.wav")))
+
+    def hear(self, span: np.ndarray, tick: int, recent_effort: bool) -> None:
+        self.arrivals.clear()
+        self.completed.clear()
+        for block in span.reshape(-1, EAR_BLOCK, 2):
+            active = np.square(block).mean() >= 0.004 ** 2
+            if not self.blocks:
+                if not active:
+                    continue
+                self.serial += 1
+                self.path = self.directory / f"{tick:012d}-{self.serial:06d}.wav"
+                self.after_effort = recent_effort
+                if not recent_effort:
+                    self.arrivals.append(self.path)
+            self.blocks.append(block)
+            self.quiet = 0 if active else self.quiet + 1
+            self.active += int(active)
+            if self.quiet >= EAR_PAUSE or len(self.blocks) >= EAR_LIMIT:
+                self._finish()
+
+    def _finish(self) -> None:
+        path = self.path
+        assert path is not None
+        if self.active >= 8:
+            waveforms = np.concatenate(self.blocks)
+            samples = (waveforms.clip(-1, 32767 / 32768) * 32768).round().astype("<i2")
+            stage = path.with_suffix(".tmp")
+            with wave.open(str(stage), "wb") as recording:
+                recording.setparams((2, 2, RATE, 0, "NONE", "not compressed"))
+                recording.writeframes(samples.tobytes())
+            stage.replace(path)
+            self.mixed += 1
+            if not self.after_effort:
+                self.completed.append(path)
+                self.other = path
+        elif not self.after_effort:
+            # Resolve short events so an archived onset cannot outlive its sound.
+            self.completed.append(path)
+        self.blocks.clear()
+        self.path = None
+        self.quiet = self.active = 0
 
 
 def heard_bands(path: Path) -> Tensor:

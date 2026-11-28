@@ -24,7 +24,7 @@ from .english.model import BEGIN, END, PAD
 from .minecraft_grounding import LOOKS, VocalGrounding
 from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
                              PRINT_BYTES, VISION_SIZE, Ember, attention_heads, native_resolution, policy_statistics)
-from .minecraft_voice import VocalPractice
+from .minecraft_voice import AudibleEvents, VocalPractice
 
 
 HISTORY = 8192
@@ -56,15 +56,9 @@ class Ears:
         self.wave = np.empty((0, 2), dtype=np.float32)
         self.clips = 0
         self.own_clips = 0
-        self.other: Path | None = None
-        self.position = 0
-        self.unfinished: list[tuple[int, Path]] = []
-        self.arrivals: list[Path] = []
-        self.completed: list[Path] = []
+        self.span = self.wave
 
     def receive(self, sequence: int, ticks: int) -> np.ndarray:
-        self.arrivals.clear()
-        self.completed.clear()
         for index in range(max(self.heard + 1, sequence - 39, 0), sequence + 1):
             source = self.archive / f"{index:09d}.wav"
             try:
@@ -81,27 +75,17 @@ class Ears:
                 self.own_clips += 1
             else:
                 self.clips += 1
-                self.unfinished.append((self.position + len(sound), source))
-                self.arrivals.append(source)
         self.heard = max(self.heard, sequence)
         samples = BODY_RATE * min(24, max(1, ticks)) // 20
         span = np.zeros((samples, 2), dtype=np.float32)
         copied = min(samples, len(self.wave))
         span[:copied] = self.wave[:copied]
         self.wave = self.wave[copied:]
-        self.position += samples
-        pending = []
-        for end, source in self.unfinished:
-            if end <= self.position:
-                self.other = source
-                self.completed.append(source)
-            else:
-                pending.append((end, source))
-        self.unfinished = pending
+        self.span = span.clip(-1, 32767 / 32768)
         if not copied:
             return np.zeros((2, 24, 32), dtype=np.uint8)
         offsets = np.linspace(0, samples - len(EAR_WINDOW), 24, dtype=np.int64)
-        windows = span[offsets[:, None] + np.arange(len(EAR_WINDOW))] * EAR_WINDOW[None, :, None]
+        windows = self.span[offsets[:, None] + np.arange(len(EAR_WINDOW))] * EAR_WINDOW[None, :, None]
         power = np.abs(np.fft.rfft(windows, axis=1))[:, :128].reshape(24, 32, 4, 2).mean(axis=2)
         return (255 * np.log1p(power.clip(0, 18)) / np.log(19)).astype(np.uint8).transpose(2, 0, 1)
 
@@ -206,7 +190,8 @@ class Learner:
         self.frames = self.updates = self.pages = self.heard = self.moving = 0
         self.heard_self = 0
         self.replayed = 0
-        voice_path = directory / "voice"
+        voice_path = directory / "voice-mixed"
+        self.audible = AudibleEvents(voice_path / "perceived")
         self.voice = VocalPractice(voice_path, device, self.mind.width)
         self.metrics = {}
         if saved:
@@ -383,6 +368,7 @@ class Learner:
                  "attention_heads": attention_heads(self.mind.width)}
         state["voice"] = {"updates": self.voice.steps, "attempts": self.voice.attempts,
                           "opportunities": self.voice.opportunities, "recalls": self.voice.recalls,
+                          "perceived": self.audible.mixed,
                           "grounding": {"pairs": self.grounding.count, "updates": self.grounding.steps,
                                         **self.grounding.metrics}}
         self.voice.persist()
@@ -411,6 +397,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
     pending = None
     previous_drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
     previous_ink = b""
+    last_vocal_command = -1000
     last_advance = monotonic()
     try:
         while limit is None or learner.frames - old_frames < limit:
@@ -444,17 +431,20 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             pending.drive, pending.logp, context = learner.choose(pending)
             sequence += 1
             publish(effort_path, effort(pending.drive, sequence))
+            audible = learner.audible
+            audible.hear(ears.span, tick, tick - last_vocal_command <= 30)
             recall = None
-            if ears.arrivals or ears.completed or tick - learner.voice.last_heard > 100:
+            if audible.arrivals or audible.completed or tick - learner.voice.last_heard > 100:
                 glimpses = [moment.senses["light"] for moment in list(learner.recent)[-LOOKS:]]
                 view = np.stack([glimpses[0]] * (LOOKS - len(glimpses)) + glimpses)
-                learner.grounding.observe(tick, view, ears.arrivals, ears.completed)
-                if tick - learner.voice.last_heard > 100 and not ears.completed:
+                learner.grounding.observe(tick, view, audible.arrivals, audible.completed)
+                if tick - learner.voice.last_heard > 100 and not audible.completed:
                     recall = learner.grounding.speak(view)
-            utterance = learner.voice.decide(tick, context, ears.other, float(sense["body"][HUNGER]),
+            utterance = learner.voice.decide(tick, context, audible.other, float(sense["body"][HUNGER]),
                                              float(sense["body"][COMFORT]), recall)
             if utterance is not None:
                 publish(client / "voice.json", utterance)
+                last_vocal_command = tick
     except KeyboardInterrupt:
         pass
     finally:

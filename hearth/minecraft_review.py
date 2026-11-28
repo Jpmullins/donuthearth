@@ -57,6 +57,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     baseline = previous["learner"]
     delta = {name: max(0, learner.get(name, 0) - baseline.get(name, 0))
              for name in ("frames", "updates", "heard", "heard_self", "pages")}
+    voice = learner.get("voice", {})
+    if "perceived" in voice:
+        delta["perceived"] = max(0, voice["perceived"] - baseline.get("voice", {}).get("perceived", 0))
     kinds = Counter((event.get("who"), event.get("kind")) for event in events)
     attempts = Counter(turn.get("resident") for turn in turns)
     audible = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "speech"

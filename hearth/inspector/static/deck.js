@@ -371,10 +371,13 @@ function showLearner(panel, learner) {
   }
   measure(panel,"Sensory and motor transitions",learner.frames.toLocaleString());
   measure(panel,"Weight updates",learner.updates.toLocaleString());
-  measure(panel,"Speech clips heard",learner.heard.toLocaleString());
+  measure(panel,"Nearby audio packets",learner.heard.toLocaleString());
   measure(panel,"Print encounters",learner.pages.toLocaleString());
   if (learner.voice) {
     measure(panel,"Vocal practice updates",learner.voice.updates.toLocaleString());
+    if (learner.voice.perceived != null) {
+      measure(panel,"Sound events detected in Ember’s hearing",learner.voice.perceived.toLocaleString());
+    }
     measure(panel,"Own sounds heard",learner.heard_self.toLocaleString());
     if (learner.voice.grounding) {
       measure(panel,"View and sound pairs",learner.voice.grounding.pairs.toLocaleString());
@@ -397,6 +400,9 @@ function showReview(panel, review) {
   }
   measure(panel,"Reviewed",new Date(review.at).toLocaleTimeString());
   measure(panel,"New learning transitions",review.learner.frames.toLocaleString());
+  if (review.learner.perceived != null) {
+    measure(panel,"New sound events from Ember’s hearing",review.learner.perceived.toLocaleString());
+  }
   measure(panel,"Mara’s speech Ember could hear",review.mara.heard_by_ember.toLocaleString());
   measure(panel,"Mara pointed and spoke",review.mara.showed_and_spoke.toLocaleString());
   if (review.mara.held_in_view != null) {

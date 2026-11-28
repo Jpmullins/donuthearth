@@ -12,7 +12,7 @@ from hearth.minecraft_ember import Ears, append_channels, effort, experiences
 from hearth.minecraft_grounding import VocalGrounding
 from hearth.minecraft_mind import Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, VISION_SIZE, native_resolution
 from hearth.minecraft_residents import spatial_audio
-from hearth.minecraft_voice import Mouth
+from hearth.minecraft_voice import AudibleEvents, Mouth
 
 
 class MinecraftSensesTest(TestCase):
@@ -46,25 +46,42 @@ class MinecraftSensesTest(TestCase):
         np.testing.assert_array_equal(restored[..., ::2, ::2], before)
         self.assertIs(native_resolution(restored), restored)
 
-    def test_vocal_practice_gets_the_recording_after_it_was_heard(self):
+    def test_vocal_practice_gets_the_mixed_recording_after_it_was_heard(self):
         with TemporaryDirectory() as folder:
             body = Path(folder)
             (body / "hearing").mkdir()
-            clip = body / "hearing/000000001.wav"
-            with wave.open(str(clip), "wb") as audio:
-                audio.setparams((2, 2, 16_000, 0, "NONE", "not compressed"))
-                audio.writeframes(np.ones((12_000, 2), dtype="<i2").tobytes())
+            for index, levels in enumerate(([1600, 1000], [700, 1500]), 1):
+                clip = body / f"hearing/{index:09d}.wav"
+                with wave.open(str(clip), "wb") as audio:
+                    audio.setparams((2, 2, 16_000, 0, "NONE", "not compressed"))
+                    audio.writeframes(np.tile(levels, (3200, 1)).astype("<i2").tobytes())
+            clip.with_suffix(".self").touch()
             ears = Ears(body, 0)
-            ears.receive(1, 5)
-            self.assertEqual(ears.arrivals, [clip])
-            self.assertFalse(ears.completed)
-            self.assertIsNone(ears.other)
-            ears.receive(1, 5)
-            self.assertIsNone(ears.other)
-            ears.receive(1, 5)
-            self.assertEqual(ears.other, clip)
-            self.assertEqual(ears.completed, [clip])
+            heard = AudibleEvents(body / "perceived")
+            ears.receive(2, 5)
+            heard.hear(ears.span, 5, False)
+            recording, = heard.arrivals
+            self.assertFalse(recording.exists())
+            self.assertFalse(heard.completed)
+            ears.receive(2, 5)
+            heard.hear(ears.span, 10, False)
+            self.assertEqual(heard.other, recording)
+            self.assertEqual(heard.completed, [recording])
+            with wave.open(str(recording), "rb") as audio:
+                captured = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2").reshape(-1, 2)
+            np.testing.assert_array_equal(captured[:3200], np.tile([2300, 2500], (3200, 1)))
+            self.assertFalse(captured[3200:].any())
             self.assertEqual(ears.clips, 1)
+            self.assertEqual(ears.own_clips, 1)
+
+    def test_an_event_after_a_vocal_command_is_still_heard_but_does_not_prompt_an_echo(self):
+        with TemporaryDirectory() as folder:
+            heard = AudibleEvents(Path(folder))
+            heard.hear(np.full((3200, 2), 0.08, dtype=np.float32), 1, True)
+            heard.hear(np.zeros((3200, 2), dtype=np.float32), 5, False)
+            self.assertEqual(heard.mixed, 1)
+            self.assertFalse(heard.completed)
+            self.assertIsNone(heard.other)
 
     def test_scene_pair_keeps_the_onset_view_and_waits_for_hearing_to_finish(self):
         with TemporaryDirectory() as folder:
