@@ -1458,7 +1458,7 @@ public final class HearthMod implements ModInitializer {
             maraSearchTarget = null;
         } else if (route.isIdle() || maraSearchTarget == null || seen.squaredDistanceTo(maraSearchTarget) > 2) {
             if (approachPosition(mara, seen, 0.78)
-                    || (distance > 256 && startPartialLeg(mara, BlockPos.ofFloored(seen), 0.78))) {
+                    || startPartialLeg(mara, BlockPos.ofFloored(seen), 0.78)) {
                 maraSearchTarget = seen;
             } else if (!visible && route.isIdle()) {
                 maraSearchingUntil = 0;
@@ -1659,7 +1659,7 @@ public final class HearthMod implements ModInitializer {
                 var path = navigation.findPathToAny(dryApproaches, 0);
                 if (path != null && path.reachesTarget()) {
                     navigation.startMovingAlong(path, 0.75);
-                } else if (actor.squaredDistanceTo(remembered) > 256) {
+                } else {
                     startPartialLeg(actor, target, 0.75);
                 }
             }
