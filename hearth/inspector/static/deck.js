@@ -552,6 +552,11 @@ function showReview(panel, review) {
     measure(panel,"Mara acknowledged an approach with a touch",review.outings.approach_touches.toLocaleString());
   }
   if (review.shared_objects) {
+    if (review.shared_objects.object_variety != null) {
+      const recent = Object.entries(review.shared_objects.presentations_by_object ?? {});
+      measure(panel,"Object names in recent visible exchanges",
+        recent.length ? `${review.shared_objects.object_variety} · ${recent.map(([name,count]) => `${name} × ${count}`).join(", ")}` : "0");
+    }
     for (const [name, count] of Object.entries(review.shared_objects.offers_heard)) {
       measure(panel,`${name} held out an object and spoke`,count.toLocaleString());
     }

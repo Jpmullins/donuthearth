@@ -34,6 +34,8 @@ When Mara has a concrete thing to share and their other needs allow it, Luna cho
 
 Residents can compare two objects on nearby stands. The question waits until Ember can see both objects. A resident can give a brief audible invitation while Ember is looking elsewhere. If her position gives her too little room to see both, Mara can choose to carry her to a clear spot and set her down. Ember then decides where to look. The Run review records sustained looks and reaches after the question. The fixed samples stay in place for repeated questions. There are stands by Mara’s home, the Market, the Garden, and the Orchard.
 
+The East shelter has a public cupboard, a serving table, and comparison stands. The sign records the opening number of portions, which can differ from the number still on the table. The Shelter Ledger gives examples of counting, checking a claim, and telling an invented story. Iona, Nell, and Idris take turns hosting. The Run review shows the variety of things named during recent visible exchanges.
+
 ## Observe and connect a learner
 
 Open the Hearth Observation Deck. When it finds the Minecraft server’s observer state, it uses Minecraft for the world view. Play, Pause, Step, and Speed operate on Minecraft’s own clock.
@@ -79,6 +81,8 @@ Four sensory encoders learn representations of color frames, bodily sensations, 
 The acoustic prediction head uses recent experience and a short stretch of heard sound to predict a later change in Ember’s view. It trains the shared sensory and event representations that also drive her body. The Deck compares prediction error with the original sound, another sound from a different moment, and silence. These checks use new encounters before they enter the next training update.
 
 The mouth learns from the mixed stereo waveform that reaches Ember. An energy detector collects stretches of that waveform between pauses. Overlapping sounds stay together. Ember can use the timing of her own vocal effort to tell when an event may include her voice. A neural acoustic encoder groups short intervals, and a causal transformer learns how those intervals continue. It trains on short samples and stretches up to 3.84 seconds. A learned vocal policy can imitate a recently heard sound or make a new sound. Hearth reassembles each complete vocal effort from small packets before emitting it as one sound. A separate head learns to generate short mouth movements from the view at the onset of a heard sound. It scores held-out encounters against shuffled views and a generic sound before making that form of recall available. Nearby residents can respond to the resulting sound, and Ember hears her own voice through the same audio exchange. Only sounds encountered in the current life are practiced in a fresh run.
+
+The hearing buffer groups sounds across pauses shorter than 0.4 seconds. Recent camera views remain available for a fixed interval of Hearth time, so changing the capture rate does not shorten the visual context kept for an audible turn.
 
 The mixed stereo recordings and their vocal checkpoints are stored under `voice-mixed` in the learner's output directory. Upgrading an existing life starts the vocal components from fresh weights and resumes the main model from its existing checkpoint.
 

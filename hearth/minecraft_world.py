@@ -40,6 +40,10 @@ HOME = "Mara's Home"
 POTTERY_PANTRY = {"name": "Pottery pantry", "bounds": [151, 13, 154, 16], "door": [153, 65, 14],
                   "notice": [152, 65, 16], "rooms": False, "containers": [[153, 65, 16]],
                   "original_stock": ["apple", "bread", "carrot", "baked potato"]}
+EAST_SHELTER = {"name": "East shelter", "bounds": [210, -10, 224, -3], "door": [217, 65, -5],
+                "notice": [210, 65, -5], "rooms": False, "containers": [[223, 65, -7]],
+                "original_stock": ["red apple", "red apple", "carrot", "blue cloth", "mixing bowl"]}
+EAST_CUPBOARD = tuple(EAST_SHELTER["containers"][0])
 COMMUNITY_PANTRIES = {
     "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
     "School": (52, 65, 63), "Garden": (26, 65, 58), POTTERY_PANTRY["name"]: tuple(POTTERY_PANTRY["containers"][0]),
@@ -50,6 +54,7 @@ PORTABLE_SUPPLIES = {
     COMMUNITY_PANTRIES["Workshop"]: ("blue spool", "wooden peg", "hammer"),
     COMMUNITY_PANTRIES["Market"]: ("ledger", "red counter", "green apple"),
     COMMUNITY_PANTRIES["Library"]: ("picture book", "map sheet", "toy boat"),
+    EAST_CUPBOARD: ("mixing bowl", "blue cloth", "toy boat"),
 }
 PLAY_CUPBOARDS = (
     {"name": "Home cupboard", "bounds": [24, 5, 26, 7], "door": [25, 65, 6], "notice": [24, 65, 6],
@@ -70,6 +75,7 @@ SERVING_TABLES = {
     "Orchard table": ((79, 11), ("apple", "bread")),
     "Kitchen lane table": ((37, 31), ("bread", "carrot")),
     "North meadow table": ((92, -8), ("apple", "baked_potato")),
+    "East shelter table": ((211, -7), ("carrot", "bread", "apple")),
 }
 
 
@@ -225,12 +231,14 @@ def orchard_and_water():
     return commands
 
 
-def comparison_displays():
-    """Maintain stable displays beside the places where Ember spends time."""
-    stands = (("Orchard", 80, 22, ("red apple", "golden apple", "rye loaf")),
+COMPARISON_STANDS = (("Orchard", 80, 22, ("red apple", "golden apple", "rye loaf")),
               ("Market", 37, 12, ("carrot", "rye loaf", "red apple")),
               ("Garden", 33, 52, ("carrot", "pumpkin", "radish")),
               (HOME, 33, 9, ("red apple", "rye loaf", "toy boat")))
+
+
+def comparison_displays(stands=COMPARISON_STANDS):
+    """Maintain real display objects without overwriting fixtures or replacing a taken prop."""
     for site, start, z, names in stands:
         for x, name in enumerate(names, start):
             kind = KINDS[name]
@@ -307,7 +315,11 @@ READING_DESKS = (
 
 
 def reading_desks():
-    for x, z, facing, title, author, pages in READING_DESKS:
+    yield from put_reading_desks(READING_DESKS)
+
+
+def put_reading_desks(desks):
+    for x, z, facing, title, author, pages in desks:
         y = FLOOR + 1
         leaves = ",".join(snbt_text(text) for text in pages)
         content = f"title:{json.dumps(title)},author:{json.dumps(author)},resolved:1b,pages:[{leaves}]"
@@ -348,6 +360,30 @@ def serving_trays():
             yield f'{stand} as {marker} if data entity @s {{item:{{id:"minecraft:air"}}}} run data merge entity @s {portion}'
 
 
+def east_shelter():
+    """Provide a public place for sorting, serving food, and reading together."""
+    name = EAST_SHELTER["name"]
+    x, y, z = EAST_SHELTER["notice"]
+    yield f"execute if block {x} {y} {z} minecraft:air run {sign(x, z, name, 'Share and compare')}"
+    x, y, z = EAST_CUPBOARD
+    yield f"execute if block {x} {y} {z} minecraft:air run {setblock(x, y, z, 'minecraft:barrel[facing=up]')}"
+    for x, z in ((214, -9), (222, -9)):
+        yield (f"execute positioned {x+.5} 65 {z+.5} if block {x} 65 {z} minecraft:air "
+               "unless entity @a[distance=..1] unless entity @e[type=hearth:resident,distance=..1] "
+               f"run {fill((x, 65, z), (x, 67, z), 'minecraft:stripped_spruce_log keep')}")
+    yield ("execute if block 214 67 -9 minecraft:stripped_spruce_log if block 222 67 -9 minecraft:stripped_spruce_log "
+           f"run {fill((214, 68, -9), (222, 68, -6), 'minecraft:spruce_slab keep')}")
+    yield from comparison_displays(((name, 216, -7, tuple(EAST_SHELTER["original_stock"])),))
+    yield f"execute if block 214 65 -6 minecraft:air run {sign(214, -6, 'Opening servings', 'Three portions', rotation=8)}"
+    for x, word in ((216, "Apples"), (218, "Carrot"), (219, "Cloth"), (220, "Bowl")):
+        yield f"execute if block {x} 65 -6 minecraft:air run {sign(x, -6, word, rotation=8)}"
+    yield from put_reading_desks(((222, -5, "east", "The Shelter Ledger", "Nell", (
+        "We can each point to an apple. If we point to different apples, there are two apples between us. The apples and the carrot make three things to eat.",
+        "A tally tells you what someone counted at the time. Look at the boards and the things here before deciding if what you heard is true today.",
+        "In a story I can say there are ten pears under this roof. If I point to the things here today, count what you can actually see.",
+    )),))
+
+
 def pantry_deliveries():
     """Restock empty pantry slots with food and small portable objects each Hearth day."""
     x, y, z = RIVER_LANDING["notice"]
@@ -356,6 +392,7 @@ def pantry_deliveries():
     yield f"execute if block {x} {y} {z} minecraft:air run {sign(x, z, POTTERY_PANTRY['name'], 'Help yourself')}"
     x, y, z = POTTERY_PANTRY["containers"][0]
     yield f"execute if block {x} {y} {z} minecraft:air run {setblock(x, y, z, 'minecraft:barrel[facing=up]')}"
+    yield "function hearth:east_shelter"
     yield from serving_trays()
     for x, z in ORCHARD_LANE_TREES:
         root = f"{x} {FLOOR+1} {z}"
@@ -370,7 +407,8 @@ def pantry_deliveries():
                f"if block {x+1} {FLOOR+1} {z-1} minecraft:air unless entity @e[type=minecraft:item,tag={tag}] "
                f'run summon minecraft:item {x+1.5} {FLOOR+2} {z-.5} '
                f'{{Tags:["hearth_windfall","{tag}"],PickupDelay:12s,Item:{{id:"minecraft:apple",count:1}}}}')
-    cupboards = (*COMMUNITY_PANTRIES.values(), (24, 65, 6), (28, 65, 20), (45, 65, 4), (5, 65, 24))
+    cupboards = (*COMMUNITY_PANTRIES.values(), EAST_CUPBOARD,
+                 (24, 65, 6), (28, 65, 20), (45, 65, 4), (5, 65, 24))
     for x, y, z in cupboards:
         at = f"{x} {y} {z}"
         for slot, food in enumerate(("bread", "apple", "carrot")):
@@ -491,6 +529,7 @@ def export(root):
     overview["places"].append(ORCHARD_STANDS)
     overview["places"].append(RIVER_LANDING)
     overview["places"].append(POTTERY_PANTRY)
+    overview["places"].append(EAST_SHELTER)
     for name, ((x, z), foods) in SERVING_TABLES.items():
         overview["places"].append({"name": name, "bounds": [x-1, z-1, x+len(foods)-1, z+1], "door": [x, 65, z+1],
                                     "notice": [x-1, 65, z], "rooms": False, "containers": [], "original_stock": list(foods)})
@@ -503,6 +542,7 @@ def export(root):
     (functions / "surroundings.mcfunction").write_text("\n".join(surroundings(width, height))+"\n")
     (functions / "community_pantries.mcfunction").write_text("\n".join(community_pantries())+"\n")
     (functions / "pantry_deliveries.mcfunction").write_text("\n".join(pantry_deliveries())+"\n")
+    (functions / "east_shelter.mcfunction").write_text("\n".join(east_shelter())+"\n")
     (functions / "comparison_displays.mcfunction").write_text("\n".join(comparison_displays())+"\n")
     (functions / "reading_desks.mcfunction").write_text("\n".join(reading_desks())+"\n")
     (functions / "play_court.mcfunction").write_text("\n".join(play_court())+"\n")
@@ -529,7 +569,8 @@ def export(root):
     (functions / "build.mcfunction").write_text("\n".join(init)+"\n")
     (functions / "construct.mcfunction").write_text("\n".join(build)+"\n")
     containers = sum(len(place["containers"]) for place in overview["places"] if place["name"] not in ("Square", HOME))
-    overview["storage_items"] = (containers - len(COMMUNITY_PANTRIES)) * 27 + len(COMMUNITY_PANTRIES) * 24 + 40
+    shelter_stock = 3 + len(PORTABLE_SUPPLIES[EAST_CUPBOARD])
+    overview["storage_items"] = (containers - len(COMMUNITY_PANTRIES) - 1) * 27 + len(COMMUNITY_PANTRIES) * 24 + 40 + shelter_stock
     (atlas_dir / "atlas.json").write_text(json.dumps(overview,indent=2,ensure_ascii=False)+"\n")
     return overview
 

@@ -27,7 +27,7 @@ from .english.speak import hear_caregiver
 from .english.voice import RATE
 from .minecraft_review import diagnostic_windows, entries_since, outside_diagnostics
 from .minecraft_voice import render_effort
-from .minecraft_world import PLAY_CUPBOARDS, PORTABLE_SUPPLIES, SERVING_TABLES
+from .minecraft_world import EAST_SHELTER, PLAY_CUPBOARDS, PORTABLE_SUPPLIES, SERVING_TABLES
 from .resident_voice import ResidentVoice
 from .town_content import DAY_TICKS, notices
 from .town_people import PEOPLE
@@ -234,6 +234,11 @@ def shared_activity(events, name, tick):
         target = cues[when]
         activity = {"object": target, "you_said": event["content"], "seconds_ago": (tick - when) // 20,
                     "ember_then_did": replies[-4:]}
+        similar = sum(said["who"] == name and said["kind"] == "speech" and said.get("ear") is not None
+                      and tick - said["tick"] <= 900 and cues.get(said["tick"], "").casefold() == target.casefold()
+                      for said in events)
+        if similar >= 3:
+            activity["times_on_this_object"] = similar
         if any(action["who"] == name and action["tick"] >= when and (
                 (action["kind"] == "put down" and action["content"] == target)
                 or (action["kind"] == "food" and action["content"] == f"Set down {target}.")) for action in events):
@@ -418,6 +423,14 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " cupboard_objects lists real things you can reach inside a nearby shared cupboard. "
             "Choose a name in prop to take one and carry it. You can show it to someone beside you or keep it for later."
         )
+    if weather.get("east_shelter_host") == actor.name and EAST_SHELTER["name"] in known:
+        instruction += (
+            " You're hosting at the East shelter today. Go there when free, and welcome whoever comes. "
+            "Offer a portion or something to hold, compare the real displays, or read the Shelter Ledger together. "
+            "Ask someone to check the servings against the opening count on the sign. "
+            "If you make a claim about what is here now, use what you actually see. "
+            "If Ember tries to handle something, give her time and speak about that thing."
+        )
     if current.get("destination_on_foot"):
         instruction += (
             " Your walk is already in progress. Leave visit empty to let it finish. Change destination for a new request "
@@ -452,6 +465,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " Read last_shared_activity before changing the subject. If Ember took something, acknowledge what she is doing "
             "with it. Reaching toward you or making a sound alone doesn't mean she took it or knows its name."
         )
+        if activity.get("times_on_this_object") and not offering:
+            instruction += (
+                " You've already returned to that object several times. If she has moved on, "
+                "invite her to handle something else or compare it with a nearby object."
+            )
     if any(action.startswith("bring food to ") for action in food):
         instruction += (
             " When someone asks you for food, use 'bring food to NAME' to help them. You will use a portion you "
@@ -723,7 +741,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                                                          else "recent" if last_meal < 1350 else "a while ago"))
     if actor.caregiver and position:
         activity_sites = {*SERVING_TABLES, "Orchard stands", "Market counter", "Workshop", "Library",
-                          "Mara's Home", "Pottery pantry", *(place["name"] for place in PLAY_CUPBOARDS)}
+                          "Mara's Home", "Pottery pantry", EAST_SHELTER["name"],
+                          *(place["name"] for place in PLAY_CUPBOARDS)}
         near = sorted((math.dist(position, place["door"]), place["name"]) for place in town["places"]
                       if "door" in place and place["name"] in activity_sites and place["name"] in known)
         evidence["nearby_places_to_do_something_together"] = [
@@ -737,7 +756,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         choices = {}
         if ember_hand and (activity is None or activity["object"] != ember_hand or recent_response):
             choices[f"name what Ember is holding ({ember_hand})"] = {"reference_hand": ember_hand}
-        if not activity or recent_response or current.get("recent_presentation", "").startswith("Could not"):
+        if (not activity or activity.get("times_on_this_object") or recent_response
+                or current.get("recent_presentation", "").startswith("Could not")):
             available = (reachable_props | pocketed) - {"put down", "put on market counter"}
             if offering:
                 available &= {offering}
@@ -765,6 +785,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "For something you're showing or offering, include a short phrase to draw her attention if she is "
                 "looking elsewhere, such as 'Look over here.' You'll say the object's name separately."
             )
+            if activity and activity.get("times_on_this_object"):
+                prompt += (
+                    " You've returned to the same object several times. Offer a different thing if she has moved on, "
+                    "or connect it to what she is doing if she is still interested."
+                )
             step = {"type": "object", "additionalProperties": False, "required": ["action", "say", "invite"],
                     "properties": {"action": {"type": "string", "enum": list(choices)},
                                    "say": {"type": "string", "minLength": 1, "maxLength": 45},
@@ -1008,7 +1033,10 @@ def main():
 
 def notices_for(state):
     date = {"dayIndex":state["day_index"], "day":state["day"], "season":state["season"], "phase":state["phase"]}
-    return {"public_events": [notice for _, notice in notices(date)]}
+    host = ("Idris", "Nell", "Iona")[(date["dayIndex"] // 2) % 3]
+    public = [notice for _, notice in notices(date)]
+    public.append(f"{host} is hosting at the East shelter. Stop for a snack, a book, or to compare the objects on the table.")
+    return {"public_events": public, "east_shelter_host": host}
 
 
 if __name__ == "__main__":

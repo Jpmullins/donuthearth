@@ -105,9 +105,12 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                  for event in teaching_history if event.get("kind") == "speech" and event.get("ear") is not None
                  and (key := (event["who"], event["tick"])) in cues]
     speakers_by_object = defaultdict(set)
+    presentations_by_object = Counter()
     for exchange in exchanges:
         if exchange["cue"] in object_cues:
-            speakers_by_object[exchange["object"].casefold()].add(exchange["speaker"])
+            name = exchange["object"].casefold()
+            speakers_by_object[name].add(exchange["speaker"])
+            presentations_by_object[name] += 1
     shared_objects = {name: sorted(speakers) for name, speakers in sorted(speakers_by_object.items()) if len(speakers) > 1}
     warmth = sum(event.get("who") == "Mara" and "reassuring touch" in event.get("content", "") for event in events)
     approach_touches = sum(event.get("who") == "Mara" and event.get("kind") == "care"
@@ -169,6 +172,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "reassurance": warmth, "exchanges": exchanges[-4:]},
             "shared_objects": {"offers_heard": dict(Counter(name for name, _ in offered)),
                                "objects_ember_took": kinds["Ember", "received object"],
+                               "object_variety": len(presentations_by_object),
+                               "presentations_by_object": dict(presentations_by_object.most_common(6)),
                                "seen_with_multiple_speakers": shared_objects},
             "comparisons": {"heard": len(heard_comparisons),
                             "missed": sum(count for (_, kind), count in kinds.items() if kind == "comparison missed"),

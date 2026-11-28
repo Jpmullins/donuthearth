@@ -25,7 +25,7 @@ from .minecraft_grounding import VocalGrounding, scene_at
 from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
                              PRINT_BYTES, SUPPORTED, VISION_SIZE, AcousticOutcome, ActionConsequences, Ember, attention_heads,
                              native_resolution, policy_statistics)
-from .minecraft_voice import EAR_BLOCK, AudibleEvents, VocalPractice, side_pressure
+from .minecraft_voice import EAR_BLOCK, EAR_LIMIT, EAR_PAUSE, AudibleEvents, VocalPractice, side_pressure
 
 
 HISTORY = 8192
@@ -34,6 +34,7 @@ BODY_RATE = 16_000
 SAMPLES_PER_TICK = BODY_RATE // 20
 # Allow the server snapshot, spatial mixer, and client poll to deliver each sound.
 HEARING_DELAY = 24
+VISION_MEMORY_TICKS = HEARING_DELAY + (EAR_LIMIT + EAR_PAUSE) * EAR_BLOCK // SAMPLES_PER_TICK + 20
 EAR_WINDOW = np.hanning(256).astype(np.float32)
 
 
@@ -245,7 +246,7 @@ class Learner:
         self.replayed = 0
         voice_path = directory / "voice-mixed"
         self.audible = AudibleEvents(voice_path / "perceived")
-        self.side_hearing = AudibleEvents(voice_path / "directional", suffix="-side", pause=34, minimum_rms=0.0025)
+        self.side_hearing = AudibleEvents(voice_path / "directional", suffix="-side", minimum_rms=0.0025)
         self.voice = VocalPractice(voice_path, device, self.mind.width)
         self.metrics = {}
         if saved:
@@ -631,7 +632,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
     previous_drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
     previous_ink = b""
     last_advance = monotonic()
-    vision = deque(maxlen=24)
+    vision = deque()
     vocal_efforts = deque(maxlen=4)
     heard_turn = None
     try:
@@ -655,6 +656,8 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             if not 0 < tick - previous_tick < 24:
                 vision.clear()
             vision.append((tick, sense["light"]))
+            while tick - vision[0][0] > VISION_MEMORY_TICKS:
+                vision.popleft()
             learner.heard = heard_at_start + ears.clips
             learner.heard_self = self_at_start + ears.own_clips
             if pending is not None and packet["effort"] == sequence and 0 < tick - pending.tick < 24 and frame > previous_frame:

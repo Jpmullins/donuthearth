@@ -19,12 +19,27 @@ from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequ
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
 from hearth.minecraft_residents import decision, interpretation, last_meal, local_hearing, prepare_turn, shared_activity, spatial_audio
 from hearth.minecraft_review import review
-from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
+from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     save, side_pressure, voice_effort)
+from hearth.minecraft_world import EAST_SHELTER, export
 from hearth.town_people import PEOPLE
 
 
 class MinecraftSensesTest(TestCase):
+    def test_east_shelter_exports_real_displays_and_a_restocked_table(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            atlas = export(root)
+            functions = root / "world/datapacks/hearth/data/hearth/function"
+            shelter = (functions / "east_shelter.mcfunction").read_text()
+            delivery = (functions / "pantry_deliveries.mcfunction").read_text()
+            self.assertIn(EAST_SHELTER, atlas["places"])
+            self.assertIn("East shelter table", atlas["serving_tables"])
+            self.assertIn("function hearth:east_shelter", delivery)
+            self.assertIn("minecraft:lectern", shelter)
+            self.assertIn("minecraft:carrot", delivery)
+            self.assertEqual(shelter.count("run summon minecraft:item_display"), len(EAST_SHELTER["original_stock"]))
+
     def test_spoken_units_cannot_read_future_parts_of_the_phrase(self):
         model = PhraseSequence(vision_width=8, glimpses=3, width=32).eval()
         view = torch.randn(1, 3, 8)
@@ -419,6 +434,7 @@ class MinecraftSensesTest(TestCase):
                   {"tick": 40, "who": "Ember", "kind": "received object", "content": "Took the apple."}]
         self.assertEqual(review(previous, current, events, [])["shared_objects"], {
             "offers_heard": {"Nell": 1}, "objects_ember_took": 1,
+            "object_variety": 1, "presentations_by_object": {"apple": 2},
             "seen_with_multiple_speakers": {"apple": ["Mara", "Nell"]},
         })
 
@@ -512,8 +528,8 @@ class MinecraftSensesTest(TestCase):
             self.assertFalse(recording.exists())
             self.assertFalse(heard.completed)
             self.assertEqual(heard.arrival_ticks, {recording: 1})
-            ears.receive(2, HEARING_DELAY + 6, HEARING_DELAY + 11)
-            heard.hear(ears.span, 10, False)
+            ears.receive(2, HEARING_DELAY + 6, HEARING_DELAY + 16)
+            heard.hear(ears.span, 15, False)
             self.assertEqual(heard.other, recording)
             self.assertEqual(heard.completed, [recording])
             with wave.open(str(recording), "rb") as audio:
@@ -550,14 +566,30 @@ class MinecraftSensesTest(TestCase):
             recording, = heard.arrivals
             self.assertEqual(heard.arrival_ticks[recording], 40)
             np.testing.assert_array_equal(heard.effort_blocks, effort_blocks)
-            heard.hear(np.zeros((3200, 2), dtype=np.float32), 70, False)
+            heard.hear(np.zeros((EAR_PAUSE * EAR_BLOCK, 2), dtype=np.float32), 75, False)
             self.assertEqual(heard.completed_ends[recording], 41)
+
+    def test_ear_keeps_a_spoken_exchange_through_a_short_pause(self):
+        with TemporaryDirectory() as folder:
+            heard = AudibleEvents(Path(folder))
+            voice = np.full((10 * EAR_BLOCK, 2), 0.08, dtype=np.float32)
+            pause = np.zeros((25 * EAR_BLOCK, 2), dtype=np.float32)
+            heard.hear(np.concatenate((voice, pause, -voice)), 9, False)
+            recording, = heard.arrivals
+            self.assertFalse(heard.completed)
+            heard.hear(np.zeros((EAR_PAUSE * EAR_BLOCK, 2), dtype=np.float32), 17, False)
+            self.assertEqual(heard.completed, [recording])
+            with wave.open(str(recording), "rb") as clip:
+                samples = np.frombuffer(clip.readframes(45 * EAR_BLOCK), dtype="<i2").reshape(-1, 2)
+            self.assertTrue((samples[:10*EAR_BLOCK] > 0).all())
+            self.assertFalse(samples[10*EAR_BLOCK:35*EAR_BLOCK].any())
+            self.assertTrue((samples[35*EAR_BLOCK:] < 0).all())
 
     def test_an_event_after_a_vocal_command_is_still_heard_but_does_not_prompt_an_echo(self):
         with TemporaryDirectory() as folder:
             heard = AudibleEvents(Path(folder))
             heard.hear(np.full((3200, 2), 0.08, dtype=np.float32), 1, True)
-            heard.hear(np.zeros((3200, 2), dtype=np.float32), 5, False)
+            heard.hear(np.zeros((EAR_PAUSE * EAR_BLOCK, 2), dtype=np.float32), 9, False)
             self.assertEqual(heard.mixed, 1)
             self.assertFalse(heard.completed)
             self.assertIsNone(heard.other)
@@ -576,9 +608,9 @@ class MinecraftSensesTest(TestCase):
             raw.hear(mixed, 5, False)
             directional.hear(side_pressure(mixed, raw.effort_blocks), 5, False)
             scene, = directional.arrivals
-            quiet = np.zeros_like(own)
-            raw.hear(quiet, 10, False)
-            directional.hear(side_pressure(quiet, raw.effort_blocks), 10, False)
+            quiet = np.zeros((EAR_PAUSE * EAR_BLOCK, 2), dtype=np.float32)
+            raw.hear(quiet, 13, False)
+            directional.hear(side_pressure(quiet, raw.effort_blocks), 13, False)
             self.assertIsNone(raw.other)
             self.assertEqual(len(raw.after_vocal_effort), 1)
             self.assertEqual(directional.other, scene)
@@ -692,9 +724,9 @@ class MinecraftSensesTest(TestCase):
             recording, = heard.arrivals
             self.assertEqual(heard.arrival_ticks[recording], 42)
             grounding.observe(55, late, heard.arrivals, heard.completed, clocks=heard.arrival_ticks, vision=vision)
-            ears.receive(1, HEARING_DELAY + 45, HEARING_DELAY + 50)
-            heard.hear(ears.span, 60, False, ears.span_clock)
-            grounding.observe(60, late, heard.arrivals, heard.completed, clocks=heard.arrival_ticks, vision=vision)
+            ears.receive(1, HEARING_DELAY + 45, HEARING_DELAY + 54)
+            heard.hear(ears.span, 64, False, ears.span_clock)
+            grounding.observe(64, late, heard.arrivals, heard.completed, clocks=heard.arrival_ticks, vision=vision)
             self.assertEqual(grounding.timed_views, 1)
             self.assertEqual(grounding.history[-1].onset, 55)
             np.testing.assert_array_equal(grounding.history[-1].view[:, 0, 0, 0], [30, 35, 40])

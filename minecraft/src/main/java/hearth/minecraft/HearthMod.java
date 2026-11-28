@@ -539,16 +539,18 @@ public final class HearthMod implements ModInitializer {
         if (remaining < 6) return false;
         Vec3d ahead = toward.normalize();
         Vec3d side = new Vec3d(ahead.z, 0, -ahead.x);
-        Vec3d intermediate = resident.getPos().add(ahead.multiply(Math.min(20, remaining * 0.75)));
-        for (int offset : new int[]{0, -5, 5, -9, 9}) {
-            Vec3d point = intermediate.add(side.multiply(offset));
-            BlockPos next = BlockPos.ofFloored(point.x, destination.getY(), point.z);
-            if (next.getSquaredDistance(destination) >= remaining * remaining) continue;
-            // A short leg must not strand us inside a room we need to pass.
-            if (places.values().stream().anyMatch(room -> room.rooms() && inside(next.getX(), next.getZ(), room)
-                    && !inside(destination.getX(), destination.getZ(), room))) continue;
-            var leg = navigation.findPathTo(next, 1);
-            if (leg != null && leg.reachesTarget() && navigation.startMovingAlong(leg, speed)) return true;
+        for (int length : new int[]{20, 12, 7}) {
+            Vec3d intermediate = resident.getPos().add(ahead.multiply(Math.min(length, remaining * 0.75)));
+            for (int offset : new int[]{0, -5, 5, -9, 9}) {
+                Vec3d point = intermediate.add(side.multiply(offset));
+                BlockPos next = BlockPos.ofFloored(point.x, destination.getY(), point.z);
+                if (next.getSquaredDistance(destination) >= remaining * remaining) continue;
+                // A short leg must not strand us inside a room we need to pass.
+                if (places.values().stream().anyMatch(room -> room.rooms() && inside(next.getX(), next.getZ(), room)
+                        && !inside(destination.getX(), destination.getZ(), room))) continue;
+                var leg = navigation.findPathTo(next, 1);
+                if (leg != null && leg.reachesTarget() && navigation.startMovingAlong(leg, speed)) return true;
+            }
         }
         return false;
     }
@@ -1186,7 +1188,7 @@ public final class HearthMod implements ModInitializer {
         var options = new java.util.ArrayList<Pantry>();
         boolean stock = MARKET_COUNTER.equals(recipient);
         var sites = stock ? java.util.List.of("Market", "Orchard", "Garden", "Bakery")
-            : java.util.List.of("Mara's Home", "Square", "Kitchen", "Market", "Bakery", "Orchard", "Pottery pantry",
+            : java.util.List.of("Mara's Home", "Square", "Kitchen", "Market", "Bakery", "Orchard", "Pottery pantry", "East shelter",
                                 "School", "Library", "Garden", "Workshop");
         for (String site : sites) {
             Place place = places.get(site);
