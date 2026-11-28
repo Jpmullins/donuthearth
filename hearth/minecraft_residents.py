@@ -257,6 +257,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     tally_in_reach = current.get("tally_within_reach", False)
     written_tally = current.get("readable_tally")
     can_post_tally = tally_in_reach and counter is not None
+    can_stock_counter = (actor.name == "Iona" and "Market counter" in known and current.get("can_walk", True)
+                         and current.get("counter_open_slots") != 0 and not current.get("recent_meal_failure"))
     table_targets = (["Market counter"] if counter is not None else []) + (["Market tally"] if tally_in_reach else [])
     nearby = current.get("nearby_people", [])
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
@@ -303,6 +305,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         food.append("get Ember a meal")
     if actor.caregiver and held and ember_reachable:
         food.append("feed Ember")
+    if can_stock_counter:
+        food.append("stock counter")
     if meal:
         food = ["", "stop meal errand"]
     properties = {
@@ -375,7 +379,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         instruction += (
             " The Market counter has separate slots for individual things. The Market tally sign records an earlier "
             "claim. Compare what you see on the counter with the written claim. A change in stock can make an old tally "
-            "out of date. When they differ, say what you found and invite a recount before replacing the old tally. "
+            "out of date. Read the date and count on the sign aloud and compare them with today's objects. "
+            "When they differ, say what you found and invite a recount before replacing the old tally. "
             "To post your count, use tally_item ('All items' for "
             "everything or the name of one kind) and tally_count. Use an empty tally_item and -1 if you are not writing. "
             "Use 'put on market counter' in prop to place one item from your hand on an open slot. You may take a "
@@ -389,6 +394,20 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             instruction += " The tally sign is blank. If you are working on the tally, write your first count now."
     elif current.get("place") == "Market" and "Market counter" in known:
         instruction += " If you want to check or write the market tally, visit Market counter to see the items and the sign."
+    if can_stock_counter and not meal:
+        instruction += (
+            " You keep the market stocked. Use 'stock counter' in food to take one real portion from a public pantry, "
+            "carry it to the Market counter, and set it in an open slot. Choose it when opening the market or when "
+            "you see space on a sparse counter. Let the delivery finish, then check what actually arrived. "
+            "The dated tally stays as it was until someone writes a new one."
+        )
+        if counter == {}:
+            instruction += " You can see the counter is bare. Bring a portion so people have something to buy and count."
+        elif current.get("place") == "Orchard stands":
+            instruction += (
+                " You've arrived at the orchard stands. If you're gathering fruit for sale, use stock counter to bring "
+                "a portion from the public pantry. The orchard's comparison display stays here."
+            )
     if failed_meal and not meal:
         instruction += (
             " Your last meal search came back empty. Try a different route or ask someone who is here. "
@@ -501,7 +520,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "nearby_people": nearby, "nearby_objects": objects, "nearby_print": books, "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
-                "counter_contents": counter, "readable_tally": written_tally,
+                "counter_contents": counter, "counter_open_slots": current.get("counter_open_slots"), "readable_tally": written_tally,
                 "tally_within_reach": tally_in_reach,
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
                 "presenting_object": current.get("presenting_object"),

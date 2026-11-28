@@ -98,6 +98,23 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual([food for food in model.food_choices if food.startswith("bring food to ")],
                          ["bring food to Idris"])
 
+    def test_market_stock_errand_is_available_to_iona_when_there_is_room(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.choices = schema["properties"]["food"]["enum"]
+                return {"food": self.choices[-1]}
+
+        iona = next(person for person in PEOPLE if person.name == "Iona")
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        town = {"places": [{"name": "Market counter"}]}
+        bare = {"plan": {}, "counter_contents": {}, "counter_open_slots": 4}
+        model = ResidentModel()
+        self.assertEqual(decision(model, iona, bare, town, (), (), {})["food"], "stock counter")
+        decision(model, iona, {**bare, "counter_open_slots": 0}, town, (), (), {})
+        self.assertNotIn("stock counter", model.choices)
+        decision(model, mara, bare, town, (), (), {})
+        self.assertNotIn("stock counter", model.choices)
+
     def test_padded_signs_keep_their_encoding_with_long_pages_in_the_same_batch(self):
         senses = Senses(width=32)
         sign = torch.full((1, SHORT_PRINT_BYTES + 2), PAD)
