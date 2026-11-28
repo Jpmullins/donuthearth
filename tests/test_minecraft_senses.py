@@ -17,7 +17,7 @@ from hearth.minecraft_grounding import Encounter, VocalGrounding, scene_while_li
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
-from hearth.minecraft_residents import decision, last_meal, local_hearing, shared_activity, spatial_audio
+from hearth.minecraft_residents import decision, interpretation, last_meal, local_hearing, shared_activity, spatial_audio
 from hearth.minecraft_review import review
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     save, side_pressure, voice_effort)
@@ -238,6 +238,33 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(local_hearing(heard, 200, caregiver=True),
                          (("Nell", "I'll meet you at the library."), ("Ember", "Ember made a sound.")))
         self.assertEqual(len(local_hearing(heard, 200, caregiver=False)), 3)
+
+    def test_mara_distinguishes_a_likely_imitation_from_a_new_request(self):
+        sound = {"tick": 200, "content": "Ember made a sound."}
+        speech = {"tick": 120, "who": "Mara", "kind": "speech", "audience": ["Ember"],
+                  "content": "Ember, apple. You can reach for it."}
+        self.assertEqual(interpretation("You can reach for it!", sound, "Mara", [speech]),
+                         "May be repeating something just heard: You can reach for it!")
+        self.assertEqual(interpretation("Apple", sound, "Nell", [speech]), "May have said: Apple")
+        self.assertEqual(interpretation("Apple", {**sound, "tick": 300}, "Mara", [speech]), "May have said: Apple")
+        self.assertEqual(interpretation("Can we get an apple?", sound, "Mara", [speech]),
+                         "May have said: Can we get an apple?")
+        self.assertEqual(interpretation("", sound, "Mara", []), sound["content"])
+
+    def test_mara_can_choose_to_offer_a_real_object_and_allow_a_turn(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.offer = schema["properties"]["offer_prop"]["enum"]
+                return {"offer_prop": True, "prop": "Apple", "address": "Ember", "say": "Apple. Here you go."}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        model = ResidentModel()
+        current = {"plan": {}, "nearby_people": ["Ember"], "object_in_hand": "Apple", "shared_outing": "Market"}
+        self.assertTrue(decision(model, mara, current, {"places": []}, (), (), {})["offer_prop"])
+        self.assertEqual(model.offer, [False, True])
+        holding = {**current, "offering_object": "Apple"}
+        self.assertFalse(decision(model, mara, holding, {"places": []}, (), (), {})["offer_prop"])
+        self.assertEqual(model.offer, [False])
 
     def test_resident_recalls_eating_only_after_their_own_meal_is_completed(self):
         events = [{"tick": 30, "who": "Mara", "kind": "food", "content": "Ate apple."},

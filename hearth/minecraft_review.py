@@ -88,10 +88,12 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                     and event.get("ear") is not None} & counter_views
     referred_to_hand = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
+    offered = {event["tick"] for event in events if event.get("who") == "Mara"
+               and event.get("kind") == "offered object"} & audible
     teaching_history = events if recent is None else recent
     cues = {(event["who"], event["tick"]): event for event in teaching_history
             if event.get("kind") in ("compared", "counter view") or (event.get("who") == "Mara"
-               and event.get("kind") in ("point", "showed", "showed display", "hand reference", "put down"))}
+               and event.get("kind") in ("point", "showed", "showed display", "hand reference", "put down", "offered object"))}
     exchanges = [{"tick": event["tick"], "speaker": event["who"], "said": event.get("content", ""),
                   "cue": cues[key]["kind"], "object": cues[key]["content"]}
                  for event in teaching_history if event.get("kind") == "speech" and event.get("ear") is not None
@@ -146,6 +148,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
                      "referred_to_ember_hand": len(referred_to_hand & audible),
                      "missed_hand_references": kinds["Mara", "hand reference missed"],
+                     "offered_and_spoke": len(offered), "objects_ember_took": kinds["Ember", "received object"],
                      "reassurance": warmth, "exchanges": exchanges[-4:]},
             "comparisons": {"heard": len(heard_comparisons),
                             "missed": sum(count for (_, kind), count in kinds.items() if kind == "comparison missed"),

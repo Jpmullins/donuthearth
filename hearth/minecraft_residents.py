@@ -11,6 +11,7 @@ from io import BytesIO
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 from time import sleep, time
@@ -218,7 +219,8 @@ def shared_activity(events, name, tick):
         if event["who"] != name or event["kind"] != "speech" or not event.get("ear") or when not in cues:
             continue
         replies = [reply["content"] for reply in events if reply["tick"] > when and reply["who"] == "Ember"
-                   and reply["kind"] in ("attention", "gesture", "vocal", "approach") and name in reply["audience"]]
+                   and reply["kind"] in ("attention", "gesture", "vocal", "approach", "received object")
+                   and name in reply["audience"]]
         target = cues[when]
         activity = {"object": target, "you_said": event["content"], "seconds_ago": (tick - when) // 20,
                     "ember_then_did": replies[-4:]}
@@ -228,6 +230,26 @@ def shared_activity(events, name, tick):
             activity["set_down"] = True
         return activity
     return None
+
+
+def interpretation(words, sound, listener, events):
+    """Keep a repeated phrase in the conversation without treating it as a fresh request."""
+    tokens = re.findall(r"[^\W_]+", words.casefold())
+    if tokens:
+        phrase = " " + " ".join(tokens) + " "
+        for event in reversed(events):
+            age = sound["tick"] - event["tick"]
+            if age > 160:
+                break
+            if age < 0 or event["kind"] != "speech" or "Ember" not in event["audience"]:
+                continue
+            if listener != event["who"] and listener not in event["audience"]:
+                continue
+            said = " " + " ".join(re.findall(r"[^\W_]+", event["content"].casefold())) + " "
+            if phrase in said:
+                return f"May be repeating something just heard: {words}"
+        return f"May have said: {words}"
+    return sound["content"]
 
 
 def local_hearing(heard, tick, *, caregiver):
@@ -310,6 +332,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     cupboard_choices = {place["name"]: PORTABLE_SUPPLIES[tuple(place["notice"])] for place in PLAY_CUPBOARDS
                         if place["name"] in nearby_cupboards and not props}
     planned_props = {item for stock in cupboard_choices.values() for item in stock}
+    offering = current.get("offering_object")
+    can_offer = (actor.caregiver and "Ember" in nearby and not meal and not ember_hand and not offering
+                 and not current.get("ember_in_arms") and bool(props - {"put down", "put on market counter"}))
     if held and held not in objects:
         objects.append(held)
     food = [""] if failed_meal else ["", "get a meal"]
@@ -340,6 +365,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "encourage": {"type": "boolean", "enum": [False, True] if actor.caregiver and recent_response else [False]},
         "welcome": {"type": "boolean", "enum": [False, True] if actor.caregiver and ember_visible else [False]},
         "prop": {"type": "string", "enum": ["", *sorted(props | planned_props)] if not meal else [""]},
+        "offer_prop": {"type": "boolean", "enum": [False, True] if can_offer else [False]},
         "show_display": {"type": "string", "enum": ["", *named_displays]},
         "tally_item": ({"type": "string", "maxLength": 19} if can_post_tally else {"type": "string", "enum": [""]}),
         "tally_count": ({"type": "integer", "minimum": -1, "maximum": 99} if can_post_tally
@@ -476,11 +502,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "She is just beginning to connect words with things. Use one real object and its ordinary short name. "
             "Choose prop while addressing her to bring a thing into view and say its name, show_display to show a stand, "
             "or reference_hand to name what she's holding. Choose the object and activity yourself. "
-            "After she sees it, repeat the name once or give her a turn. When she's within arm's reach, use 'put down' in prop "
-            "or 'set food down' in food to let her try reaching. Give her a few seconds in silence. "
+            "After she sees it, repeat the name once or give her a turn. "
             "If she loses interest, choose a different thing. "
-            "Follow a clear request or something she actually reaches for. A little sound during play can be part of the same activity. "
-            "Acknowledge it while continuing what you were doing. Encourage can give a gentle touch after a witnessed attempt. "
+            "Follow a clear request or something she actually reaches for. If a sound resembles a line you just said, "
+            "treat it as possible imitation, acknowledge the sound and stay with the thing you're doing together. "
+            "Encourage can give a gentle touch after a witnessed attempt. "
             "Welcome is an invitation to try during a demonstration. Repeated reassurance in place can stall the activity. "
             "Look at recent_decisions and change what you do if your last invitation accomplished little. "
             "Let her try with objects before asking her to choose or count them."
@@ -493,6 +519,20 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "You can pick her up if she can't keep up. For a solo visit, leave outing and address empty."
             " If Iona invites you to check a market tally and Ember is taking part, you can change your outing to the Market counter."
         )
+        if can_offer:
+            instruction += (
+                " For a hands-on turn, choose a real object in prop, address Ember with its name, set offer_prop true, "
+                "and leave visit, outing, carry, and food empty. Say the name and a brief invitation, then hold it out. "
+                "You will stay in place while she has time to reach with an empty hand. If she actually takes it, "
+                "respond to that and name what she now holds. When you've spent a few turns inviting her to walk, "
+                "use the next pause close together to offer a real thing instead of asking her to walk again."
+            )
+        if offering:
+            instruction += (
+                " You're holding an object out to Ember now. Stay here and give her time to reach. "
+                "You can repeat its name or respond to her, using the same prop if you speak about it. "
+                "You may move on for a clear request or a physical need."
+            )
         if cupboard_choices and not meal:
             instruction += (
                 " You're empty-handed and there is a play cupboard near here. On a pause or before a new outing, "
@@ -602,6 +642,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         declined = current.get("since_ember_declined_food")
         evidence.update(ember_visible=ember_visible, ember_in_your_arms=current.get("ember_in_arms", False),
                         last_shared_activity=activity,
+                        holding_out_to_ember=offering,
                         nearby_play_cupboards=cupboard_choices,
                         shared_outing=shared_outing, waiting_for_ember=current.get("waiting_for_ember", False),
                         ember_within_arm_reach=ember_reachable,
@@ -613,6 +654,10 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                                                          else "recent" if last_meal < 1350 else "a while ago"))
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     reply = giver.respond(instruction, json.dumps(evidence, ensure_ascii=False), schema)
+    if reply.get("offer_prop") and (not can_offer or reply.get("address") != "Ember"
+                                   or reply.get("prop") not in props - {"put down", "put on market counter"}
+                                   or any(reply.get(key) for key in ("visit", "outing", "carry", "food", "seek"))):
+        reply["offer_prop"] = False
     inviting_steps = (shared_outing and current.get("waiting_for_ember") and "Ember" in nearby
                       and reply.get("address") == "Ember" and reply.get("outing") != "stop")
     if reply.get("welcome") and not inviting_steps and not any(
@@ -669,22 +714,23 @@ def main():
         turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity, eaten)
         return prepare_turn(voice, prepared, turn)
 
-    witnessed_actions = ("handoff", "counter item", "tally posted", "cupboard item")
+    witnessed_actions = ("handoff", "counter item", "tally posted", "cupboard item", "received object")
 
-    def remember(event, content, *, from_memory=False):
+    def remember(event, content, *, from_memory=False, words="", events=()):
         witnesses = set(event["audience"])
         if event["kind"] in witnessed_actions:
             witnesses.add(event["who"])
             content = f"[Witnessed {content}]"
         for listener in witnesses:
             if listener in roles:
-                heard[listener].append((event["tick"], event["who"], content))
+                perceived = interpretation(words, event, listener, events) if words else content
+                heard[listener].append((event["tick"], event["who"], perceived))
                 if from_memory:
                     continue
                 ember_attempt = event["who"] == "Ember" and event["kind"] in (
-                    "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "approach")
+                    "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "approach", "received object")
                 if not (roles[listener].caregiver and ember_attempt and event["kind"] == "vocal"
-                        and not content.startswith("May have said: ")):
+                        and not perceived.startswith("May have said: ")):
                     urgent.add(listener)
                 if ember_attempt:
                     responses[listener] = max(responses.get(listener, -1), event["tick"])
@@ -710,7 +756,7 @@ def main():
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
                 if identity in visited_events or event["kind"] not in (
                         "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "approach", "handoff",
-                        "counter item", "tally posted", "cupboard item"):
+                        "counter item", "tally posted", "cupboard item", "received object"):
                     continue
                 if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):
                     try:
@@ -743,8 +789,10 @@ def main():
                     print(f"Resident hearing: {type(error).__name__}", flush=True)
                     words = ""
                 if words:
-                    print(f"Tick {event['tick']}, tentative hearing by {', '.join(event['audience'])}: {words}", flush=True)
-                remember(event, f"May have said: {words}" if words else event["content"])
+                    for name in event["audience"]:
+                        if name in roles:
+                            print(f"Tick {event['tick']}, {name}: {interpretation(words, event, name, local_events)}", flush=True)
+                remember(event, event["content"], words=words, events=local_events)
             listening = waiting
             tick = state["tick"]
             now = time()
@@ -780,7 +828,7 @@ def main():
                         submit(home, turn)
                         recent[name] = tick
                         prior[name].append({key: turn[key] for key in ("goal", "visit", "outing", "say", "seek", "carry", "food", "prop",
-                                                                      "lookAt", "reference_hand", "show_display", "compare_with",
+                                                                      "lookAt", "reference_hand", "show_display", "compare_with", "offer_prop",
                                                                       "tally_item", "tally_count")})
                         completed += 1
                         print(json.dumps({"tick":tick, **turn}, ensure_ascii=False), flush=True)

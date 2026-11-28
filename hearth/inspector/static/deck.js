@@ -227,7 +227,8 @@ async function loadMinecraft() {
         text("small",actor.plan ? `Plan · ${actor.plan.visit}` : ""));
       if (actor.felt) row.append(text("small",`Felt hunger ${Math.round(100*(actor.felt.hunger ?? actor.felt.discomfort))}% · Effort ${Math.round(100*actor.felt.exertion)}%`));
       if (actor.meal_errand) row.append(text("small",actor.meal_errand));
-      if (actor.object_in_hand) row.append(text("small",`Holding ${actor.object_in_hand}`));
+      if (actor.offering_object) row.append(text("small",`Holding out ${actor.offering_object} for Ember`));
+      else if (actor.object_in_hand) row.append(text("small",`Holding ${actor.object_in_hand}`));
       if (actor.shared_outing) row.append(text("small",`${actor.waiting_for_ember ? "Waiting for Ember" : "Out with Ember"} · ${actor.shared_outing}`));
       roster.append(row);
     }
@@ -528,7 +529,11 @@ function showReview(panel, review) {
     measure(panel,"Ember came closer on foot during an outing",review.outings.approaches.toLocaleString());
     measure(panel,"Mara acknowledged an approach with a touch",review.outings.approach_touches.toLocaleString());
   }
-  const cues = {point:"Mara pointed to", showed:"Mara showed", "showed display":"Mara showed",
+  if (review.mara.offered_and_spoke != null) {
+    measure(panel,"Mara held out an object and spoke",review.mara.offered_and_spoke.toLocaleString());
+    measure(panel,"Ember reached for and took an offered object",review.mara.objects_ember_took.toLocaleString());
+  }
+  const cues = {point:"Mara pointed to", showed:"Mara showed", "showed display":"Mara showed", "offered object":"Mara held out",
     "hand reference":"Ember held", "put down":"Mara set down"};
   if (review.mara.exchanges?.length) panel.append(text("h4","Recent exchanges"));
   for (const exchange of [...(review.mara.exchanges ?? [])].reverse()) {
