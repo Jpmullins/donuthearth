@@ -212,6 +212,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     meal = current.get("meal_errand")
+    failed_meal = current.get("recent_meal_failure", False)
     held = current.get("carrying_food")
     prop_in_hand = current.get("object_in_hand", "")
     ember_hand = current.get("ember_visible_object", "")
@@ -224,9 +225,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     props = reachable_props | pocketed | (set(objects) if actor.caregiver and ember_visible else set())
     if held and held not in objects:
         objects.append(held)
-    food = ["", "get a meal"]
+    food = [""] if failed_meal else ["", "get a meal"]
     food.extend(("eat", "set food down") if held else ("take food",))
-    if actor.caregiver and can_seek:
+    if actor.caregiver and can_seek and not failed_meal:
         food.append("get Ember a meal")
     if actor.caregiver and held and ember_reachable:
         food.append("feed Ember")
@@ -268,6 +269,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "If you can see what Ember is holding, you can address her and use reference_hand to name it very briefly. "
         "Leave prop empty for this, since Ember is the one holding the thing."
     )
+    if failed_meal and not meal:
+        instruction += (
+            " Your last meal search came back empty. Try a different route or ask someone who is here. "
+            "If Ember is holding food and you need some, you may ask her to share and give her time to try."
+        )
     if actor.caregiver:
         instruction += (
             " You and Ember live together at Mara's Home. She can make only very short efforts and needs you nearby. "
@@ -346,10 +352,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             instruction += " Your hunger is now severe and you have food in hand. Eat that portion now before continuing your plans."
         elif not held and not current.get("can_walk", True):
             instruction += " Your hunger has left you unable to walk. Ask someone within earshot to bring you food."
-        elif not meal:
+        elif "get a meal" in food:
             instruction += " Your hunger is now severe. Choose 'get a meal' while you can still walk."
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
                 "recent_route_failure": recent_route_failure,
+                "recent_meal_search_came_back_empty": failed_meal,
                 "nearby_people": nearby, "nearby_objects": objects, "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),

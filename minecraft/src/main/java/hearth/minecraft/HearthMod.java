@@ -646,7 +646,8 @@ public final class HearthMod implements ModInitializer {
         String name = actor.getName().getString();
         if (errands.containsKey(name)) return;
         var options = new java.util.ArrayList<Pantry>();
-        for (String site : java.util.List.of("Mara's Home", "Square", "Kitchen", "Market", "Bakery", "School", "Library", "Garden", "Workshop")) {
+        for (String site : java.util.List.of("Mara's Home", "Square", "Kitchen", "Market", "Bakery", "Orchard",
+                                            "School", "Library", "Garden", "Workshop")) {
             Place place = places.get(site);
             if (place == null) continue;
             for (int[] cupboard : place.containers()) {
@@ -1319,6 +1320,10 @@ public final class HearthMod implements ModInitializer {
                 if (!person.has("recent_route_failure") && occurrence.kind().equals("walk")
                         && occurrence.content().startsWith("Route unavailable to ")) {
                     person.addProperty("recent_route_failure", occurrence.content());
+                }
+                if (age <= 400 && occurrence.kind().equals("care")
+                        && occurrence.content().equals("Could not find food in the reachable pantries.")) {
+                    person.addProperty("recent_meal_failure", true);
                 }
                 if (age <= 450 && !person.has("recent_presentation") && (occurrence.kind().equals("showed")
                         || occurrence.kind().equals("show missed"))) {
