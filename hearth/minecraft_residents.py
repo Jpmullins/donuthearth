@@ -11,7 +11,7 @@ from io import BytesIO
 import json
 import math
 from pathlib import Path
-from time import sleep
+from time import sleep, time
 from uuid import uuid4
 import wave
 
@@ -43,6 +43,20 @@ def submit(home, message, prefix="turn"):
     if not inbox.is_dir():
         raise FileNotFoundError("The Hearth Minecraft mod is offline")
     write_atomic(inbox / f"{prefix}-{uuid4().hex}.json", message)
+
+
+def prepare_turn(teacher, folder, turn):
+    line = turn["say"].strip()
+    if not line:
+        return turn
+    try:
+        spoken = teacher(turn["resident"], line)
+    except (OSError, RuntimeError, ValueError, WebSocketException) as failure:
+        print(f"Resident voice {turn['resident']}: {type(failure).__name__}", flush=True)
+        return {**turn, "say": ""}
+    ticket = uuid4().hex
+    (folder / f"{ticket}.wav").write_bytes(spoken)
+    return {**turn, "say": line, "audio": ticket}
 
 
 def spatial_audio(mono_wav, source, ear):
@@ -98,6 +112,7 @@ class HearthAir:
         key = blake2b(json.dumps(event, sort_keys=True).encode(), digest_size=16).hexdigest()
         if key in self.heard or event["tick"] <= self.old_tick:
             return False
+        prepared = None
         if voice:
             name = event.get("voice", "")
             if not name or any(ch not in "0123456789-" for ch in name):
@@ -115,6 +130,13 @@ class HearthAir:
             stage = self.home / "vocal.tmp"
             stage.write_bytes(encoded)
             stage.replace(self.home / "vocal.wav")
+        elif ticket := event.get("voice"):
+            if len(ticket) != 32 or any(ch not in "0123456789abcdef" for ch in ticket):
+                return False
+            prepared = self.home / "prepared" / f"{ticket}.wav"
+            if not prepared.is_file():
+                return False
+            encoded = prepared.read_bytes()
         else:
             job = self.synthesis.get(key)
             if job is None:
@@ -134,6 +156,8 @@ class HearthAir:
             self.send(encoded, event, voice)
         self.heard.append(key)
         write_atomic(self.receipts, {"through": self.old_tick, "events": list(self.heard)})
+        if prepared is not None:
+            prepared.unlink(missing_ok=True)
         if voice:
             bands.unlink(missing_ok=True)
         return True
@@ -156,7 +180,7 @@ class HearthAir:
             expired.with_suffix(".self").unlink(missing_ok=True)
 
 
-def decision(giver, actor, current, town, heard, prior, weather):
+def decision(giver, actor, current, town, heard, prior, weather, recent_response=False):
     known = sorted({place["name"] for place in town["places"]})
     objects = current.get("nearby_objects", [])[:18]
     nearby = current.get("nearby_people", [])
@@ -165,6 +189,8 @@ def decision(giver, actor, current, town, heard, prior, weather):
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     meal = current.get("meal_errand")
     held = current.get("carrying_food")
+    if held and held not in objects:
+        objects.append(held)
     food = ["", "get a meal"]
     food.extend(("eat", "set food down") if held else ("take food",))
     if actor.caregiver and can_seek:
@@ -183,6 +209,8 @@ def decision(giver, actor, current, town, heard, prior, weather):
         "note": {"type": "string", "maxLength": 57},
         "carry": {"type": "string", "enum": ["", "pick up", "set down"] if actor.caregiver and "Ember" in nearby else [""]},
         "food": {"type": "string", "enum": food},
+        "encourage": {"type": "boolean", "enum": [False, True] if actor.caregiver and recent_response else [False]},
+        "welcome": {"type": "boolean", "enum": [False, True] if actor.caregiver and ember_visible else [False]},
     }
     instruction = (
         f"You are {actor.name}, a resident of Hearth. {actor.personality} Your long-term aim is {actor.aim} "
@@ -203,12 +231,21 @@ def decision(giver, actor, current, town, heard, prior, weather):
         instruction += (
             " You take care of Ember. When she asks to go somewhere or play, weigh her request and respond to it "
             "before settling on an agenda item. If she's close you may carry her to share a visit. "
-            "Point to something actually in view and talk about it. Invite her to choose, compare, or try something. "
+            "When you are together, often show one actual object in your hand or point to one she can see. "
+            "Say only its familiar name, such as 'Apple' for a real apple, or two or three words such as 'More apple'. "
+            "Keep the object there and wait a few seconds for her to look, reach, move or make a sound. "
+            "Choose welcome when inviting her to try, so you stay attentive and can gently respond to her next attempt. "
+            "Repeat the word on later encounters with the same kind of thing. Use different objects and actions across the day. "
+            "Talk normally with other adults and lengthen exchanges with Ember when her own responses become more definite. "
+            "When she tries to echo you or take a vocal turn, acknowledge the attempt warmly even if the sound is unclear. "
+            "When she turns, approaches or reaches in response, acknowledge her. Choose encourage with a short reply "
+            "when close enough to give her a gentle touch after a real attempt. When there is no response, pause or make it easier. "
             "Her tone, pace, and gestures can tell you something, and you can ask a brief question if uncertain."
             " If you lose sight of Ember, you are separated, even if your previous plan involved her. Search where "
             "you last saw her using seek when available, or visit a likely place to look. If Ember is visible but "
             "out of speaking or offering distance, approach with seek before trying to continue an outing with her. "
-            "When a real sign or note would help, give her time to look at it."
+            "Sometimes write just the word for something you are showing on a real local board and help her look at it. "
+            "When she can find the objects herself, try a choice or a short count with real objects. "
             " She is learning how to eat and get food on her own. Offer to feed her directly when she needs help "
             "and is within reach. Offer food at mealtimes or if you haven't seen her eat for a while. "
             " 'get Ember a meal' lets you go to a pantry, take a real portion, return to where you saw her, and offer it "
@@ -257,6 +294,8 @@ def main():
     args = parser.parse_args()
     home = args.server / "config/hearth"
     atlas = read(home / "atlas.json")
+    prepared = home / "prepared"
+    prepared.mkdir(exist_ok=True)
     giver = OpenAICaregiver(key_file=args.key)
     roles = {person.name: person for person in PEOPLE}
     heard = {name: deque(maxlen=8) for name in roles}
@@ -264,6 +303,7 @@ def main():
     recent = {}
     pending = {}
     urgent = set()
+    responses = {}
     visited_events = deque(maxlen=256)
     completed = 0
     torch.set_num_threads(2)
@@ -272,9 +312,15 @@ def main():
             return hear_caregiver(args.teacher_voice, line.encode())
     else:
         voice = ResidentVoice(args.key)
+
+    def resident_turn(actor, resident, heard_here, remembered, dated, response):
+        turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response)
+        return prepare_turn(voice, prepared, turn)
+
     with (ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-resident") as pool,
           ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-voice") as speakers):
         air = HearthAir(home, args.microphone, voice, speakers)
+        cleared = 0.0
         while args.turns is None or completed < args.turns:
             try:
                 state = read(home / "observer.json")
@@ -283,7 +329,7 @@ def main():
                 continue
             for event in state.get("events", []):
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
-                if identity in visited_events or event["kind"] not in ("speech", "vocal", "gesture"):
+                if identity in visited_events or event["kind"] not in ("speech", "vocal", "gesture", "attention"):
                     continue
                 if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):
                     try:
@@ -301,7 +347,15 @@ def main():
                     if listener in roles:
                         heard[listener].append((event["who"], event["content"]))
                         urgent.add(listener)
+                        if event["who"] == "Ember" and event["kind"] in ("vocal", "gesture", "attention"):
+                            responses[listener] = event["tick"]
             tick = state["tick"]
+            now = time()
+            if not state["paused"] and now - cleared >= 300:
+                for clip in prepared.glob("*.wav"):
+                    if now - clip.stat().st_mtime > 3600:
+                        clip.unlink(missing_ok=True)
+                cleared = now
             dated = {**notices_for(state), "phase": state["phase"], "season": state["season"]}
             for resident in state["residents"]:
                 name = resident["name"]
@@ -322,9 +376,12 @@ def main():
                         del pending[name]
                 if state["paused"] or (args.turns is not None and completed + len(pending) >= args.turns):
                     continue
-                if name not in recent or tick - recent[name] >= 350 or name in urgent:
-                    pending[name] = pool.submit(decision, giver, roles[name], resident, atlas, tuple(heard[name]),
-                                                tuple(prior[name]), dated)
+                together = roles[name].caregiver and "Ember" in resident.get("nearby_people", [])
+                interval = 100 if together else 350
+                if name not in recent or tick - recent[name] >= interval or name in urgent:
+                    response = tick - responses.get(name, -1000) <= 100
+                    pending[name] = pool.submit(resident_turn, roles[name], resident, tuple(heard[name]),
+                                                tuple(prior[name]), dated, response)
                     recent[name] = tick
                     urgent.discard(name)
             sleep(0.5)

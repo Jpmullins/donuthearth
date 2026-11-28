@@ -10,6 +10,7 @@ from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 import json
+from math import isfinite
 from pathlib import Path
 import re
 import secrets
@@ -123,6 +124,15 @@ def handler(services, access, runs):
                         except (OSError, json.JSONDecodeError):
                             latest = {}
                         sensed = {key:latest[key] for key in ("body","frame","world_tick","text","heard_sequence") if key in latest}
+                        stamina = None
+                        if len(sensed.get("body", [])) >= 9:
+                            fatigue = sensed["body"][8]
+                            try:
+                                capacity = float((embodied / "conditioning.txt").read_text())
+                                if isfinite(capacity) and capacity > 0:
+                                    stamina = {"capacity": capacity, "remaining": capacity * (1 - fatigue)}
+                            except (OSError, ValueError):
+                                pass
                         try:
                             capture = json.loads((embodied / "capture.json").read_text())
                         except (OSError, json.JSONDecodeError):
@@ -132,7 +142,7 @@ def handler(services, access, runs):
                         except (OSError, json.JSONDecodeError):
                             learning = None
                         self.json({"state":world,"atlas":atlas,"senses":sensed,"capture":capture,"learner":learning,
-                                   "vocal": (minecraft / "vocal.wav").is_file()})
+                                   "vocal": (minecraft / "vocal.wav").is_file(), "stamina": stamina})
                     except (OSError, json.JSONDecodeError):
                         self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "The Hearth Minecraft observer is offline")
             elif self.path == "/api/minecraft/view":

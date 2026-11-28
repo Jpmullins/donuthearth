@@ -84,6 +84,9 @@ public final class HearthMod implements ModInitializer {
     private long lastVocalSequence = -1;
     private long lastReachTick = -60;
     private long maraLastFedEmber = -1;
+    private long lastEncouragedResponse = -1;
+    private long maraWelcomesUntil = -1;
+    private SharedAttention sharedAttention;
     private final Map<String, Meal> errands = new HashMap<>();
 
     record Place(String name, int[] bounds, int[] door, int[] notice, boolean rooms, int[][] containers,
@@ -92,8 +95,10 @@ public final class HearthMod implements ModInitializer {
     record Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
                  String voice) {}
     record Order(String resident, String goal, String visit, String say, String carry, String lookAt, String note,
-                 String food, String address, boolean seek) {}
-    record Dialogue(String line, Place next, long deadline, long leaveAfter) {}
+                 String food, String address, boolean seek, boolean encourage, boolean welcome, String audio) {}
+    record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
+                    boolean welcome, String audio) {}
+    record SharedAttention(DisplayEntity.ItemDisplayEntity item, double distance, boolean alreadyFacing, long until) {}
     record Clock(String operation, float rate) {}
     record Pantry(String place, BlockPos cupboard) {}
     static final class Meal {
@@ -129,6 +134,7 @@ public final class HearthMod implements ModInitializer {
             }
         });
         PayloadTypeRegistry.playC2S().register(VocalPulse.ID, VocalPulse.CODEC);
+        PayloadTypeRegistry.playS2C().register(ComfortPulse.ID, ComfortPulse.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(VocalPulse.ID, (pulse, context) -> vocalize(context.player(), pulse));
         ServerTickEvents.END_SERVER_TICK.register(this::update);
         PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, data) -> {
@@ -150,6 +156,9 @@ public final class HearthMod implements ModInitializer {
                 String name = resident.getName().getString();
                 keep(new Event(tick, "Ember", "gesture", "Reached toward " + name + ".", position(player.getEyePos()),
                                new String[] {name}, null, null));
+                if (tick <= maraWelcomesUntil && name.equals("Mara") && player instanceof ServerPlayerEntity ember) {
+                    encourage((ServerWorld)world, resident, ember);
+                }
             }
             return ActionResult.SUCCESS;
         });
@@ -188,7 +197,8 @@ public final class HearthMod implements ModInitializer {
                     .then(CommandManager.argument("resident", StringArgumentType.word())
                         .then(CommandManager.argument("place", StringArgumentType.greedyString()).executes(context ->
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
-                                "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false)) ? 1 : 0))))));
+                                "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
+                                false, false, null)) ? 1 : 0))))));
     }
 
     private void readAtlas() {
@@ -262,6 +272,7 @@ public final class HearthMod implements ModInitializer {
                     }
                 }
                 continueDialogues(world, ember);
+                observeSharedAttention(world, ember);
             }
             snapshot(server);
         } catch (IOException failure) {
@@ -335,14 +346,61 @@ public final class HearthMod implements ModInitializer {
                 dialogues.remove(name);
             } else if (turn.leaveAfter() == 0 && canHear(speaker, ember)) {
                 if (!errands.containsKey(name)) speaker.getNavigation().stop();
-                event(world, speaker, "speech", turn.line());
-                dialogues.put(name, new Dialogue(turn.line(),turn.next(),turn.deadline(),now+20+2*turn.line().length()));
+                if (turn.encourage()) encourage(world, speaker, ember);
+                if (turn.welcome() && name.equals("Mara")) maraWelcomesUntil = now + 100;
+                point(world, speaker, turn.referent(), ember);
+                event(world, speaker, "speech", turn.line(), turn.audio());
+                dialogues.put(name, new Dialogue(turn.line(), turn.next(), turn.deadline(),
+                    now + 20 + 2 * turn.line().length(), null, false, false, null));
                 if (name.equals("Mara") && turn.next() != null) maraSearchingUntil = 0;
             } else if (turn.leaveAfter() != 0 && now >= turn.leaveAfter()) {
                 if (turn.next() != null && !errands.containsKey(name)) walk(world,speaker,turn.next());
                 dialogues.remove(name);
             }
         }
+    }
+
+    private void encourage(ServerWorld world, HearthResident speaker, ServerPlayerEntity ember) {
+        if (!speaker.getName().getString().equals("Mara") || !withinFeedingReach(speaker, ember)
+                || !ServerPlayNetworking.canSend(ember, ComfortPulse.ID)) return;
+        var recent = events.descendingIterator();
+        while (recent.hasNext()) {
+            Event response = recent.next();
+            if (response.tick() <= lastEncouragedResponse || world.getTime() - response.tick() > 120) break;
+            if (response.who().equals("Ember") && java.util.List.of("attention", "gesture", "vocal").contains(response.kind())
+                    && java.util.Arrays.asList(response.audience()).contains("Mara")) {
+                lastEncouragedResponse = response.tick();
+                speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
+                speaker.swingHand(Hand.MAIN_HAND);
+                ServerPlayNetworking.send(ember, new ComfortPulse());
+                event(world, speaker, "care", "Gave Ember a reassuring touch.");
+                return;
+            }
+        }
+    }
+
+    private static boolean faces(ServerPlayerEntity ember, Vec3d item) {
+        Vec3d direction = item.subtract(ember.getEyePos()).normalize();
+        return ember.getRotationVec(1).dotProduct(direction) >= 0.965;
+    }
+
+    private void observeSharedAttention(ServerWorld world, ServerPlayerEntity ember) {
+        if (sharedAttention == null) return;
+        var moment = sharedAttention;
+        if (ember == null || world.getTime() > moment.until() || moment.item().isRemoved()) {
+            sharedAttention = null;
+            return;
+        }
+        HearthResident mara = residents(world).get("Mara");
+        if (mara == null || !canHear(mara, ember) || !ember.canSee(moment.item())) return;
+        boolean facing = faces(ember, moment.item().getPos());
+        boolean closer = ember.getVehicle() == null && ember.distanceTo(moment.item()) <= moment.distance() - 0.7;
+        if (!facing || (moment.alreadyFacing() && !closer)) return;
+        String name = moment.item().getItemStack().getName().getString();
+        keep(new Event(world.getTime(), "Ember", "attention", (closer ? "Moved toward " : "Turned to look at ") + name + ".",
+            position(ember.getEyePos()), new String[]{"Mara"}, null, null));
+        if (world.getTime() <= maraWelcomesUntil) encourage(world, mara, ember);
+        sharedAttention = null;
     }
 
     private static boolean canHear(HearthResident person, ServerPlayerEntity listener) {
@@ -571,45 +629,12 @@ public final class HearthMod implements ModInitializer {
             }
         }
         if (!onErrand) useFood(world, resident, ember, order.food());
-        Place pointing = places.get(order.lookAt());
-        if (pointing != null) {
-            int[] marker = pointing.notice();
-            Vec3d toward = new Vec3d(marker[0] + 0.5, marker[1] + 0.5, marker[2] + 0.5);
-            if (resident.squaredDistanceTo(toward) <= 144) {
-                resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, toward);
-                resident.swingHand(Hand.MAIN_HAND);
-                event(world, resident, "point", pointing.name());
-            }
-        } else if (order.lookAt() != null && !order.lookAt().isBlank()) {
-            for (var display : exhibits(world, resident)) {
-                if (display.getItemStack().getName().getString().equals(order.lookAt())) {
-                    resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, display.getPos());
-                    resident.swingHand(Hand.MAIN_HAND);
-                    event(world, resident, "point", order.lookAt());
-                    break;
-                }
-            }
-        }
+        if (!addressed) point(world, resident, order.lookAt(), null);
         String posted = shortText(order.note(), 57);
-        if (!posted.isEmpty()) {
-            for (Place site : places.values()) {
-                int[] mark = site.notice();
-                if (resident.squaredDistanceTo(mark[0] + 0.5, mark[1], mark[2] + 0.5) <= 16 &&
-                        world.getBlockEntity(new BlockPos(mark[0], mark[1], mark[2])) instanceof SignBlockEntity board) {
-                    var writing = board.getFrontText();
-                    for (int row = 1; row < 4; row++) {
-                        int from = Math.min(posted.length(), (row - 1) * 19);
-                        int to = Math.min(posted.length(), row * 19);
-                        writing = writing.withMessage(row, Text.literal(posted.substring(from, to)));
-                    }
-                    board.setText(writing, true);
-                    event(world, resident, "note", posted);
-                    break;
-                }
-            }
-        }
+        if (!posted.isEmpty()) postNote(world, resident, posted);
         if (addressed) {
-            dialogues.put(order.resident(),new Dialogue(spoken,place,world.getTime()+500,0));
+            dialogues.put(order.resident(), new Dialogue(spoken, place, world.getTime() + 500, 0,
+                order.lookAt(), order.encourage(), order.welcome(), order.audio()));
             if (canHear(resident,ember) && !onErrand) resident.getNavigation().stop();
             else if (!seeking && !onErrand) {
                 var recalled = events.descendingIterator();
@@ -623,7 +648,7 @@ public final class HearthMod implements ModInitializer {
                 }
             }
         } else if (!spoken.isEmpty()) {
-            event(world, resident, "speech", spoken);
+            event(world, resident, "speech", spoken, order.audio());
             for (ServerPlayerEntity listener : world.getPlayers()) {
                 if (!publicName(listener).equals("Ember") && resident.squaredDistanceTo(listener) <= 49
                         && resident.canSee(listener)) {
@@ -632,6 +657,53 @@ public final class HearthMod implements ModInitializer {
             }
         }
         return true;
+    }
+
+    private void point(ServerWorld world, HearthResident resident, String target, ServerPlayerEntity listener) {
+        if (target == null || target.isBlank()) return;
+        Place pointing = places.get(target);
+        if (pointing != null) {
+            int[] marker = pointing.notice();
+            Vec3d toward = new Vec3d(marker[0] + 0.5, marker[1] + 0.5, marker[2] + 0.5);
+            if (resident.squaredDistanceTo(toward) <= 144) {
+                resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, toward);
+                resident.swingHand(Hand.MAIN_HAND);
+                event(world, resident, "point", pointing.name());
+            }
+        } else if (!resident.getMainHandStack().isEmpty() && resident.getMainHandStack().getName().getString().equals(target)) {
+            resident.swingHand(Hand.MAIN_HAND);
+            event(world, resident, "point", target);
+        } else {
+            for (var display : exhibits(world, resident)) {
+                if (!display.getItemStack().getName().getString().equals(target)) continue;
+                resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, display.getPos());
+                resident.swingHand(Hand.MAIN_HAND);
+                event(world, resident, "point", target);
+                if (listener != null && resident.getName().getString().equals("Mara") && listener.distanceTo(display) <= 9) {
+                    sharedAttention = new SharedAttention(display, listener.distanceTo(display),
+                        faces(listener, display.getPos()), world.getTime() + 100);
+                }
+                break;
+            }
+        }
+    }
+
+    private void postNote(ServerWorld world, HearthResident resident, String posted) {
+        for (Place site : places.values()) {
+            int[] mark = site.notice();
+            if (resident.squaredDistanceTo(mark[0] + 0.5, mark[1], mark[2] + 0.5) <= 16 &&
+                    world.getBlockEntity(new BlockPos(mark[0], mark[1], mark[2])) instanceof SignBlockEntity board) {
+                var writing = board.getFrontText();
+                for (int row = 1; row < 4; row++) {
+                    int from = Math.min(posted.length(), (row - 1) * 19);
+                    int to = Math.min(posted.length(), row * 19);
+                    writing = writing.withMessage(row, Text.literal(posted.substring(from, to)));
+                }
+                board.setText(writing, true);
+                event(world, resident, "note", posted);
+                break;
+            }
+        }
     }
 
     private void useFood(ServerWorld world, HearthResident resident, ServerPlayerEntity learner, String option) {
@@ -728,6 +800,10 @@ public final class HearthMod implements ModInitializer {
     }
 
     private void event(ServerWorld world, HearthResident source, String kind, String content) {
+        event(world, source, kind, content, null);
+    }
+
+    private void event(ServerWorld world, HearthResident source, String kind, String content, String audio) {
         var players = world.getPlayers().stream().filter(listener -> source.squaredDistanceTo(listener) <= 49
             && source.canSee(listener)).map(this::publicName);
         var people = residents(world).values().stream().filter(listener -> listener != source
@@ -736,7 +812,7 @@ public final class HearthMod implements ModInitializer {
         ServerPlayerEntity ember = world.getServer().getPlayerManager().getPlayer(learner);
         double[] ear = kind.equals("speech") && canHear(source,ember) ?
             new double[] {ember.getX(),ember.getEyeY(),ember.getZ(),ember.getYaw()} : null;
-        keep(new Event(world.getTime(), source.getName().getString(), kind, content, position(source.getEyePos()), hearers, ear, null));
+        keep(new Event(world.getTime(), source.getName().getString(), kind, content, position(source.getEyePos()), hearers, ear, audio));
     }
 
     private void vocalize(ServerPlayerEntity source, VocalPulse pulse) {
@@ -763,6 +839,10 @@ public final class HearthMod implements ModInitializer {
             .map(resident -> resident.getName().getString()).toArray(String[]::new);
         double[] ear = {source.getX(), source.getEyeY(), source.getZ(), source.getYaw()};
         keep(new Event(tick, "Ember", "vocal", "Ember made a sound.", position(source.getEyePos()), audience, ear, voice));
+        if (tick <= maraWelcomesUntil && java.util.Arrays.asList(audience).contains("Mara")) {
+            HearthResident mara = residents(world).get("Mara");
+            if (mara != null) encourage(world, mara, source);
+        }
     }
 
     private void keep(Event encounter) {

@@ -16,9 +16,10 @@ import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.option.Perspective;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.block.entity.SignBlockEntity;
-import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,7 +46,10 @@ public final class HearthClient implements ClientModInitializer {
     private Path home;
     private int age;
     private int holding;
+    private int strideHolding;
     private double sensation;
+    private double comfort;
+    private final Stamina stamina = new Stamina();
     private long newestCommand = -1;
     private long latestSound = -1;
     private long newestVoice = -1;
@@ -64,11 +68,16 @@ public final class HearthClient implements ClientModInitializer {
         home = FabricLoader.getInstance().getConfigDir().resolve("hearth-agent");
         try {
             Files.createDirectories(home);
+            Path fitness = home.resolve("conditioning.txt");
+            if (Files.isRegularFile(fitness)) stamina.restoreCapacity(Double.parseDouble(Files.readString(fitness)));
+        } catch (NumberFormatException failure) {
+            LOGGER.warn("Could not read Hearth conditioning, using the starting reserve");
         } catch (IOException failure) {
             LOGGER.error("Could not create the Hearth body exchange", failure);
             return;
         }
         enabled = this;
+        ClientPlayNetworking.registerGlobalReceiver(ComfortPulse.ID, (pulse, context) -> comfort = 1);
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
 
@@ -87,12 +96,26 @@ public final class HearthClient implements ClientModInitializer {
         client.options.hudHidden = true;
         client.options.setPerspective(Perspective.FIRST_PERSON);
         if (holding > 0 && --holding == 0) release(client);
+        if (strideHolding > 0 && --strideHolding == 0) releaseStride(client);
         try {
+            var gait = client.player.getVelocity();
+            var options = client.options;
+            boolean legEffort = options.forwardKey.isPressed() || options.backKey.isPressed() || options.leftKey.isPressed()
+                || options.rightKey.isPressed() || options.jumpKey.isPressed();
+            stamina.tick(gait.x, gait.z, legEffort && !client.player.hasVehicle(), client.player.horizontalCollision,
+                client.player.isOnGround(), client.world.getTime());
             readEffort(client);
             if (age % 4 == 0) readVoice(client);
             float depletion = MathHelper.clamp((18.0f - client.player.getHungerManager().getFoodLevel()) / 16.0f, 0, 1);
             sensation += 0.08 * (depletion - sensation);
+            comfort *= 0.94;
+            if (comfort < 0.01) comfort = 0;
             if (++age % 20 == 0) profile();
+            if (age % 100 == 0) {
+                Path stage = home.resolve("conditioning.tmp");
+                Files.writeString(stage, Double.toString(stamina.capacity()));
+                Files.move(stage, home.resolve("conditioning.txt"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException | RuntimeException failure) {
             if (age % 100 == 0) LOGGER.warn("Hearth body exchange paused: {}", failure.getMessage());
         }
@@ -141,16 +164,26 @@ public final class HearthClient implements ClientModInitializer {
         var options = client.options;
         client.player.setYaw(client.player.getYaw() + MathHelper.clamp(effort.yaw(), -18, 18));
         client.player.setPitch(MathHelper.clamp(client.player.getPitch() + MathHelper.clamp(effort.pitch(), -14, 14), -80, 80));
-        boolean canMove = client.player.getHungerManager().getFoodLevel() > 0;
+        boolean canMove = client.player.getHungerManager().getFoodLevel() > 0 && stamina.canMove();
         options.forwardKey.setPressed(canMove && effort.forward());
         options.backKey.setPressed(canMove && effort.backward());
         options.leftKey.setPressed(canMove && effort.left());
         options.rightKey.setPressed(canMove && effort.right());
         options.jumpKey.setPressed(canMove && effort.jump());
+        strideHolding = Math.min(stamina.effortTicks(), Math.max(1, effort.ticks()));
         options.sneakKey.setPressed(effort.crouch());
         options.useKey.setPressed(effort.reach());
         options.attackKey.setPressed(effort.touch());
         holding = Math.max(1, Math.min(8, effort.ticks()));
+    }
+
+    private static void releaseStride(MinecraftClient client) {
+        var options = client.options;
+        options.forwardKey.setPressed(false);
+        options.backKey.setPressed(false);
+        options.leftKey.setPressed(false);
+        options.rightKey.setPressed(false);
+        options.jumpKey.setPressed(false);
     }
 
     private void readVoice(MinecraftClient client) throws IOException {
@@ -194,6 +227,8 @@ public final class HearthClient implements ClientModInitializer {
             player.horizontalCollision ? 1 : 0,
             player.hasVehicle() ? 1 : 0,
             sensation,
+            comfort,
+            stamina.fatigue(),
         }));
         BufferedImage light = senses ? new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB) : null;
         try (var image = ScreenshotRecorder.takeScreenshot(client.getFramebuffer())) {
@@ -227,9 +262,8 @@ public final class HearthClient implements ClientModInitializer {
             }
             message.addProperty("heard_sequence",latestSound);
         }
-        HitResult gaze = player.raycast(4.0, fraction, false);
-        if (gaze instanceof BlockHitResult hit && gaze.getType() == HitResult.Type.BLOCK
-                && client.world.getBlockEntity(hit.getBlockPos()) instanceof SignBlockEntity board) {
+        SignBlockEntity board = visibleSign(client, fraction);
+        if (board != null) {
             var ink = board.isPlayerFacingFront(player) ? board.getFrontText() : board.getBackText();
             StringBuilder writing = new StringBuilder();
             for (int line=0; line<4; line++) {
@@ -242,5 +276,20 @@ public final class HearthClient implements ClientModInitializer {
         Path stage = home.resolve("sense.tmp");
         Files.writeString(stage, HearthMod.JSON.toJson(message));
         Files.move(stage, home.resolve("sense.json"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static SignBlockEntity visibleSign(MinecraftClient client, float fraction) {
+        var player = client.player;
+        Vec3d eye = player.getCameraPosVec(fraction);
+        for (int pitch : new int[]{0, -5, 5}) {
+            for (int yaw : new int[]{0, -5, 5}) {
+                Vec3d sight = Vec3d.fromPolar(player.getPitch() + pitch, player.getYaw() + yaw);
+                var hit = client.world.raycast(new RaycastContext(eye, eye.add(sight.multiply(5.5)),
+                    RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player));
+                if (hit.getType() == HitResult.Type.BLOCK
+                        && client.world.getBlockEntity(hit.getBlockPos()) instanceof SignBlockEntity board) return board;
+            }
+        }
+        return null;
     }
 }

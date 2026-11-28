@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
+from datetime import datetime, timezone
+import fcntl
 import json
 from pathlib import Path
+from shutil import copy2
 
 from .town import PLACES
 from .town_content import AGENDAS, DISTRICTS, KINDS, ROOM_STOCK, WIDE_SIZE
@@ -58,9 +61,9 @@ def setblock(x, y, z, block):
     return f"setblock {x} {y} {z} {block}"
 
 
-def sign(x, z, title, subtitle=""):
+def sign(x, z, title, subtitle="", *, rotation=0):
     messages = ",".join(snbt_text(line) for line in (title, subtitle, "", ""))
-    return setblock(x, FLOOR + 1, z, f"minecraft:oak_sign[rotation=0]{{front_text:{{messages:[{messages}]}}}}")
+    return setblock(x, FLOOR + 1, z, f"minecraft:oak_sign[rotation={rotation}]{{front_text:{{messages:[{messages}]}}}}")
 
 
 def box(bounds):
@@ -70,6 +73,13 @@ def box(bounds):
 
 def asset(kind):
     return "minecraft:" + VANILLA.get(kind.name, VANILLA[kind.family])
+
+
+def exhibit(kind, x, z, style, site):
+    return [setblock(x, FLOOR + 1, z, f"minecraft:{style}_slab"),
+            f'summon minecraft:item_display {x+.5} {FLOOR+1.75} {z+.5} '
+            f'{{Tags:["hearth_display","hearth_at_{key(site)}"],'
+            f'item:{{id:"{asset(kind)}",count:1,components:{{"minecraft:custom_name":{snbt_text(kind.name)}}}}}}}']
 
 
 def stock(families, amount, phase):
@@ -116,12 +126,7 @@ def household(location, board, families, enclosed, number):
     for i,item in enumerate(gather):
         sx = x0 + 2 + i
         sz = z0 + 5
-        commands.append(setblock(sx,FLOOR+1,sz,f"minecraft:{style}_slab"))
-        commands.append(
-            f'summon minecraft:item_display {sx+.5} {FLOOR+1.75} {sz+.5} '
-            f'{{Tags:["hearth_display","hearth_at_{key(location.name)}"],'
-            f'item:{{id:"{asset(item)}",count:1,components:{{"minecraft:custom_name":{snbt_text(item.name)}}}}}}}'
-        )
+        commands.extend(exhibit(item, sx, sz, style, location.name))
     return commands, {"name":location.name, "bounds":[x0,z0,x1,z1], "door":[door_x,FLOOR+1,door_z],
                       "notice":[board[0],FLOOR+1,board[1]], "rooms":enclosed, "containers":containers,
                       "original_stock": [item.name for item in gather]}
@@ -231,6 +236,10 @@ def export(root):
     portions = ",".join(f'{{Slot:{index}b,id:"minecraft:bread",count:1}}' for index in range(8))
     square = [sign(31,20,"Hearth","Town square"), sign(31,22,"Calendar"), setblock(28,65,20,"minecraft:air"),
               setblock(28,65,20,f'minecraft:barrel[facing=up]{{Items:[{portions}]}}'),
+              *exhibit(KINDS["red apple"], 29, 21, "oak", "Square"),
+              *exhibit(KINDS["green apple"], 28, 21, "oak", "Square"),
+              *exhibit(KINDS["rye loaf"], 30, 21, "oak", "Square"),
+              sign(29, 22, "Apple", rotation=8), sign(30, 22, "Bread", rotation=8),
               "difficulty easy"]
     (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
     (functions / "paths.mcfunction").write_text("\n".join(paths(width,height))+"\n")
@@ -240,7 +249,7 @@ def export(root):
     init = (
         "gamerule doMobSpawning false", "gamerule fallDamage false", "gamerule fireDamage false",
         "gamerule drowningDamage false", "gamerule mobGriefing false", "difficulty easy",
-        "setworldspawn 30 65 18",
+        "gamerule spawnRadius 0", "setworldspawn 30 65 18",
         f"forceload add {-VERGE} {-VERGE} {width + VERGE - 1} {height + VERGE - 1}",
         "schedule function hearth:construct 4s replace",
     )
@@ -261,10 +270,50 @@ def export(root):
     return overview
 
 
+def archive_life(root: Path, client: Path, learner: Path) -> Path:
+    """Move all per-life data aside while keeping the assembled Minecraft runtimes."""
+    existing_world = root / "world"
+    lock_path = existing_world / "session.lock"
+    if lock_path.is_file():
+        with lock_path.open("r+b") as lock:
+            try:
+                fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as running:
+                raise ValueError("Stop the Minecraft server before starting a fresh Hearth") from running
+
+    archive = root.parent / "hearth-lives" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    archive.mkdir(parents=True)
+    moved = []
+    try:
+        for source, name in ((existing_world, "world"), (root / "config/hearth", "hearth"),
+                             (client, "body"), (learner, "learner")):
+            if source.exists():
+                destination = archive / name
+                source.rename(destination)
+                moved.append((source, destination))
+        capture = archive / "body/capture.json"
+        if capture.is_file():
+            client.mkdir(parents=True, exist_ok=True)
+            copy2(capture, client / "capture.json")
+    except OSError:
+        for source, destination in reversed(moved):
+            destination.rename(source)
+        raise
+    return archive
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("world",type=Path)
+    parser.add_argument("--fresh-life", nargs=2, type=Path, metavar=("CLIENT_BODY", "LEARNER"),
+                        help="Archive the prior world, learner, and body data before generating a new Hearth")
     args = parser.parse_args()
+    if args.fresh_life:
+        try:
+            archive = archive_life(args.world, *args.fresh_life)
+        except ValueError as error:
+            parser.error(str(error))
+        print(f"Archived the prior life at {archive}")
     atlas = export(args.world)
     print(f"{len(atlas['places'])} places, {atlas['storage_items']:,} individually stocked items, {atlas['kinds']} kinds")
 

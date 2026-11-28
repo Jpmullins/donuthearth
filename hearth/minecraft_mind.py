@@ -16,6 +16,8 @@ CONTEXT = 24
 PRINT_BYTES = 96
 MODALITIES = ("light", "body", "air", "ink")
 HORIZONS = ((1, 2, 3), (5, 6, 7, 8))
+BODY_CHANNELS = 9
+HUNGER, COMFORT, FATIGUE = 6, 7, 8
 
 
 def motor_bits(drive: Tensor) -> Tensor:
@@ -42,7 +44,7 @@ class Senses(nn.Module):
             nn.Conv2d(48, 64, 3, stride=2, padding=1), nn.GELU(),
             nn.AdaptiveAvgPool2d((2, 3)), nn.Flatten(), nn.Linear(384, width), nn.LayerNorm(width),
         )
-        self.body = nn.Sequential(nn.Linear(7, 48), nn.GELU(), nn.Linear(48, width), nn.LayerNorm(width))
+        self.body = nn.Sequential(nn.Linear(BODY_CHANNELS, 48), nn.GELU(), nn.Linear(48, width), nn.LayerNorm(width))
         self.air = nn.Sequential(
             nn.Conv2d(2, 24, 5, stride=2, padding=2), nn.GELU(),
             nn.Conv2d(24, 48, 3, stride=2, padding=1), nn.GELU(),
@@ -108,10 +110,11 @@ class Ember(nn.Module):
     def policy(self, memory: Tensor, prior: Tensor) -> tuple[Tensor, ...]:
         """Carry recent leg effort forward as a physical bias, with neutral head and hand positions."""
         parts = self.motor(memory).split(MOTOR_SIZES, dim=-1)
-        neutral = (0.85, 1.1, 0.35, 0.35, 1.4, 1.6, 0.9, 1.4)
+        neutral = (1.3, 1.5, 0.5, 0.5, 1.6, 1.6, 0.9, 1.4)
+        persistence = (0.0, 0.0, 2.2, 2.2, 0.0, 0.0, 0.0, 0.0)
         return tuple(part + part.new_tensor([rest] + [0] * (size - 1))
-                     + F.one_hot(prior[..., axis], size) * (1.65 if axis in (2, 3) else 0)
-                     for axis, (part, rest, size) in enumerate(zip(parts, neutral, MOTOR_SIZES, strict=True)))
+                     + F.one_hot(prior[..., axis], size) * hold
+                     for axis, (part, rest, size, hold) in enumerate(zip(parts, neutral, MOTOR_SIZES, persistence, strict=True)))
 
     def forecast(self, memory: Tensor, issued: Tensor) -> Tensor:
         condition = torch.cat((memory, motor_bits(issued).float()), dim=-1)

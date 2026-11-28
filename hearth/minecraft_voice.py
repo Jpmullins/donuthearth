@@ -221,6 +221,10 @@ class VocalPractice:
         nn.init.zeros_(self.gate.weight)
         nn.init.constant_(self.gate.bias, -1.8)
         self.social = torch.optim.AdamW(self.gate.parameters(), lr=0.0003)
+        self.echo = nn.Linear(size, 1).to(device)
+        nn.init.zeros_(self.echo.weight)
+        nn.init.zeros_(self.echo.bias)
+        self.echo_optimizer = torch.optim.AdamW(self.echo.parameters(), lr=0.0003)
         self.rng = np.random.default_rng(558)
         self.attempts = self.opportunities = 0
         self.steps = saved.get("steps", 0)
@@ -231,6 +235,7 @@ class VocalPractice:
                 self.experiences.append(heard_bands(item))
         self.condition = None
         self.pending = None
+        self.last_heard = -1000
         self.recent_clip = None
         self.expected = 0.0
         self.checkpoint = directory / "practice.pt"
@@ -238,6 +243,9 @@ class VocalPractice:
             state = torch.load(self.checkpoint, map_location=device, weights_only=True)
             self.gate.load_state_dict(state["gate"])
             self.social.load_state_dict(state["optimizer"])
+            if "echo" in state:
+                self.echo.load_state_dict(state["echo"])
+                self.echo_optimizer.load_state_dict(state["echo_optimizer"])
             self.attempts, self.opportunities, self.expected = state["attempts"], state["opportunities"], state["expected"]
 
     def listen(self, other: Path | None) -> None:
@@ -250,7 +258,8 @@ class VocalPractice:
         except (OSError, ValueError, wave.Error):
             self.condition = None
             return
-        self.condition = normalize_length(heard[:, -MOTOR_STEPS:])[None].to(self.mouth.start.device)
+        window = heard[:, -MOTOR_STEPS:]
+        self.condition = F.pad(window, (0, MOTOR_STEPS - window.size(-1)))[None].to(self.mouth.start.device)
         if recorded.stem not in self.trained:
             self.trained.add(recorded.stem)
             self.experiences.append(heard)
@@ -258,35 +267,49 @@ class VocalPractice:
             fit(self.mouth, self.optimizer, self.experiences, self.rng, 8)
             self.steps += 8
 
-    def decide(self, tick: int, event: Tensor, other: Path | None, discomfort: float) -> dict | None:
+    def decide(self, tick: int, event: Tensor, other: Path | None, hunger: float, comfort: float) -> dict | None:
+        fresh = other is not None and other != self.recent_clip
+        if fresh:
+            self.last_heard = tick
         self.listen(other)
         if not self.steps:
             return None
         if self.pending is not None:
-            began, context, acted, before, opening = self.pending
-            if tick - began < 60:
+            began, context, acted, copied, before, opening, warmth, peak, invitation = self.pending
+            peak = max(peak, comfort - warmth)
+            if tick - began < 110 and (peak < 0.15 or tick - began < 18) and (acted or not fresh):
+                self.pending = (began, context, acted, copied, before, opening, warmth, peak, invitation)
                 return None
-            if tick - began < 130:
-                response = 0.25 * float(other is not None and other != before) + (opening - discomfort)
-                reward = response - 0.014 * acted
-                chance = self.gate(context).view(())
+            if 18 <= tick - began < 160:
+                response = 0.06 * float(other is not None and other != before) + 0.7 * peak + max(0, opening - hunger)
+                reward = response - 0.009 * acted
+                chance = self.gate(context).view(()) + invitation
                 action = chance.new_tensor(acted)
                 loss = F.binary_cross_entropy_with_logits(chance, action) * (reward - self.expected)
                 self.social.zero_grad(set_to_none=True)
                 loss.backward()
                 self.social.step()
+                if copied is not None:
+                    echo = self.echo(context).view(())
+                    loss = F.binary_cross_entropy_with_logits(echo, echo.new_tensor(copied)) * (reward - self.expected)
+                    self.echo_optimizer.zero_grad(set_to_none=True)
+                    loss.backward()
+                    self.echo_optimizer.step()
                 self.expected += 0.08 * (reward - self.expected)
                 self.opportunities += 1
                 if self.experiences:
                     fit(self.mouth, self.optimizer, self.experiences, self.rng, 2)
                     self.steps += 2
         context = event.detach().clone()
+        available = self.condition is not None and tick - self.last_heard <= 100
+        invitation = 2.1 if available else 0.0
         with torch.inference_mode():
-            voiced = float(torch.bernoulli(self.gate(context).sigmoid()).item())
-        self.pending = tick, context, voiced, other, discomfort
+            voiced = float(torch.bernoulli((self.gate(context) + invitation).sigmoid()).item())
+            copied = float(torch.bernoulli(self.echo(context).sigmoid()).item()) if available and voiced else None
+        self.pending = tick, context, voiced, copied, other, hunger, comfort, 0.0, invitation
         if not voiced:
             return None
-        commands = self.mouth.continue_sound(self.condition)[0]
+        commands = self.mouth.imitate(self.condition)[0] if copied else self.mouth.continue_sound(None)[0]
         self.attempts += 1
         return {**voice_effort(commands, time_ns()), "until": tick + 22}
 
@@ -294,7 +317,8 @@ class VocalPractice:
         save(self.mouth, self.optimizer, self.directory, self.steps, sorted(self.trained))
         stage = self.checkpoint.with_suffix(".tmp")
         torch.save({"gate": self.gate.state_dict(), "optimizer": self.social.state_dict(),
-                    "attempts": self.attempts, "opportunities": self.opportunities, "expected": self.expected}, stage)
+                    "attempts": self.attempts, "opportunities": self.opportunities, "expected": self.expected,
+                    "echo": self.echo.state_dict(), "echo_optimizer": self.echo_optimizer.state_dict()}, stage)
         stage.replace(self.checkpoint)
 
 

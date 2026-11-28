@@ -39,7 +39,7 @@ function connection(label, live = false) {
 }
 
 function readout(data) {
-  $("clock").textContent = data.tick == null ? "—" : `Tick ${data.tick.toLocaleString()}`;
+  $("clock").textContent = data.tick == null ? "—" : `World tick ${data.tick.toLocaleString()}`;
   $("place").textContent = data.place || "—";
   $("activity").textContent = data.activity || "—";
   $("hearing").textContent = data.hearing || "—";
@@ -167,11 +167,11 @@ async function loadMinecraft() {
     }
     if (view === "resources") {
       connection(game.state.paused ? "World paused" : "World running", !game.state.paused);
-      showResources($("resources-window"),game.state,game.senses);
+      showResources($("resources-window"),game.state,game.senses,game.stamina);
       return;
     }
     if (view !== "minecraft") return;
-    const {atlas,state,senses,capture,learner} = game;
+    const {atlas,state,senses,capture,learner,stamina} = game;
     const ember = state.ember;
     readout({tick:state.tick, playing:!state.paused, place:`${state.season} · ${state.phase}`,
       activity:ember ? "In Hearth" : "Awaiting client",hearing:ember ? "Nearby speech" : "Awaiting input"});
@@ -183,7 +183,7 @@ async function loadMinecraft() {
     const preview = capture?.displayStride !== 0;
     $("minecraft-preview-note").hidden = !ember || preview;
     $("minecraft-date").textContent = `Year ${state.year} · Month ${state.month} · Day ${state.day} · ${state.phase}`;
-    showResources($("minecraft-resources"),state,senses);
+    showResources($("minecraft-resources"),state,senses,stamina);
     const stock = Object.values(state.inventory).reduce((left,right)=>left+right,0);
     $("minecraft-stock").textContent = `${atlas.places.length} places · ${stock.toLocaleString()} items in working containers`;
     const sensed=$("minecraft-sensed");
@@ -191,6 +191,7 @@ async function loadMinecraft() {
     if (senses?.body) {
       measure(sensed,"Felt hunger",`${Math.round(100*senses.body[6])}%`);
       measure(sensed,"Support",senses.body[5]?"Held up":"On her own");
+      if (senses.body.length >= 9) measure(sensed,"Felt fatigue",`${Math.round(100*senses.body[8])}%`);
       if(senses.text) {
         const ink=new TextDecoder().decode(Uint8Array.from(atob(senses.text),byte=>byte.charCodeAt(0)));
         measure(sensed,"Print in view",ink);
@@ -395,9 +396,9 @@ const mindLayers = ({width, depth, context, heads}) => ({
              ["Acoustic features","Two stride-2 convolutions use 5 × 5 and 3 × 3 kernels. Pooling gives 48 × 2 × 3. A linear layer and layer normalization produce the hearing token."]],
   },
   body: {
-    title:"Body sensation", shape:`7 → 48 → ${width}`,
-    description:"Ember senses how her body is moving and supported, whether she makes contact, and how hungry she feels. The input uses these signals rather than world coordinates.",
-    pipeline:[["Sensation vector","7 values"],["Linear and GELU","48 features"],["Linear and normalize", `${width} features`]],
+    title:"Body sensation", shape:`9 → 48 → ${width}`,
+    description:"Ember feels movement, support, contact, hunger, a reassuring touch, and fatigue. The input uses these signals rather than world coordinates.",
+    pipeline:[["Sensation vector","9 values"],["Linear and GELU","48 features"],["Linear and normalize", `${width} features`]],
     details:[["Movement and contact","Three local velocity components describe sideways, vertical, and forward motion. Floor contact, side collision, and being carried are binary inputs."],
              ["Hunger","The client converts its food level to a bounded hunger signal and smooths it across ticks. The exact resource levels shown elsewhere in the Deck are observer readings."]],
   },
@@ -462,7 +463,7 @@ const mindLayers = ({width, depth, context, heads}) => ({
     description:"The learner saves acknowledged efforts and the sensations that follow. Updates use windows of experience that stay within the same uninterrupted segment.",
     pipeline:[["Observe and act","Senses and issued effort"],["Record the result","Next acknowledged sample"],["Replay encounter windows", `Up to ${context} encounters`],["Update model weights","AdamW"]],
     details:[["One shared update","After each 64 recorded transitions, eligible replay windows train sensory forecasting, movement policy and value, and next-byte prediction where new print was visible."],
-             ["What affects movement learning","Relief from hunger contributes to reward. Actual movement gives more weight to visual novelty, and switching efforts incurs a small cost. Vocal practice has its own optimizer and experience."]],
+             ["What affects movement learning","Hunger relief and reassuring touch reinforce efforts that preceded them. Fatigue adds a small effort cost. The mouth learns sound patterns and can try to imitate what Ember just heard."]],
   },
 });
 
@@ -725,6 +726,8 @@ function paintMindObservation({state,senses,capture,learner,vocal}) {
       ["Forward velocity",body[2].toFixed(3)],["On floor",body[3] ? "Yes" : "No"],
       ["Side contact",body[4] ? "Yes" : "No"],["Being carried",body[5] ? "Yes" : "No"],
       ["Felt hunger",`${Math.round(100*body[6])}%`]];
+    if (body.length >= 9) values.push(["Reassuring touch",`${Math.round(100*body[7])}%`],
+      ["Felt fatigue",`${Math.round(100*body[8])}%`]);
     for (const [label,value] of values) {
       const row = text("div");
       row.append(text("dt",label),text("dd",value));
@@ -747,22 +750,44 @@ function paintMindObservation({state,senses,capture,learner,vocal}) {
   }
 }
 
-function showResources(panel, state, senses) {
+function resourceMeter(label, value, max, reading, tone) {
+  const row = text("div",null,`resource-meter ${tone}`);
+  const title = text("div",null,"resource-meter-title");
+  title.append(text("span",label),text("strong",reading));
+  const meter = text("meter");
+  meter.setAttribute("aria-label",label);
+  meter.max = max;
+  meter.value = value;
+  row.append(title,meter);
+  return row;
+}
+
+function showResources(panel, state, senses, stamina) {
   const body = state.ember_resources;
   panel.replaceChildren();
   if (!body) {
     panel.append(text("p","Waiting for Ember’s body readings."));
     return;
   }
+  const meters = text("div",null,"resource-meters");
+  meters.append(resourceMeter("Food",body.food,20,`${body.food} / 20`,"food"),
+    resourceMeter("Health",body.health,body.max_health,`${body.health.toFixed(1)} / ${body.max_health}`,"health"));
+  const sensations = senses?.body;
+  if (stamina) {
+    meters.append(resourceMeter("Stamina",stamina.remaining,stamina.capacity,
+      `${stamina.remaining.toFixed(1)} / ${stamina.capacity.toFixed(1)}`,"stamina"));
+  } else if (sensations?.length >= 9) {
+    const percent = Math.round(100*(1-sensations[8]));
+    meters.append(resourceMeter("Stamina",percent,100,`${percent}%`,"stamina"));
+  }
   const readings = text("div",null,"resource-readings");
+  if (sensations) measure(readings,"Felt hunger", `${Math.round(100*sensations[6])}%`);
+  measure(readings,"Food reserve (saturation)", body.saturation.toFixed(1));
+  if (sensations?.length >= 9) measure(readings,"Felt fatigue",`${Math.round(100*sensations[8])}%`);
+  if (body.can_walk === false) measure(readings,"Movement", "Too hungry to walk");
   measure(readings,"Time of day",state.phase);
   measure(readings,"Hearth date", `Year ${state.year} · Month ${state.month} · Day ${state.day} · ${state.season}`);
-  measure(readings,"Food level", `${body.food} / 20`);
-  if (senses?.body) measure(readings,"Felt hunger", `${Math.round(100*senses.body[6])}%`);
-  measure(readings,"Food reserve", body.saturation.toFixed(1));
-  if (body.can_walk === false) measure(readings,"Movement", "Too hungry to walk");
-  measure(readings,"Health", `${body.health.toFixed(1)} / ${body.max_health}`);
-  panel.append(readings,text("h4","Inventory"));
+  panel.append(meters,readings,text("h4","Inventory"));
   if (!body.inventory.length) panel.append(text("p","Empty"));
   else {
     for (const item of body.inventory) {
