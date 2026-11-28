@@ -187,7 +187,10 @@ public final class HearthClient implements ClientModInitializer {
         if (effort.backward() && client.currentScreen instanceof HandledScreen<?>) client.player.closeHandledScreen();
         var options = client.options;
         client.player.setYaw(client.player.getYaw() + MathHelper.clamp(effort.yaw(), -18, 18));
-        client.player.setPitch(MathHelper.clamp(client.player.getPitch() + MathHelper.clamp(effort.pitch(), -14, 14), -80, 80));
+        float pitch = client.player.getPitch();
+        float tilt = MathHelper.clamp(effort.pitch(), -14, 14);
+        client.player.setPitch(tilt == 0 ? MathHelper.lerp(0.18f, pitch, 8)
+                                        : MathHelper.clamp(pitch + tilt, -80, 80));
         if (client.currentScreen == null && effort.cycle() != 0) {
             var inventory = client.player.getInventory();
             inventory.scrollInHotbar(-MathHelper.clamp(effort.cycle(), -1, 1));
@@ -264,6 +267,7 @@ public final class HearthClient implements ClientModInitializer {
             sensation,
             comfort,
             stamina.fatigue(),
+            player.getPitch() / 90.0,
         }));
         BufferedImage light = senses ? new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB) : null;
         try (var image = ScreenshotRecorder.takeScreenshot(client.getFramebuffer())) {

@@ -44,6 +44,8 @@ Hearth residents can take damage down to one health point. A resident carrying a
 
 Ember starts with one-tick leg efforts and a small reserve. A few sustained attempts exhaust it, and rest restores it. Coordinated steps gradually increase capacity and allow longer efforts. She feels fatigue and reassuring touch as body sensations. Mara can respond to a nearby turn, reach, or vocal attempt with touch. Ember observes the resulting sensation through the same body stream. The observation deck distinguishes the world clock from learning encounters.
 
+Ember senses how far her head is tilted. Between tilt efforts her head settles gently toward its resting angle. Looking higher or lower takes her own effort. Earlier recordings remain available for learning to predict sensations, and control updates use movement from the current body.
+
 Run `.venv/bin/python -m hearth.minecraft_review --resident-log runs/minecraft-world/residents-home.log` alongside the live processes. Its minute reviews show whether the clock, sensors, learner, and resident decisions are progressing. They also record speech that reached Ember, Mara’s object-showing turns and reassuring touches, and repeated navigation failures. The reports are observer-side records and are not available to the learner.
 
 An Ember client uses the mod with `-Dhearth.agent=true`. The optional Gradle launch profile `gradle -p minecraft -PhearthClient runClient` uses a loopback-only development server at port 25567. Its client directory is `runs/minecraft-client`. Keep any unauthenticated development server on loopback. A regular Minecraft account can connect to an authenticated server using the same mod.

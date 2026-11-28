@@ -18,7 +18,7 @@ let hearingUrl;
 let liveAudio;
 let mindStage = "fusion";
 let mindCheckpoint = "";
-const defaultMindArchitecture = {width:128, depth:3, context:24, heads:4, motorGroups:8, motorScores:20};
+const defaultMindArchitecture = {width:128, depth:3, context:24, heads:4, motorGroups:8, motorScores:20, bodyChannels:9};
 let mindArchitecture = defaultMindArchitecture;
 
 function text(tag, content, name) {
@@ -192,6 +192,7 @@ async function loadMinecraft() {
       measure(sensed,"Felt hunger",`${Math.round(100*senses.body[6])}%`);
       measure(sensed,"Support",senses.body[5]?"Held up":"On her own");
       if (senses.body.length >= 9) measure(sensed,"Felt fatigue",`${Math.round(100*senses.body[8])}%`);
+      if (senses.body.length >= 10) measure(sensed,"Felt head tilt",`${Math.round(90*senses.body[9])}°`);
       if(senses.text) {
         const ink=new TextDecoder().decode(Uint8Array.from(atob(senses.text),byte=>byte.charCodeAt(0)));
         measure(sensed,"Print in view",ink);
@@ -441,7 +442,7 @@ function showReview(panel, review) {
   for (const finding of detected) panel.append(text("p",finding));
 }
 
-const mindLayers = ({width, depth, context, heads, motorGroups, motorScores}) => ({
+const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bodyChannels}) => ({
   vision: {
     title:"Vision", shape:`3 × 90 × 160 → ${width}`,
     description:"Ember receives a first-person color frame. Its pixels give her access to the visible scene, including whatever her movement or an obstruction brings into view.",
@@ -457,9 +458,9 @@ const mindLayers = ({width, depth, context, heads, motorGroups, motorScores}) =>
              ["Acoustic features","Two stride-2 convolutions use 5 × 5 and 3 × 3 kernels. Pooling gives 48 × 2 × 3. A linear layer and layer normalization produce the hearing token."]],
   },
   body: {
-    title:"Body sensation", shape:`9 → 48 → ${width}`,
-    description:"Ember feels movement, support, contact, hunger, a reassuring touch, and fatigue. The input uses these signals rather than world coordinates.",
-    pipeline:[["Sensation vector","9 values"],["Linear and GELU","48 features"],["Linear and normalize", `${width} features`]],
+    title:"Body sensation", shape:`${bodyChannels} → 48 → ${width}`,
+    description:"Ember feels movement, support, contact, hunger, a reassuring touch, and fatigue. Her body can also sense head tilt.",
+    pipeline:[["Sensation vector",`${bodyChannels} values`],["Linear and GELU","48 features"],["Linear and normalize", `${width} features`]],
     details:[["Movement and contact","Three local velocity components describe sideways, vertical, and forward motion. Floor contact, side collision, and being carried are binary inputs."],
              ["Hunger","The client converts its food level to a bounded hunger signal and smooths it across ticks. The exact resource levels shown elsewhere in the Deck are observer readings."]],
   },
@@ -759,7 +760,7 @@ function paintMindObservation({state,senses,capture,learner,vocal}) {
   const config = learner?.architecture;
   const sizes = learner?.motor_sizes;
   const fields = {...config, heads:learner?.attention_heads,
-    motorGroups:sizes?.length, motorScores:sizes?.reduce((sum,size)=>sum+size,0)};
+    motorGroups:sizes?.length, motorScores:sizes?.reduce((sum,size)=>sum+size,0), bodyChannels:learner?.body_channels};
   const architecture = {...defaultMindArchitecture};
   for (const field of Object.keys(architecture)) {
     if (Number.isSafeInteger(fields[field]) && fields[field] > 0) architecture[field] = fields[field];

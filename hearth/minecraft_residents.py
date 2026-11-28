@@ -285,7 +285,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if comparison_names:
         instruction += (
             " There are several real objects on nearby stands. Help Ember notice what's different when "
-            "two things are in front of her. Ask her to look at one stand or to touch it, then wait for a response. "
+            "two things are in front of her. Name one object in a short question and ask her to look at it or touch "
+            "its stand. Then wait for a response. "
             "Choose a pair from comparison_pairs. Set lookAt and compare_with to the two items, address Ember, "
             "and leave prop, reference_hand, and visit empty. Either object can be mentioned first. "
             "The question waits for both to come into view. Notice which object she looked at or reached toward, "

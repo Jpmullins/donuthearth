@@ -135,6 +135,8 @@ def experiences(directory: Path, through: int | None = None):
         body = columns["body"]
         if body.shape[-1] < BODY_CHANNELS:
             columns["body"] = np.pad(body, ((0, 0), (0, BODY_CHANNELS - body.shape[-1])))
+            # These efforts were issued before the neck's resting motion was part of the body.
+            consequence = np.zeros_like(consequence)
         for index, tick in enumerate(columns["tick"]):
             data_at = {key: columns[key][index] for key in MODALITIES}
             yield Moment(data_at, columns["previous"][index], columns["drive"][index],
@@ -411,6 +413,7 @@ class Learner:
                  "moving": self.moving, "heard_self": self.heard_self,
                  "vision_size": VISION_SIZE,
                  "motor_sizes": MOTOR_SIZES,
+                 "body_channels": BODY_CHANNELS,
                  "parameters": sum(parameter.numel() for model in (self.mind, self.acoustic)
                                    for parameter in model.parameters()),
                  "segment": self.segment, "metrics": self.metrics, "replayed": self.replayed,

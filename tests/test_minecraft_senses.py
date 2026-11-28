@@ -12,7 +12,8 @@ import torch
 from hearth.english.voice import pcm
 from hearth.minecraft_ember import Ears, append_channels, effort, experiences
 from hearth.minecraft_grounding import VocalGrounding
-from hearth.minecraft_mind import AcousticOutcome, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, VISION_SIZE, native_resolution
+from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, VISION_SIZE,
+                                  native_resolution)
 from hearth.minecraft_residents import spatial_audio
 from hearth.minecraft_review import review
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, heard_bands, normalize_length, render_effort,
@@ -20,6 +21,19 @@ from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, heard_b
 
 
 class MinecraftSensesTest(TestCase):
+    def test_old_body_observations_remain_usable_without_replaying_their_control_credit(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            drive = np.zeros((1, len(MOTOR_SIZES)), dtype=np.int64)
+            np.savez(path / "experience-000000000001.npz", tick=[20], segment=[1],
+                     light=np.zeros((1, 3, 90, 160)), body=np.ones((1, BODY_CHANNELS - 1)),
+                     air=np.zeros((1, 2, 24, 32)), ink=np.zeros((1, 98)),
+                     previous=drive, drive=drive, logp=[-3.0], printed=[False], reward=[0.1], consequence=[True])
+            restored, = experiences(path)
+            self.assertEqual(restored.senses["body"].shape, (BODY_CHANNELS,))
+            self.assertEqual(restored.senses["body"][-1], 0)
+            self.assertFalse(restored.consequence)
+
     def test_comparison_review_keeps_residents_separate_and_ignores_diagnostics(self):
         previous = {"world": {"tick": 20}, "learner": {}}
         current = {"world": {"tick": 110, "ember": [0, 0, 0]}, "learner": {}, "observer_age": 1,
