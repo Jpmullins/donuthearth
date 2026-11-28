@@ -32,6 +32,8 @@ Mara can take a reachable object off its display or from the floor, carry it in 
 
 Mara chooses nearby destinations for shared walks, with farther ones available when she hears Ember ask for them. She can walk and speak at the same time while carrying Ember. Residents can take food from a public tray they can see and reach during an ordinary meal errand, so they can eat near the people they are with.
 
+Public gatherings rotate among existing tables, with days between gatherings for the residents' individual agendas. When residents have spent several turns discussing the same scene without taking another action, they can choose a new place to continue their work. This gives Ember more opportunities to hear familiar words from different residents.
+
 When Mara has a concrete thing to share and their other needs allow it, Luna chooses a short turn about an object Mara can show, offer, or see Ember handling. If Ember is looking elsewhere, Mara can first give a brief audible invitation to look. Ember chooses whether to turn, and the main line waits until the thing is in view. Mara gives Ember time to respond while the offer is still available. A tentative request from Ember can change the plan. The Run review records invitations to look, object-linked turns, and presentations that missed Ember’s view.
 
 Each resident finishes the audio of their current line before starting another. Other people can speak nearby, and Ember hears the resulting mixture through the same ears.
@@ -99,6 +101,8 @@ The hearing buffer groups sounds across pauses shorter than 0.4 seconds. Recent 
 Scene and speech practice draws part of each batch from a rotating selection of short stretches of Ember's older recordings, sampled across her life. The latest encounters remain available for checking predictions on new experience. Rehearsal uses the camera views and sound Ember actually recorded, and each older excerpt starts with its own conversational context.
 
 Sight and sound training pairs are drawn from Ember's camera and ears. Recordings that overlap in heard time or have almost identical acoustic contours are excluded as negative examples for each other. The Deck shows both the original retrieval check and the check with those ambiguous comparisons excluded, alongside its chance score. These checks measure scene and sound association. Spoken requests and Ember's actions in Hearth provide separate evidence of word understanding.
+
+`.venv/bin/python -m hearth.minecraft_alignment_trial --run runs/ember-minecraft --events runs/minecraft-world/config/hearth/events.jsonl --output runs/hearth-alignment-trial.json` compares utterance averaging with matching short stretches of sound. Add `--nearby` to test including recordings made close together as distractors. The trial trains new heads on earlier episodes and evaluates them on later ones. The shared camera and ear encoders have already learned from the live run. The observer's object names are used only to score the later two-choice examples.
 
 The mixed stereo recordings and their vocal checkpoints are stored under `voice-mixed` in the learner's output directory. Upgrading an existing life starts the vocal components from fresh weights and resumes the main model from its existing checkpoint.
 

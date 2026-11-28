@@ -462,6 +462,32 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                         if (place.get("door") and math.dist(position, place["door"]) <= 28)
                         or any(words_in(place["name"], line) for line in requests)}
         properties["visit"]["enum"] = ["", *(name for name in known if name in local_visits)]
+    host_site = weather.get("community_table") if weather.get("community_host") == actor.name else None
+    familiar_talk = len(prior) >= 4 and all(
+        not any(turn.get(action) for action in ("visit", "prop", "food", "show_display", "compare_with", "note"))
+        for turn in prior[-4:]
+    )
+    another_stop = (not actor.caregiver and position and nearby and "Ember" not in nearby and familiar_talk
+                    and not meal and hunger < 0.65 and current.get("can_walk", True)
+                    and not current.get("destination_on_foot") and host_site != current.get("place"))
+    if another_stop:
+        bounds = next((place.get("bounds") for place in town["places"] if place["name"] == current.get("place")), None)
+        destinations = []
+        for place in town["places"]:
+            door = place.get("door")
+            if not door or place["name"] not in known or place["name"] == current.get("place"):
+                continue
+            if bounds and bounds[0] <= door[0] <= bounds[2] and bounds[1] <= door[2] <= bounds[3]:
+                continue
+            destinations.append((math.dist(position, door), place["name"]))
+        destinations.sort()
+        next_places = [site for distance, site in destinations if distance >= 9][:4]
+        if host_site in known and host_site not in next_places:
+            next_places.insert(0, host_site)
+        if next_places:
+            properties["visit"]["enum"] = next_places
+        else:
+            another_stop = False
     instruction = (
         f"You are {actor.name}, a resident of Hearth. {actor.personality} Your long-term aim is {actor.aim} "
         "You have lived in Hearth and know the public landmarks. Your agenda is a suggestion about your day. "
@@ -492,13 +518,20 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " cupboard_objects lists real things you can reach inside a nearby shared cupboard. "
             "Choose a name in prop to take one and carry it. You can show it to someone beside you or keep it for later."
         )
-    if weather.get("east_shelter_host") == actor.name and EAST_SHELTER["name"] in known:
+    if host_site in known:
         instruction += (
-            " You're hosting at the East shelter today. Go there when free, and welcome whoever comes. "
-            "Offer a portion or something to hold, compare the real displays, or read the Shelter Ledger together. "
-            "Ask someone to check the servings against the opening count on the sign. "
+            f" You're hosting at {host_site}. Go there when free and welcome whoever comes. "
+            "Offer a portion or something to hold, compare what is actually there, or read some visible writing together. "
             "If you make a claim about what is here now, use what you actually see. "
             "If Ember tries to handle something, give her time and speak about that thing."
+        )
+        if host_site == EAST_SHELTER["name"]:
+            instruction += " You can also ask someone to check the servings against the opening count in the Shelter Ledger."
+    if another_stop:
+        instruction += (
+            " You've had several turns of conversation here without trying anything new. Choose one of the "
+            "available destinations to continue your own work or bring a fresh object or account to the neighbors. "
+            "Tell your companions where you're headed if they're listening."
         )
     if current.get("destination_on_foot"):
         instruction += (
@@ -1173,7 +1206,7 @@ def main():
                         recent[name] = tick
                         prior[name].append({key: turn[key] for key in ("goal", "visit", "outing", "say", "address", "seek", "carry", "food", "prop",
                                                                       "lookAt", "reference_hand", "show_display", "compare_with", "ask_for", "offer_prop",
-                                                                      "tally_item", "tally_count")})
+                                                                      "tally_item", "tally_count", "note")})
                         completed += 1
                         print(json.dumps({"tick":tick, **turn}, ensure_ascii=False), flush=True)
                     except (OSError, RuntimeError, KeyError, ValueError) as error:
@@ -1221,10 +1254,15 @@ def main():
 
 def notices_for(state):
     date = {"dayIndex":state["day_index"], "day":state["day"], "season":state["season"], "phase":state["phase"]}
-    host = ("Idris", "Nell", "Iona")[(date["dayIndex"] // 2) % 3]
     public = [notice for _, notice in notices(date)]
-    public.append(f"{host} is hosting at the East shelter. Stop for a snack, a book, or to compare the objects on the table.")
-    return {"public_events": public, "east_shelter_host": host}
+    turn, day = divmod(date["dayIndex"], 3)
+    if day == 2:
+        return {"public_events": public}
+    sites = ("Bakery lane table", "Music Room table", EAST_SHELTER["name"], "Orchard table", "Kitchen lane table")
+    host = ("Idris", "Nell", "Iona")[turn % 3]
+    table = sites[turn % len(sites)]
+    public.append(f"{host} is hosting at {table}. Stop to share a portion or compare what's on the table.")
+    return {"public_events": public, "community_host": host, "community_table": table}
 
 
 if __name__ == "__main__":

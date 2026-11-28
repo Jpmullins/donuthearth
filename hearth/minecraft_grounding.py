@@ -122,8 +122,9 @@ class SceneVoice(nn.Module):
 class SceneSound(nn.Module):
     """Score whether patches of a scene and short stretches of a sound belong together."""
 
-    def __init__(self, mouth_width: int, width: int = 96):
+    def __init__(self, mouth_width: int, width: int = 96, *, focus_on_spans: bool = False):
         super().__init__()
+        self.focus_on_spans = focus_on_spans
         self.vision = nn.Sequential(nn.Linear(64, width), nn.GELU(), nn.Linear(width, width))
         self.audio = nn.Sequential(nn.Conv1d(mouth_width, width, 5, padding=2), nn.GELU(),
                                    nn.Conv1d(width, width, 3, padding=1))
@@ -137,7 +138,17 @@ class SceneSound(nn.Module):
         if visible is not None:
             logits = logits.masked_fill(~visible[:, None, :, None], -torch.inf)
         local = logits.softmax(dim=2).mul(matches).sum(2)
-        return (local * audible).sum(-1) / audible.sum(-1).clamp_min(1)
+        mean = (local * audible).sum(-1) / audible.sum(-1).clamp_min(1)
+        span_length = 7
+        if not self.focus_on_spans or local.size(-1) < span_length:
+            return mean
+        spans = local.unfold(-1, span_length, 1).mean(-1)
+        heard_spans = audible.unfold(-1, span_length, 1).all(-1)
+        logits = (spans * 12).masked_fill(~heard_spans, torch.finfo(spans.dtype).min)
+        strongest = (logits.softmax(-1) * spans).sum(-1)
+        # A named thing can correspond to a short part of an utterance. Keep the
+        # whole utterance in the score so an isolated acoustic match cannot win alone.
+        return torch.where(heard_spans.any(-1), 0.4 * mean + 0.6 * strongest, mean)
 
 
 @torch.no_grad()
@@ -181,6 +192,29 @@ def match_scores(scores: Tensor, ambiguous: Tensor | None = None) -> dict:
         result.update(excluded_pairs=int(ambiguous.sum() // 2),
                       chance_hits=float((1 / (1 + negatives.sum(1)[comparable])).sum()))
     return result
+
+
+@torch.no_grad()
+def encode_scene_sound(examples: list[Encounter], eye: nn.Module, mouth: Mouth, device: torch.device,
+                       include_listening: bool = False) -> tuple[Tensor, ...]:
+    groups = [np.concatenate((example.view, example.listening))
+              if include_listening and example.listening is not None else example.view for example in examples]
+    counts = [len(group) for group in groups]
+    longest = max(counts)
+    view = np.stack([np.pad(group, ((0, longest - len(group)), (0, 0), (0, 0), (0, 0))) for group in groups])
+    photos = torch.as_tensor(view, device=device).flatten(0, 1).float() / 255
+    regions = F.adaptive_avg_pool2d(eye[:6](photos), (5, 8)).flatten(2).transpose(1, 2)
+    seen = torch.arange(longest, device=device) < torch.tensor(counts, device=device)[:, None]
+    visible = seen.repeat_interleave(regions.size(1), dim=1)
+    regions = regions.reshape(len(examples), -1, regions.size(-1))
+    tracks = [item.full_sound if item.full_sound is not None else item.sound for item in examples]
+    length = max(track.shape[-1] for track in tracks)
+    length += (-length) % STRIDE
+    stacked = np.stack([np.pad(track, ((0, 0), (0, length - track.shape[-1]))) for track in tracks])
+    spectrum = torch.as_tensor(stacked, device=device, dtype=torch.float32)
+    sound = mouth.encode(spectrum)
+    audible = spectrum.unflatten(-1, (-1, STRIDE)).amax(dim=(1, 3)) > 0
+    return regions, sound * audible[..., None], audible, visible
 
 
 class VocalGrounding:
@@ -317,24 +351,7 @@ class VocalGrounding:
 
     @torch.no_grad()
     def scene_sound_inputs(self, examples: list[Encounter], include_listening: bool = False) -> tuple[Tensor, ...]:
-        groups = [np.concatenate((example.view, example.listening))
-                  if include_listening and example.listening is not None else example.view for example in examples]
-        counts = [len(group) for group in groups]
-        longest = max(counts)
-        view = np.stack([np.pad(group, ((0, longest - len(group)), (0, 0), (0, 0), (0, 0))) for group in groups])
-        photos = torch.as_tensor(view, device=self.device).flatten(0, 1).float() / 255
-        regions = F.adaptive_avg_pool2d(self.eye[:6](photos), (5, 8)).flatten(2).transpose(1, 2)
-        seen = torch.arange(longest, device=self.device) < torch.tensor(counts, device=self.device)[:, None]
-        visible = seen.repeat_interleave(regions.size(1), dim=1)
-        regions = regions.reshape(len(examples), -1, regions.size(-1))
-        tracks = [item.full_sound if item.full_sound is not None else item.sound for item in examples]
-        length = max(track.shape[-1] for track in tracks)
-        length += (-length) % STRIDE
-        stacked = np.stack([np.pad(track, ((0, 0), (0, length - track.shape[-1]))) for track in tracks])
-        spectrum = torch.as_tensor(stacked, device=self.device, dtype=torch.float32)
-        sound = self.mouth.encode(spectrum)
-        audible = spectrum.unflatten(-1, (-1, STRIDE)).amax(dim=(1, 3)) > 0
-        return regions, sound * audible[..., None], audible, visible
+        return encode_scene_sound(examples, self.eye, self.mouth, self.device, include_listening)
 
     def fit_alignment(self, reserve: list[Encounter], archived: list[Encounter]) -> None:
         if len(reserve) < ALIGNMENT_RESERVED + 16:

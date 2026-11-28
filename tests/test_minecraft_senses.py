@@ -23,7 +23,7 @@ from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SID
                                   ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, SHORT_PRINT_BYTES, Senses,
                                   VISION_SIZE, hand_policy, native_resolution, policy_choices, policy_statistics)
 from hearth.minecraft_residents import (
-    decision, interpretation, last_meal, local_hearing, named_encounters, prepare_turn, shared_activity, spatial_audio,
+    decision, interpretation, last_meal, local_hearing, named_encounters, notices_for, prepare_turn, shared_activity, spatial_audio,
 )
 from hearth.minecraft_review import most_recent_meal, review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
@@ -142,6 +142,20 @@ class MinecraftSensesTest(TestCase):
         padded = torch.cat((view, torch.randn(2, 3, 64) * 500), dim=1)
         visible = torch.arange(8).unsqueeze(0).expand(2, -1) < 5
         torch.testing.assert_close(model(view, sounds, audible), model(padded, sounds, audible, visible))
+
+    def test_span_matching_needs_a_contiguous_audible_span(self):
+        mean = SceneSound(mouth_width=4, width=12)
+        spans = SceneSound(mouth_width=4, width=12, focus_on_spans=True)
+        spans.load_state_dict(mean.state_dict())
+        view = torch.randn(2, 5, 64)
+        sound = torch.randn(2, 12, 4)
+        audible = torch.ones(2, 12, dtype=torch.bool)
+        audible[0, 1::2] = False
+        scores = spans(view, sound, audible)
+        torch.testing.assert_close(scores[:, 0], mean(view, sound, audible)[:, 0])
+        self.assertTrue(torch.isfinite(scores).all())
+        scores.sum().backward()
+        self.assertTrue(all(torch.isfinite(param.grad).all() for param in spans.parameters()))
 
     def test_alignment_does_not_penalize_overlapping_or_repeated_sounds(self):
         tones = np.tile(np.linspace(0, 1, 96, dtype=np.float32), (48, 1))
@@ -563,6 +577,32 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(decision(model, mara, current, town, uncertain, (), {})["visit"], ["", "Bakery lane table"])
         self.assertEqual(decision(model, mara, current, town, request, (), {})["visit"],
                          ["", "Bakery lane table", "East shelter"])
+
+    def test_community_table_changes_venue_and_has_a_break(self):
+        state = {"day_index": 0, "day": 6, "season": "Spring", "phase": "Evening"}
+        first = notices_for(state)
+        second = notices_for({**state, "day_index": 3})
+        self.assertNotEqual(first["community_table"], second["community_table"])
+        self.assertNotEqual(first["community_host"], second["community_host"])
+        self.assertNotIn("community_table", notices_for({**state, "day_index": 2}))
+
+    def test_resident_can_choose_a_new_stop_after_repeating_the_same_conversation(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                return {"visit": schema["properties"]["visit"]["enum"]}
+
+        model = ResidentModel()
+        nell = next(person for person in PEOPLE if person.name == "Nell")
+        town = {"places": [{"name": "East shelter", "door": [217, 65, -5], "bounds": [210, -10, 224, -3]},
+                           {"name": "East shelter table", "door": [211, 65, -6]},
+                           {"name": "Music Room", "door": [158, 65, 44]}]}
+        current = {"plan": {}, "position": [217, 65, -5], "place": "East shelter", "nearby_people": ["Iona"]}
+        repeated = ({"lookAt": "apple", "say": "I can see the apple."},) * 4
+        self.assertEqual(decision(model, nell, current, town, (), repeated, {})["visit"], ["Music Room"])
+        hosting = {"community_host": "Nell", "community_table": "East shelter"}
+        self.assertIn("", decision(model, nell, current, town, (), repeated, hosting)["visit"])
+        together = {**current, "nearby_people": ["Iona", "Ember"]}
+        self.assertIn("", decision(model, nell, together, town, (), repeated, {})["visit"])
 
     def test_old_body_observations_remain_usable_without_replaying_their_control_credit(self):
         with TemporaryDirectory() as folder:
