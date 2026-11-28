@@ -429,6 +429,15 @@ class MinecraftSensesTest(TestCase):
                  (), (), {}, recent_response=True)
         self.assertFalse(any(action.startswith("ask Ember") for action in model.options))
 
+        class GeneralDecision:
+            def respond(self, instruction, evidence, schema):
+                return {"lookAt": "Apple", "compare_with": "Bread", "ask_for": "Apple"}
+
+        # An adult can still talk about a new pair, but it cannot count as a familiar-word trial.
+        request = (("Ember", "May have said: Can we play?"),)
+        result = decision(GeneralDecision(), mara, current, {"places": []}, request, (), {})
+        self.assertEqual(result["ask_for"], "")
+
     def test_mara_remembers_only_names_spoken_in_audible_shared_demonstrations(self):
         events = []
         for tick, item, line, ear in ((10, "Apple", "Pineapple.", [0, 65, 0]),

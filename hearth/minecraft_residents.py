@@ -915,6 +915,10 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 **actions,
             }
     reply = giver.respond(instruction, json.dumps(evidence, ensure_ascii=False), schema)
+    if reply.get("ask_for"):
+        pair = (reply.get("lookAt"), reply.get("compare_with"))
+        if reply["ask_for"] not in pair or (pair not in familiar_pairs and pair[::-1] not in familiar_pairs):
+            reply["ask_for"] = ""
     if reply.get("offer_prop") and (not can_offer or reply.get("address") != "Ember"
                                    or reply.get("prop") not in props - {"put down", "put on market counter"}
                                    or any(reply.get(key) for key in ("visit", "outing", "carry", "food", "seek"))):
