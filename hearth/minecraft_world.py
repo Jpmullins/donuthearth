@@ -205,7 +205,8 @@ def play_court():
     yield fill((32, 65, 23), (39, 65, 23), fence)
     yield fill((32, 65, 15), (32, 65, 23), fence)
     yield fill((39, 65, 15), (39, 65, 23), fence)
-    yield setblock(39, 65, 17, "minecraft:air")
+    yield setblock(39, 66, 17, "minecraft:oak_door[facing=east,half=upper]")
+    yield setblock(39, 65, 17, "minecraft:oak_door[facing=east,half=lower]")
     yield fill((37, 65, 16), (37, 65, 19), fence)
     yield setblock(37, 65, 20, "minecraft:blue_carpet")
     yield "kill @e[type=minecraft:item_display,tag=hearth_at_play_court]"

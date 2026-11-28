@@ -6,6 +6,7 @@ import net.minecraft.entity.SpawnGroup;
 import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.PathAwareEntity;
+import net.minecraft.entity.ai.goal.LongDoorInteractGoal;
 import net.minecraft.entity.ai.pathing.MobNavigation;
 import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.nbt.NbtCompound;
@@ -30,6 +31,7 @@ public final class HearthResident extends PathAwareEntity {
         setPersistent();
         ((MobNavigation)getNavigation()).setCanPathThroughDoors(true);
         getNavigation().setCanSwim(true);
+        goalSelector.add(0, new LongDoorInteractGoal(this, true));
     }
 
     static void register() {
