@@ -410,6 +410,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " Your walk is already in progress. Leave visit empty to let it finish. Change destination for a new request "
             "or need. A new time of day by itself is a reason to plan the activity that follows your current walk."
         )
+    if meal:
+        instruction += (
+            " Your food errand is already using the path you chose. Leave food empty to let it continue. "
+            "Use 'stop meal errand' only if you mean to abandon the search or delivery."
+        )
     if not actor.caregiver and "Ember" in nearby and (props or named_displays):
         instruction += (
             " Invite Ember into something you are actually doing. If she is holding something, use reference_hand to name it. "
@@ -727,7 +732,7 @@ def main():
         turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity, eaten)
         return prepare_turn(voice, prepared, turn)
 
-    witnessed_actions = ("handoff", "counter item", "tally posted", "cupboard item", "received object")
+    witnessed_actions = ("handoff", "food placement", "counter item", "tally posted", "cupboard item", "received object")
 
     def remember(event, content, *, from_memory=False, words="", events=()):
         witnesses = set(event["audience"])
@@ -768,8 +773,8 @@ def main():
             for event in local_events:
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
                 if identity in visited_events or event["kind"] not in (
-                        "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "approach", "handoff",
-                        "counter item", "tally posted", "cupboard item", "received object"):
+                        "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "approach",
+                        *witnessed_actions):
                     continue
                 if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):
                     try:

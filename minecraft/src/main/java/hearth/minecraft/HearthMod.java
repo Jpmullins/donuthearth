@@ -1162,9 +1162,12 @@ public final class HearthMod implements ModInitializer {
                     && actor.canSee(neighbor)) {
                 boolean delivered = handOverFood(world, actor, neighbor, portion);
                 finishMeal(world, actor, delivered ? null : neighbor.getName().getString() + " had no room to take the food.");
+            } else if (seesRecipient && neighbor != null && neighbor.isTouchingWater()
+                    && setDownFoodWithinReach(world, actor, neighbor, portion)) {
+                finishMeal(world, actor, null);
             } else if (tick >= errand.review) {
                 errand.review = tick + 20;
-                returnWithFood(actor, seesRecipient, errand);
+                returnWithFood(world, actor, seesRecipient, errand);
             }
             return;
         }
@@ -1235,7 +1238,7 @@ public final class HearthMod implements ModInitializer {
         finishMeal(world, actor, "Could not reach an open slot on the Market counter.");
     }
 
-    private void returnWithFood(HearthResident actor, boolean seesRecipient, Meal errand) {
+    private void returnWithFood(ServerWorld world, HearthResident actor, boolean seesRecipient, Meal errand) {
         Vec3d remembered = errand.lastSawRecipient;
         if (remembered == null) return;
         var navigation = actor.getNavigation();
@@ -1249,7 +1252,18 @@ public final class HearthMod implements ModInitializer {
             }
         }
         if (navigation.isIdle() || errand.following == null || errand.following.squaredDistanceTo(remembered) > 1) {
-            approachPosition(actor, remembered, 0.8);
+            if (!approachPosition(actor, remembered, 0.8)) {
+                BlockPos target = BlockPos.ofFloored(remembered);
+                var dryApproaches = BlockPos.stream(target.add(-3, 0, -3), target.add(3, 2, 3))
+                    .filter(step -> Vec3d.ofBottomCenter(step).squaredDistanceTo(remembered) <= 9.61
+                        && world.getBlockState(step.down()).isSideSolidFullSquare(world, step.down(), Direction.UP)
+                        && world.getBlockState(step).getCollisionShape(world, step).isEmpty()
+                        && world.getFluidState(step).isEmpty()
+                        && world.getBlockState(step.up()).getCollisionShape(world, step.up()).isEmpty())
+                    .map(BlockPos::toImmutable);
+                var path = navigation.findPathToAny(dryApproaches, 0);
+                if (path != null && path.reachesTarget()) navigation.startMovingAlong(path, 0.75);
+            }
             errand.following = remembered;
         }
     }
@@ -1909,6 +1923,21 @@ public final class HearthMod implements ModInitializer {
         giver.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, recipient.getEyePos());
         giver.swingHand(Hand.MAIN_HAND);
         event(world, giver, "handoff", "Handed " + food + " to " + recipient.getName().getString() + ".");
+        return true;
+    }
+
+    private boolean setDownFoodWithinReach(ServerWorld world, HearthResident giver, HearthResident recipient, int slot) {
+        Vec3d reaching = recipient.getPos().subtract(giver.getPos()).multiply(1, 0, 1).normalize().multiply(0.35);
+        Vec3d origin = giver.getPos().add(reaching).add(0, 0.15, 0);
+        if (recipient.squaredDistanceTo(origin) > 10.24 || !visibleFrom(world, recipient, recipient.getEyePos(), origin)) return false;
+        if (!visibleFrom(world, giver, giver.getEyePos(), origin)) return false;
+        ItemStack portion = foodStack(giver, slot).copyWithCount(1);
+        ItemEntity parcel = new ItemEntity(world, origin.x, origin.y, origin.z, portion);
+        parcel.setVelocity(Vec3d.ZERO);
+        if (!world.spawnEntity(parcel)) return false;
+        removeFood(giver, slot);
+        giver.swingHand(Hand.MAIN_HAND);
+        event(world, giver, "food placement", "Set down " + portion.getName().getString() + " within reach of " + recipient.getName().getString() + ".");
         return true;
     }
 
