@@ -1371,7 +1371,7 @@ public final class HearthMod implements ModInitializer {
             errand.goingTo = null;
         }
         if (tick < errand.review) return;
-        if (!stock && takeFoodFromGround(world, actor)) return;
+        if (!stock && takeFoodWithinReach(world, actor)) return;
         if (bodies.get(actor.getName().getString()).nourishment <= 0) {
             for (Pantry pantry : errand.options) {
                 if (withinCupboardReach(world, actor, pantry.cupboard())
@@ -1657,9 +1657,11 @@ public final class HearthMod implements ModInitializer {
             if (order.seek()) place = null;
         }
         goals.put(order.resident(), new Goal(shortText(order.goal(), 100), destination));
+        boolean pickedUp = false;
         if (ember != null && resident.squaredDistanceTo(ember) <= 9 && resident.canSee(ember)
                 && order.resident().equals("Mara")) {
             if ("pick up".equals(order.carry()) && ember.startRiding(resident, true)) {
+                pickedUp = true;
                 event(world, resident, "carry", "Mara picked Ember up.");
             } else if ("set down".equals(order.carry()) && ember.getVehicle() == resident) {
                 ember.stopRiding();
@@ -1747,6 +1749,10 @@ public final class HearthMod implements ModInitializer {
             boolean offerProp = order.offer_prop() && !prop.isEmpty() && !onErrand;
             if (offerProp) place = null;
             boolean visualTurn = comparison != null || marketView(order.lookAt()) || display != null || !prop.isEmpty();
+            if (pickedUp && withEmber && place != null && !seeking && !onErrand && !visualTurn && handReference.isEmpty()) {
+                walk(world, resident, place, true);
+                place = null;
+            }
             String requested = referenceTarget(comparison, shortText(order.ask_for(), 65), spoken, order.audio());
             ViewPreparation preparation = visualTurn
                 ? new ViewPreparation(mara && order.guide_comparison(), shortText(order.comparison_invitation(), 45),
@@ -2152,7 +2158,7 @@ public final class HearthMod implements ModInitializer {
         if (option == null || option.isBlank()) return;
         int held = foodSlot(resident);
         if ("take food".equals(option) && held < 0) {
-            if (takeFoodFromGround(world, resident)) return;
+            if (takeFoodWithinReach(world, resident)) return;
             for (Place place : places.values()) {
                 for (int[] at : place.containers()) {
                     BlockPos cupboard = new BlockPos(at[0], at[1], at[2]);
@@ -2235,7 +2241,12 @@ public final class HearthMod implements ModInitializer {
         return true;
     }
 
-    private boolean takeFoodFromGround(ServerWorld world, HearthResident resident) {
+    private static boolean servingFoodWithinReach(HearthResident resident, DisplayEntity.ItemDisplayEntity slot) {
+        return slot.getCommandTags().contains(SERVING_SLOT) && resident.squaredDistanceTo(slot) <= 10.24
+            && slot.getItemStack().contains(DataComponentTypes.FOOD);
+    }
+
+    private boolean takeFoodWithinReach(ServerWorld world, HearthResident resident) {
         for (ItemEntity item : floorProps(world, resident)) {
             ItemStack stack = item.getStack();
             if (!stack.contains(DataComponentTypes.FOOD)) continue;
@@ -2244,6 +2255,16 @@ public final class HearthMod implements ModInitializer {
             item.setStack(stack.copyWithCount(stack.getCount() - 1));
             if (item.getStack().isEmpty()) item.discard();
             event(world, resident, "food", "Picked up " + name + ".");
+            return true;
+        }
+        for (var slot : exhibits(world, resident)) {
+            if (!servingFoodWithinReach(resident, slot)) continue;
+            ItemStack stack = slot.getItemStack();
+            if (!receiveFood(resident, stack.copyWithCount(1))) continue;
+            slot.setItemStack(stack.copyWithCount(stack.getCount() - 1));
+            resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, slot.getPos());
+            resident.swingHand(Hand.MAIN_HAND);
+            event(world, resident, "food", "Took " + stack.getName().getString() + " from a public serving tray.");
             return true;
         }
         return false;
@@ -2573,6 +2594,7 @@ public final class HearthMod implements ModInitializer {
                 if (visible) person.addProperty("ember_in_arms", ember.getVehicle() == actor);
             }
             var visibleObjects = exhibits(world, actor);
+            person.addProperty("food_on_table", visibleObjects.stream().anyMatch(slot -> servingFoodWithinReach(actor, slot)));
             Map<String, Integer> visibleCounts = new java.util.TreeMap<>();
             for (var display : visibleObjects) {
                 var stack = display.getItemStack();

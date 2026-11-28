@@ -341,9 +341,17 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     nearby = current.get("nearby_people", [])
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
     ember_reachable = current.get("ember_within_reach", "Ember" in nearby)
-    recent_words = any(speaker == "Ember" and line.startswith("May have said: ") for speaker, line in heard)
+    requests = []
+    for speaker, line in heard:
+        if speaker != "Ember" or not line.startswith("May have said: "):
+            continue
+        heard_line = line.removeprefix("May have said: ").strip()
+        if heard_line.endswith("?") or re.search(
+                r"\b(?:(?:can|could|would|will|may) (?:i|we|you)|i (?:want|need)|let.s|take me|show me|give me|go to)\b",
+                heard_line.casefold()):
+            requests.append(heard_line)
     ended_outing = current.get("recent_ended_outing")
-    recovering_outing = actor.caregiver and ended_outing and not recent_words
+    recovering_outing = actor.caregiver and ended_outing and not requests
     if recovering_outing:
         known.discard(ended_outing)
     known = sorted(known)
@@ -444,6 +452,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                                and (named_displays or props - {"put down", "put on market counter"})))
                                   else {"type": "string", "enum": [""]}),
     }
+    if actor.caregiver and ember_visible and position and not meal:
+        local_visits = {place["name"] for place in town["places"]
+                        if (place.get("door") and math.dist(position, place["door"]) <= 28)
+                        or any(words_in(place["name"], line) for line in requests)}
+        properties["visit"]["enum"] = ["", *(name for name in known if name in local_visits)]
     instruction = (
         f"You are {actor.name}, a resident of Hearth. {actor.personality} Your long-term aim is {actor.aim} "
         "You have lived in Hearth and know the public landmarks. Your agenda is a suggestion about your day. "
@@ -634,6 +647,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "Welcome is an invitation to try during a demonstration. Repeated reassurance in place can stall the activity. "
             "Look at recent_decisions and change what you do if your last invitation accomplished little. "
             "Let her try with objects before asking her to choose or count them."
+            " While she is learning to walk with you, choose a nearby activity from the available destinations. "
+            "If you can see a table with things to handle, stop there before starting a longer trip. "
             " Carry a small object from a nearby cupboard when you pass one, so you have something to share on walks. "
             "At the Square, Mara's Home, the Workshop, the Market, and the Library, check the public cupboards for things you can bring."
             " If Ember needs help eating, use 'get Ember a meal' or 'feed Ember'. When she can try taking and eating food "
@@ -650,7 +665,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 " You have already given her time to walk. If she isn't going your way, stay and do something here, "
                 "or pick her up to get to a nearby place together. Don't keep calling her along the same route."
             )
-        if stalled and not meal and not current.get("ember_in_arms") and not recent_words:
+        if stalled and not meal and not current.get("ember_in_arms") and not requests:
             properties["outing"]["enum"] = ["stop"]
             properties["visit"]["enum"] = ["", *cupboard_choices]
             instruction += (
@@ -783,7 +798,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         elif not held and not current.get("can_walk", True):
             instruction += (
                 " Your hunger has left you unable to walk, but you can still reach. If pantry_within_reach or "
-                "food_on_ground is true, try 'take food' now and then eat the portion. "
+                "food_on_ground or food_on_table is true, try 'take food' now and then eat the portion. "
                 "If there is nothing within reach, ask someone to bring you food."
             )
         elif "get a meal" in food:
@@ -812,6 +827,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "meal_recipient": current.get("meal_recipient"),
                 "remembered_neighbors": known_neighbors, "pantry_within_reach": current.get("pantry_within_reach", False),
                 "food_on_ground": current.get("food_on_ground", False),
+                "food_on_table": current.get("food_on_table", False),
                 "can_walk":current.get("can_walk", True)}
     if actor.caregiver:
         last_meal = current.get("since_mara_fed_ember")
@@ -840,7 +856,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     # Reserve short, hands-on turns when there is actually something to share.
     # Mara still chooses which thing to use, how to present it, and what to say.
-    if (actor.caregiver and current.get("ember_in_view") and "Ember" in nearby and not meal and not recent_words
+    if (actor.caregiver and current.get("ember_in_view") and "Ember" in nearby and not meal and not requests
             and not current.get("ember_in_arms") and hunger < 0.72 and not waiting_for_choice
             and not (offering and not recent_response)):
         choices = {}
@@ -867,6 +883,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 for target, other in ((first, second), (second, first)):
                     choices[f"ask Ember to touch {target} beside {other}"] = {
                         "lookAt": first, "compare_with": second, "ask_for": target,
+                        "guide_comparison": True,
+                        "seek": not ember_reachable and not current.get("approaching_ember", False),
                     }
         if choices:
             prompt = (

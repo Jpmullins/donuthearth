@@ -376,6 +376,8 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(model.options, ["show Apple in your hand", "offer Apple for Ember to take"])
         self.assertEqual((turn["prop"], turn["offer_prop"], turn["say"], turn["visit"]), ("Apple", True, "Apple.", ""))
         self.assertEqual(turn["comparison_invitation"], "Look over here.")
+        word = (("Ember", "May have said: Apple."),)
+        self.assertEqual(decision(model, mara, current, {"places": []}, word, (), {})["prop"], "Apple")
         request = (("Ember", "May have said: Let's go to the market."),)
         self.assertEqual(decision(model, mara, current, {"places": []}, request, (), {})["visit"], "Market")
 
@@ -425,6 +427,8 @@ class MinecraftSensesTest(TestCase):
                          ["ask Ember to touch Apple beside Carrot", "ask Ember to touch Carrot beside Apple"])
         self.assertEqual((result["lookAt"], result["compare_with"], result["ask_for"]), ("Apple", "Carrot", "Apple"))
         self.assertEqual(result["say"], "Could you touch the apple?")
+        self.assertTrue(result["guide_comparison"])
+        self.assertFalse(result["seek"])
         decision(model, mara, {**current, "recent_comparison": "Apple and Carrot"}, {"places": []},
                  (), (), {}, recent_response=True)
         self.assertFalse(any(action.startswith("ask Ember") for action in model.options))
@@ -514,6 +518,22 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(model.food, ["bring Ember a snack"])
         decision(model, mara, together, town, request, (), {})
         self.assertIn("get Ember a meal", model.food)
+
+    def test_mara_can_plan_close_activities_or_follow_a_clear_farther_request(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                return {"visit": schema["properties"]["visit"]["enum"]}
+
+        model = ResidentModel()
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        town = {"places": [{"name": "Bakery lane table", "door": [120, 65, 38]},
+                           {"name": "East shelter", "door": [217, 65, -5]}]}
+        current = {"plan": {}, "ember_in_view": True, "position": [112, 65, 41]}
+        uncertain = (("Ember", "May have said: East shelter."),)
+        request = (("Ember", "May have said: Can we go to the East shelter?"),)
+        self.assertEqual(decision(model, mara, current, town, uncertain, (), {})["visit"], ["", "Bakery lane table"])
+        self.assertEqual(decision(model, mara, current, town, request, (), {})["visit"],
+                         ["", "Bakery lane table", "East shelter"])
 
     def test_old_body_observations_remain_usable_without_replaying_their_control_credit(self):
         with TemporaryDirectory() as folder:
