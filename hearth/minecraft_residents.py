@@ -439,6 +439,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " For a hands-on turn, choose a real object in prop, address Ember with its name, set offer_prop true, "
             "and leave visit, outing, carry, and food empty. Start by saying the name, then add a brief invitation. "
             "You will lift the object, name it while she can see it, and hold it out for her turn. "
+            "Use comparison_invitation for a separate short phrase to bring her attention to you if she isn't already looking. "
             "If she takes it, name what she now holds."
         )
     if offering:
