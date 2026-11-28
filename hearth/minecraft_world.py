@@ -75,6 +75,8 @@ SERVING_TABLES = {
     "Orchard table": ((79, 11), ("apple", "bread")),
     "Kitchen lane table": ((37, 31), ("bread", "carrot")),
     "North meadow table": ((92, -8), ("apple", "baked_potato")),
+    "Bakery lane table": ((124, 36), ("apple", "bread", "carrot")),
+    "Music Room table": ((149, 42), ("carrot", "apple", "bread")),
     "East shelter table": ((211, -7), ("carrot", "bread", "apple")),
 }
 

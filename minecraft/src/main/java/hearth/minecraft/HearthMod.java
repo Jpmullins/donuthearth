@@ -620,6 +620,7 @@ public final class HearthMod implements ModInitializer {
             Dialogue turn = dialogues.get(name);
             if (actor == null || actor.isUsingItem() || errands.containsKey(name) || (turn != null && (turn.prop() != null
                     || turn.display() != null || turn.comparison() != null || turn.handReference() != null))
+                    || (comparisonChoice != null && comparisonChoice.speaker == actor)
                     || propOffers.containsKey(name)) continue;
             Place destination = journey.destination;
             boolean carrying = journey.withEmber && ember != null && ember.getVehicle() == actor;
@@ -710,7 +711,8 @@ public final class HearthMod implements ModInitializer {
                                                36, true, turn.preparation())) continue;
                 if (pair != null && comparisonChoice != null) continue;
                 if (pair != null && !prepareViewing(world, speaker, ember,
-                    java.util.List.of(pair.first().getPos(), pair.second().getPos()), 49, false, turn.preparation())) continue;
+                    java.util.List.of(pair.first().getPos(), pair.second().getPos()),
+                    turn.preparation().requested.isEmpty() ? 49 : 20.25, false, turn.preparation())) continue;
                 var display = turn.display();
                 if (display != null && !displayInFrame(world, speaker, ember, display)) {
                     if (showableDisplay(world, speaker, ember, display)) {
@@ -997,7 +999,7 @@ public final class HearthMod implements ModInitializer {
             comparisonChoice = null;
             return;
         }
-        if (!choice.requested.isEmpty() && (!canHear(choice.speaker, ember) || !unobstructedView(ember))) {
+        if (!choice.requested.isEmpty() && (!canHear(choice.speaker, ember) || !unobstructedView(ember) || ember.hasVehicle())) {
             finishReferenceTrial(world, choice, null, "interrupted");
             comparisonChoice = null;
             return;

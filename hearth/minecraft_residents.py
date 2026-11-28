@@ -247,6 +247,24 @@ def shared_activity(events, name, tick):
     return None
 
 
+def named_encounters(events):
+    """Recall names through enacted demonstrations the resident took part in."""
+    cues = {(event["who"], event["tick"]): event["content"] for event in events
+            if event["kind"] in ("showed", "showed display", "hand reference")}
+    for event in events:
+        if event["kind"] != "speech" or event.get("ear") is None:
+            continue
+        name = cues.get((event["who"], event["tick"]))
+        if name and words_in(name, event["content"]):
+            yield event["who"], name.casefold(), event["tick"]
+
+
+def words_in(name, line):
+    words = " ".join(re.findall(r"[^\W_]+", name.casefold()))
+    said = " ".join(re.findall(r"[^\W_]+", line.casefold()))
+    return bool(words) and f" {words} " in f" {said} "
+
+
 def interpretation(words, sound, listener, events):
     """Keep a repeated phrase in the conversation without treating it as a fresh request."""
     tokens = re.findall(r"[^\W_]+", words.casefold())
@@ -323,6 +341,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     pairs = current.get("comparison_pairs", [])
     waiting_for_choice = current.get("presenting_comparison") or current.get("waiting_for_comparison_response")
     comparison_names = sorted({name for pair in pairs for name in pair}) if not meal and not waiting_for_choice else []
+    familiar_names = set(current.get("names_you_shared", ()))
+    familiar_pairs = [
+        (first, second) for first, second in pairs
+        if first.casefold() in familiar_names and second.casefold() in familiar_names
+        and not words_in(first, second) and not words_in(second, first)
+    ] if comparison_names and not current.get("recent_comparison") else []
     can_share_view = bool(comparison_names or (counter is not None and ember_visible and not meal))
     failed_meal = current.get("recent_meal_failure", False)
     held = current.get("carrying_food")
@@ -394,7 +418,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                         else {"type": "integer", "enum": [-1]}),
         "reference_hand": {"type": "string", "enum": ["", ember_hand] if ember_hand else [""]},
         "compare_with": {"type": "string", "enum": ["", *comparison_names]},
-        "ask_for": {"type": "string", "enum": ["", *comparison_names]},
+        "ask_for": {"type": "string", "enum": ["", *sorted({name for pair in familiar_pairs for name in pair})]},
         "guide_comparison": {"type": "boolean", "enum": [False, True] if actor.caregiver and can_share_view else [False]},
         "comparison_invitation": ({"type": "string", "maxLength": 45} if (
             can_share_view or (actor.caregiver and "Ember" in nearby and not meal
@@ -558,10 +582,14 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "and leave show_display, prop, reference_hand, and visit empty. "
             "The question waits for both to come into view. Notice which object she looked at or reached toward, "
             "and help her look again if she chose another. If she is looking elsewhere, put a short invitation in comparison_invitation "
-            "to draw her attention before the question. For a direct touch request, put the name of the requested object "
-            "in ask_for and use a line like 'Could you touch the red apple?' with the actual name. Leave ask_for empty for "
-            "an open question or when you count the objects together."
+            "to draw her attention before the question."
         )
+        if familiar_pairs:
+            instruction += (
+                " Both items in each familiar pair are things you've named together. For a direct touch request, "
+                "choose a familiar pair, put the requested object in ask_for, and say 'Could you touch the apple?' "
+                "using the actual name. Leave ask_for empty for an open question or when counting together."
+            )
         if actor.caregiver:
             instruction += (
                 " Choose guide_comparison when Ember is in your arms or needs help getting a little room to see both stands. "
@@ -758,6 +786,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "guiding_comparison": current.get("guiding_comparison", False),
                 "waiting_for_comparison_response": current.get("waiting_for_comparison_response", False),
                 "comparison_pairs": pairs, "recent_comparison": current.get("recent_comparison"),
+                "pairs_you_have_named_together": familiar_pairs,
                 "recent_presentation": current.get("recent_presentation"),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
                 "food_you_are_carrying": held, "recent_meal": eaten, "meal_errand":meal,
@@ -814,6 +843,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     if blocked and blocked.startswith("The display"):
                         continue
                     choices[f"point to {display} on its stand"] = {"show_display": display}
+        if (recent_response or activity) and not offering and not ember_hand:
+            for first, second in familiar_pairs:
+                for target, other in ((first, second), (second, first)):
+                    choices[f"ask Ember to touch {target} beside {other}"] = {
+                        "lookAt": first, "compare_with": second, "ask_for": target,
+                    }
         if choices:
             prompt = (
                 f"You are {actor.name}, Ember's caregiver in Hearth. {actor.personality} "
@@ -831,16 +866,25 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     " You've returned to the same object several times. Offer a different thing if she has moved on, "
                     "or connect it to what she is doing if she is still interested."
                 )
+            if familiar_pairs:
+                prompt += (
+                    " If she is still playing with you, you can ask her to touch one of two things you have "
+                    "already named together. Say 'Could you touch the apple?' with the actual name. Let her choose."
+                )
             step = {"type": "object", "additionalProperties": False, "required": ["action", "say", "invite"],
                     "properties": {"action": {"type": "string", "enum": list(choices)},
                                    "say": {"type": "string", "minLength": 1, "maxLength": 45},
                                    "invite": {"type": "string", "maxLength": 28}}}
             turn = giver.respond(prompt, json.dumps(evidence, ensure_ascii=False), step)
             actions = choices[turn["action"]]
-            target = next(actions[key] for key in ("reference_hand", "prop", "show_display") if key in actions)
-            said = " " + " ".join(re.findall(r"\w+", turn["say"].casefold())) + " "
-            name = " " + " ".join(re.findall(r"\w+", target.casefold())) + " "
-            line = turn["say"] if name in said else f"{target[0].upper()}{target[1:]}."
+            target = next(actions[key] for key in ("ask_for", "reference_hand", "prop", "show_display") if key in actions)
+            line = turn["say"]
+            if "ask_for" in actions:
+                noun = re.escape(target.casefold())
+                if not re.fullmatch(rf"(?:can|could|would) you touch the {noun}[?.]?", line.strip().casefold()):
+                    line = f"Could you touch the {target.casefold()}?"
+            elif not words_in(target, line):
+                line = f"{target[0].upper()}{target[1:]}."
             return {
                 "resident": actor.name, "goal": turn["action"], "visit": "",
                 "outing": "stop" if properties["outing"]["enum"] == ["stop"] else "", "say": line,
@@ -937,9 +981,14 @@ def main():
                 if ember_attempt:
                     responses[listener] = max(responses.get(listener, -1), event["tick"])
 
-    for event in entries_since(home / "events.jsonl", max(0, initial["tick"] - 7 * DAY_TICKS)):
-        if (event["tick"] < first_live_event and event["kind"] in ("speech", *witnessed_actions)
-                and outside_diagnostics(event, diagnostics)):
+    recent_history = [event for event in entries_since(home / "events.jsonl", max(0, initial["tick"] - 7 * DAY_TICKS))
+                      if outside_diagnostics(event, diagnostics)]
+    names_shared = {name: {} for name in roles}
+    for who, thing, tick in named_encounters(recent_history):
+        if who in names_shared:
+            names_shared[who][thing] = tick
+    for event in recent_history:
+        if event["tick"] < first_live_event and event["kind"] in ("speech", *witnessed_actions):
             remember(event, event["content"], from_memory=True)
 
     with (ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-resident") as pool,
@@ -947,6 +996,7 @@ def main():
           ThreadPoolExecutor(max_workers=1, thread_name_prefix="minecraft-ear") as recognizer):
         air = HearthAir(home, args.microphone, voice, speakers)
         cleared = 0.0
+        last_name_tick = initial["tick"]
         while args.turns is None or completed < args.turns:
             try:
                 state = read(home / "observer.json")
@@ -954,6 +1004,11 @@ def main():
                 sleep(0.5)
                 continue
             local_events = [event for event in state.get("events", []) if outside_diagnostics(event, diagnostics)]
+            if state["tick"] > last_name_tick:
+                for who, thing, when in named_encounters(local_events):
+                    if who in names_shared and when > last_name_tick:
+                        names_shared[who][thing] = when
+                last_name_tick = state["tick"]
             for event in local_events:
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
                 if identity in visited_events or event["kind"] not in (
@@ -1044,7 +1099,8 @@ def main():
                 together = "Ember" in resident.get("nearby_people", [])
                 caregiver = roles[name].caregiver
                 if any(resident.get(stage) for stage in ("presenting_counter", "speaking", "eating", "presenting_object",
-                                                          "presenting_display", "presenting_comparison")):
+                                                          "presenting_display", "presenting_comparison",
+                                                          "waiting_for_comparison_response")):
                     continue
                 if caregiver and resident.get("offering_object") and name not in urgent:
                     continue
@@ -1055,6 +1111,9 @@ def main():
                     response = tick - last_response <= 100 and last_response > answered.get(name, -1000)
                     activity = shared_activity(local_events, name, tick)
                     heard_here = local_hearing(heard[name], tick, caregiver=caregiver)
+                    names_shared[name] = {thing: when for thing, when in names_shared[name].items()
+                                          if tick - when <= 7 * DAY_TICKS}
+                    resident = {**resident, "names_you_shared": sorted(names_shared[name])}
                     if caregiver and (destination := resident.get("shared_outing")):
                         walk_events = [event for event in local_events if event["who"] == name
                                        and event["kind"] == "walk" and tick - event["tick"] <= 900]

@@ -22,7 +22,9 @@ from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_tu
 from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SIDE_CONTACT, SUPPORTED, AcousticOutcome,
                                   ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, SHORT_PRINT_BYTES, Senses,
                                   VISION_SIZE, hand_policy, native_resolution, policy_choices, policy_statistics)
-from hearth.minecraft_residents import decision, interpretation, last_meal, local_hearing, prepare_turn, shared_activity, spatial_audio
+from hearth.minecraft_residents import (
+    decision, interpretation, last_meal, local_hearing, named_encounters, prepare_turn, shared_activity, spatial_audio,
+)
 from hearth.minecraft_review import most_recent_meal, review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     save, side_pressure, voice_effort)
@@ -44,6 +46,19 @@ class MinecraftSensesTest(TestCase):
             self.assertIn("minecraft:lectern", shelter)
             self.assertIn("minecraft:carrot", delivery)
             self.assertEqual(shelter.count("run summon minecraft:item_display"), len(EAST_SHELTER["original_stock"]))
+
+    def test_neighborhood_tables_have_reachable_portions_and_directions(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            atlas = export(root)
+            delivery = (root / "world/datapacks/hearth/data/hearth/function/pantry_deliveries.mcfunction").read_text()
+            tables = {place["name"]: place for place in atlas["places"]}
+            for name, x, z, food in (("Bakery lane table", 124, 36, "apple"),
+                                     ("Music Room table", 149, 42, "carrot")):
+                self.assertEqual(tables[name]["door"], [x, 65, z + 1])
+                self.assertEqual(set(tables[name]["original_stock"]), {"apple", "bread", "carrot"})
+                self.assertTrue(any(f"positioned {x+.5} 65.75 {z+.5}" in line
+                                    and f'minecraft:{food}"' in line for line in delivery.splitlines()))
 
     def test_town_lighting_is_part_of_construction_and_preserves_occupied_blocks(self):
         with TemporaryDirectory() as directory:
@@ -390,6 +405,39 @@ class MinecraftSensesTest(TestCase):
         result = decision(model, mara, current, {"places": []}, (), (), {})
         self.assertEqual(model.choices, ["point to apple on its stand"])
         self.assertEqual(result["show_display"], "apple")
+
+    def test_mara_can_ask_for_one_of_two_familiar_items_without_a_side_cue(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.options = schema["properties"]["action"]["enum"]
+                asks = [action for action in self.options if action.startswith("ask Ember")]
+                return {"action": asks[0] if asks else self.options[0],
+                        "say": "Touch the one on your left.", "invite": "Look over here."}
+
+        model = ResidentModel()
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
+                   "showable_displays": ["Apple", "Carrot", "Bread"],
+                   "comparison_pairs": [["Apple", "Carrot"], ["Apple", "Bread"]],
+                   "names_you_shared": ["apple", "carrot"]}
+        result = decision(model, mara, current, {"places": []}, (), (), {}, recent_response=True)
+        self.assertEqual([action for action in model.options if action.startswith("ask Ember")],
+                         ["ask Ember to touch Apple beside Carrot", "ask Ember to touch Carrot beside Apple"])
+        self.assertEqual((result["lookAt"], result["compare_with"], result["ask_for"]), ("Apple", "Carrot", "Apple"))
+        self.assertEqual(result["say"], "Could you touch the apple?")
+        decision(model, mara, {**current, "recent_comparison": "Apple and Carrot"}, {"places": []},
+                 (), (), {}, recent_response=True)
+        self.assertFalse(any(action.startswith("ask Ember") for action in model.options))
+
+    def test_mara_remembers_only_names_spoken_in_audible_shared_demonstrations(self):
+        events = []
+        for tick, item, line, ear in ((10, "Apple", "Pineapple.", [0, 65, 0]),
+                                      (20, "Carrot", "Carrot.", None),
+                                      (30, "Bread", "You can take the bread.", [0, 65, 0])):
+            events.extend(({"who": "Mara", "tick": tick, "kind": "showed", "content": item},
+                           {"who": "Mara", "tick": tick, "kind": "speech", "content": line, "ear": ear}))
+        events.append({"who": "Mara", "tick": 40, "kind": "speech", "content": "Pear.", "ear": [0, 65, 0]})
+        self.assertEqual(list(named_encounters(events)), [("Mara", "bread", 30)])
 
     def test_presentation_invitation_and_label_are_prepared_as_separate_audio(self):
         def voice(_resident, text):
