@@ -11,7 +11,7 @@ from pathlib import Path
 from shutil import copy2
 
 from .town import PLACES
-from .town_content import AGENDAS, DISTRICTS, KINDS, ROOM_STOCK, WIDE_SIZE
+from .town_content import AGENDAS, DAY_TICKS, DISTRICTS, KINDS, ROOM_STOCK, WIDE_SIZE
 
 
 FLOOR = 64
@@ -284,6 +284,17 @@ def community_pantries():
         yield f"execute if block {x} {y} {z} minecraft:air run {setblock(x, y, z, barrel)}"
 
 
+def pantry_deliveries():
+    """Deliver a few portions to public cupboards each Hearth day."""
+    cupboards = (*COMMUNITY_PANTRIES.values(), (24, 65, 6), (28, 65, 20), (45, 65, 4), (5, 65, 24))
+    for x, y, z in cupboards:
+        at = f"{x} {y} {z}"
+        for slot, food in enumerate(("bread", "apple", "carrot")):
+            yield (f"execute if block {at} minecraft:barrel unless data block {at} Items[{{Slot:{slot}b}}] "
+                   f"run item replace block {at} container.{slot} with minecraft:{food}")
+    yield f"schedule function hearth:pantry_deliveries {DAY_TICKS}t replace"
+
+
 def play_court():
     """Make a small, walkable public court with a turn at the entrance."""
     fence = "minecraft:oak_fence"
@@ -392,6 +403,7 @@ def export(root):
     (functions / "paths.mcfunction").write_text("\n".join(paths(width,height))+"\n")
     (functions / "surroundings.mcfunction").write_text("\n".join(surroundings(width, height))+"\n")
     (functions / "community_pantries.mcfunction").write_text("\n".join(community_pantries())+"\n")
+    (functions / "pantry_deliveries.mcfunction").write_text("\n".join(pantry_deliveries())+"\n")
     (functions / "comparison_displays.mcfunction").write_text("\n".join(comparison_displays())+"\n")
     (functions / "reading_desks.mcfunction").write_text("\n".join(reading_desks())+"\n")
     (functions / "play_court.mcfunction").write_text("\n".join(play_court())+"\n")
@@ -406,7 +418,7 @@ def export(root):
     build = ["kill @e[tag=hearth_display]", "function hearth:surroundings", *blocks,
              *(f"function hearth:{key(place['name'])}" for place in overview["places"]),
              *orchard_and_water(), "function hearth:community_pantries", "function hearth:comparison_displays",
-             "function hearth:reading_desks",
+             "function hearth:reading_desks", "function hearth:pantry_deliveries",
              "kill @e[tag=hearth_resident]"]
     for name,(x,z) in RESIDENTS.items():
         pockets = ",HearthStock:[" + ",".join(display_stack(KINDS[toy]) for toy in MARA_TOYS) + "]" if name == "Mara" else ""

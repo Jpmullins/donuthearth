@@ -434,7 +434,11 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         elif not meal and held:
             instruction += " Your hunger is now severe and you have food in hand. Eat that portion now before continuing your plans."
         elif not held and not current.get("can_walk", True):
-            instruction += " Your hunger has left you unable to walk. Ask someone within earshot to bring you food."
+            instruction += (
+                " Your hunger has left you unable to walk, but you can still reach. If you are beside a pantry, "
+                "try 'take food' and then eat the portion. Food is delivered to the public pantries each day. "
+                "If there is nothing within reach, ask someone to bring you food."
+            )
         elif "get a meal" in food:
             instruction += " Your hunger is now severe. Choose 'get a meal' while you can still walk."
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
