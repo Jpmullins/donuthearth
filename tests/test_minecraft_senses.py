@@ -381,6 +381,8 @@ class MinecraftSensesTest(TestCase):
                          "May be repeating something just heard: You can reach for it!")
         self.assertEqual(interpretation("Apple", sound, "Nell", [speech]), "May have said: Apple")
         self.assertEqual(interpretation("Apple", {**sound, "tick": 300}, "Mara", [speech]), "May have said: Apple")
+        self.assertEqual(interpretation("Apple", {**sound, "tick": 400}, "Mara", [{**speech, "content": "Apple."}]),
+                         "May be repeating something just heard: Apple")
         self.assertEqual(interpretation("Can we get an apple?", sound, "Mara", [speech]),
                          "May have said: Can we get an apple?")
         self.assertEqual(interpretation("", sound, "Mara", []), sound["content"])
@@ -464,6 +466,17 @@ class MinecraftSensesTest(TestCase):
         turn = decision(model, mara, holding, town, (), (), {}, True, shared_activity(events, "Mara", 485))
         self.assertEqual(model.options, ["stay near Ember while she handles the object"])
         self.assertFalse(turn["say"] or turn["reference_hand"])
+
+    def test_mara_finds_something_to_share_when_reassurance_has_become_repetitive(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                return {"food": schema["properties"]["food"]["enum"][0]}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True, "ember_within_reach": True}
+        prior = ({"address": "Ember", "say": "I'm right here with you."},) * 3
+        turn = decision(ResidentModel(), mara, current, {"places": []}, (), prior, {})
+        self.assertEqual(turn["food"], "bring Ember a snack")
 
     def test_mara_can_recover_a_missed_show_when_it_is_her_only_object(self):
         class ResidentModel:

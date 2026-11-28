@@ -303,14 +303,14 @@ def interpretation(words, sound, listener, events):
         phrase = " " + " ".join(tokens) + " "
         for event in reversed(events):
             age = sound["tick"] - event["tick"]
-            if age > 160:
+            if age > 420:
                 break
             if age < 0 or event["kind"] != "speech" or "Ember" not in event["audience"]:
                 continue
             if listener != event["who"] and listener not in event["audience"]:
                 continue
             said = " " + " ".join(re.findall(r"[^\W_]+", event["content"].casefold())) + " "
-            if phrase in said:
+            if (age <= 160 and phrase in said) or (len(tokens) <= 3 and phrase == said):
                 return f"May be repeating something just heard: {words}"
         return f"May have said: {words}"
     return sound["content"]
@@ -526,7 +526,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "Use an empty string for actions you do not choose. "
         "A note goes on a public board if you are near one."
         " A tentative hearing of Ember is fallible. Respond to what you see or gently check what she meant. "
-        "Do not treat a tentative transcription alone as a refusal or a reason to break off time together."
+        "Acknowledge that you heard a sound without telling her which words she said. Do not treat a tentative "
+        "transcription alone as a refusal or a reason to break off time together."
         " You feel the effects of walking, weather, and eating. If you want to eat or share food, "
         "first get a portion from reachable stock, then eat it or set it down. "
         "Taking food works if there is a portion on the ground within reach or a nearby pantry has food."
@@ -845,6 +846,24 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             )
             if not prop_in_hand and reachable_props:
                 instruction += " You can pick up a reachable object to bring on your way to her."
+    repeated_reassurance = len(prior) >= 3 and all(
+        turn.get("address") == "Ember" and not any(turn.get(key) for key in (
+            "visit", "food", "carry", "prop", "reference_hand", "show_display", "lookAt", "compare_with",
+        )) for turn in prior[-3:]
+    )
+    if (actor.caregiver and repeated_reassurance and "Ember" in nearby and ember_visible
+            and not (props or named_displays or ember_hand or cupboard_choices or books or labels or requests or meal)
+            and not current.get("ember_in_arms") and hunger < 0.72 and current.get("can_walk", True)
+            and "bring Ember a snack" in food):
+        properties["food"]["enum"] = ["bring Ember a snack"]
+        properties["visit"]["enum"] = [""]
+        properties["outing"]["enum"] = ["stop" if shared_outing else ""]
+        properties["carry"]["enum"] = [""]
+        properties["seek"]["enum"] = [False]
+        instruction += (
+            " You have already checked in with Ember several times. There is nothing here to try together. "
+            "Tell her you're getting something to share and bring a real portion back to her."
+        )
     if hunger >= 0.72 and not meal:
         meal_action = ""
         if held:
@@ -859,7 +878,10 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             properties["outing"]["enum"] = ["stop" if shared_outing else ""]
             properties["seek"]["enum"] = [False]
             properties["carry"]["enum"] = ["set down" if current.get("ember_in_arms") else ""]
-            instruction += " Pause your plans to eat. You can let anyone nearby know what you're doing."
+            instruction += (
+                " Pause your plans to eat. You can show your own action as you do it. If you are eating the item "
+                "you had planned to share, do not say that it is still available for someone else to take."
+            )
     if eaten is not None and hunger < 0.35 and not meal:
         instruction += (
             " Your recent_meal records food you already ate, and you feel fed. Carry on with the part of your "
@@ -1284,7 +1306,7 @@ def main():
                     continue
                 heard_here = local_hearing(heard[name], tick, caregiver=caregiver)
                 if (caregiver and (offered := resident.get("offering_object"))
-                        and resident["felt"]["hunger"] < 0.72
+                        and resident["felt"]["hunger"] < 0.9
                         and not possible_requests(heard_here, (*place_names, offered))):
                     continue
                 interval = (75 if together else 150) if caregiver else (100 if together else 350)
