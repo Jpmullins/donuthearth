@@ -89,6 +89,8 @@ def prepare_turn(teacher, folder, turn):
                 "comparison_invitation": ""}
     invitation = turn.get("comparison_invitation", "").strip()
     if invitation:
+        if turn.get("ask_for"):
+            invitation = "Look at these."
         cue_audio, cue_ticks = record(invitation)
         turn = {**turn, "comparison_invitation": invitation if cue_audio else "",
                 "invitation_audio": cue_audio, "invitation_ticks": cue_ticks}

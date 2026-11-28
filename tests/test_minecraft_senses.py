@@ -454,7 +454,8 @@ class MinecraftSensesTest(TestCase):
 
     def test_presentation_invitation_and_label_are_prepared_as_separate_audio(self):
         def voice(_resident, text):
-            duration = {"Look over here.": 8000, "Apple.": 4000}[text]
+            duration = {"Look over here.": 8000, "Apple.": 4000, "Look at these.": 8000,
+                        "Touch the apple.": 16000}[text]
             with BytesIO() as buffer:
                 with wave.open(buffer, "wb") as clip:
                     clip.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
@@ -468,6 +469,10 @@ class MinecraftSensesTest(TestCase):
             self.assertNotEqual(turn["invitation_audio"], turn["audio"])
             self.assertEqual(set(prepared.glob("*.wav")),
                              {prepared / f"{turn[key]}.wav" for key in ("audio", "invitation_audio")})
+            request = prepare_turn(voice, prepared, {"resident": "Mara", "say": "Touch the apple.",
+                                                   "comparison_invitation": "The apple is on the left.", "ask_for": "Apple"})
+            self.assertEqual(request["comparison_invitation"], "Look at these.")
+            self.assertTrue(request["invitation_audio"])
 
     def test_mara_can_choose_and_end_an_outing_using_the_visible_state(self):
         class ResidentModel:

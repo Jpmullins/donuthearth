@@ -804,7 +804,10 @@ public final class HearthMod implements ModInitializer {
                 && (ember.getVehicle() == speaker || !roomToSee(world, ember, eye, targets, center, rangeSquared, market))) {
             preparation.attempted = true;
             preparation.destination = startViewGuide(world, speaker, ember, targets, center, rangeSquared, market);
-            if (preparation.destination != null) return false;
+            if (preparation.destination != null) {
+                inviteToView(world, speaker, ember, preparation, center);
+                return false;
+            }
         }
         inviteToView(world, speaker, ember, preparation, center);
         return false;
@@ -836,7 +839,14 @@ public final class HearthMod implements ModInitializer {
                 }
             }
         }
-        candidates.sort(Comparator.comparingDouble(pos -> speaker.squaredDistanceTo(Vec3d.ofBottomCenter(pos))));
+        // Put the objects in front of Ember's current gaze if there is a reachable place to do so.
+        // Her camera remains under her own control during and after the carry.
+        Vec3d gaze = ember.getRotationVec(1);
+        candidates.sort(Comparator.comparingDouble(pos -> {
+            Vec3d feet = Vec3d.ofBottomCenter(pos);
+            Vec3d towardObjects = center.subtract(feet.add(0, 1.62, 0)).normalize();
+            return 10 * (1 - gaze.dotProduct(towardObjects)) + 0.15 * Math.sqrt(speaker.squaredDistanceTo(feet));
+        }));
         var navigation = speaker.getNavigation();
         for (BlockPos pos : candidates) {
             if (!world.getBlockState(pos.down()).isSideSolidFullSquare(world, pos.down(), Direction.UP)
@@ -939,8 +949,9 @@ public final class HearthMod implements ModInitializer {
         return text.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").strip();
     }
 
-    private static String referenceTarget(DisplayPair pair, String requested, String line, String audio) {
+    private static String referenceTarget(DisplayPair pair, String requested, String line, String audio, String invitation) {
         if (pair == null || requested.isEmpty() || audio == null || audio.isBlank()) return "";
+        if (!invitation.isEmpty() && !words(invitation).equals("look at these")) return "";
         String first = " " + words(itemName(pair.first())) + " ";
         String second = " " + words(itemName(pair.second())) + " ";
         if ((first.contains(second) || second.contains(first))
@@ -1753,9 +1764,10 @@ public final class HearthMod implements ModInitializer {
                 walk(world, resident, place, true);
                 place = null;
             }
-            String requested = referenceTarget(comparison, shortText(order.ask_for(), 65), spoken, order.audio());
+            String invitation = shortText(order.comparison_invitation(), 45);
+            String requested = referenceTarget(comparison, shortText(order.ask_for(), 65), spoken, order.audio(), invitation);
             ViewPreparation preparation = visualTurn
-                ? new ViewPreparation(mara && order.guide_comparison(), shortText(order.comparison_invitation(), 45),
+                ? new ViewPreparation(mara && order.guide_comparison(), invitation,
                     order.invitation_audio(), speechDuration(order.invitation_ticks()), requested) : null;
             dialogues.put(order.resident(), new Dialogue(spoken, place, now + (prop.isEmpty() && display == null ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
