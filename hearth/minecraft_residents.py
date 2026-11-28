@@ -424,8 +424,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if can_offer:
         instruction += (
             " For a hands-on turn, choose a real object in prop, address Ember with its name, set offer_prop true, "
-            "and leave visit, outing, carry, and food empty. Say the name and a brief invitation, then hold it out. "
-            "You will stay in place while she has time to reach with an empty hand. If she takes it, name what she now holds."
+            "and leave visit, outing, carry, and food empty. Start by saying the name, then add a brief invitation. "
+            "You will lift the object, name it while she can see it, and hold it out for her turn. "
+            "If she takes it, name what she now holds."
         )
     if offering:
         instruction += (

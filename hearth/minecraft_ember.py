@@ -575,6 +575,7 @@ class Learner:
                                         **self.grounding.metrics,
                                         "timed_views": self.grounding.timed_views,
                                         "listening_views": self.grounding.listening_views,
+                                        "recovered_listening": self.grounding.recovered_listening,
                                         "alignment": {"updates": self.grounding.alignment_steps,
                                                       **self.grounding.matches},
                                         "phrasing": {"updates": self.grounding.phrasing.steps,

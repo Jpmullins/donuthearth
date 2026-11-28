@@ -453,6 +453,9 @@ function showLearner(panel, learner) {
       if (learner.voice.grounding.listening_views !== undefined) {
         measure(panel,"Pairs with views from while Ember listened",learner.voice.grounding.listening_views.toLocaleString());
       }
+      if (learner.voice.grounding.recovered_listening) {
+        measure(panel,"Earlier views recovered for replay",learner.voice.grounding.recovered_listening.toLocaleString());
+      }
       measure(panel,"Vocal recalls",learner.voice.recalls.toLocaleString());
       if (learner.voice.grounding.held) {
         const {hits,held} = learner.voice.grounding;

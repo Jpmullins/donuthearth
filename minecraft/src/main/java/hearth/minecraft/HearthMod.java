@@ -128,7 +128,7 @@ public final class HearthMod implements ModInitializer {
                     boolean welcome, String audio, String prop, String handReference, DisplayPair comparison, int speechTicks,
                     ViewPreparation preparation, DisplayEntity.ItemDisplayEntity display, boolean withEmber,
                     boolean offerProp) {}
-    record PropOffer(String name, long until, boolean received) {}
+    record PropOffer(String name, long ready, long until, boolean received) {}
     static final class Journey {
         final Place destination;
         final boolean withEmber;
@@ -681,8 +681,11 @@ public final class HearthMod implements ModInitializer {
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 event(world, speaker, "speech", turn.line(), turn.audio());
                 long afterSpeech = now + turn.speechTicks() + 20;
+                if (turn.prop() != null) speaker.showHeldObject(afterSpeech);
                 if (turn.offerProp()) {
-                    propOffers.put(name, new PropOffer(turn.prop(), afterSpeech + 340, false));
+                    long until = afterSpeech + 340;
+                    propOffers.put(name, new PropOffer(turn.prop(), now + Math.min(25, turn.speechTicks()), until, false));
+                    speaker.showHeldObject(until);
                     event(world, speaker, "offered object", turn.prop());
                 }
                 dialogues.put(name, new Dialogue(turn.line(), turn.next(), turn.deadline(),
@@ -913,11 +916,14 @@ public final class HearthMod implements ModInitializer {
     private boolean presentInView(ServerWorld world, HearthResident actor, ServerPlayerEntity ember, String prop) {
         if (!heldName(actor).equals(prop)) return false;
         Vec3d toward = ember.getEyePos().subtract(actor.getEyePos()).multiply(1, 0, 1).normalize();
-        Vec3d shoulder = new Vec3d(-toward.z, 0, toward.x).multiply(0.28);
-        Vec3d hand = actor.getEyePos().add(0, -0.68, 0).add(toward.multiply(0.36)).add(shoulder);
+        double handSide = actor.getMainArm() == Arm.RIGHT ? 0.31 : -0.31;
+        Vec3d shoulder = new Vec3d(-toward.z, 0, toward.x).multiply(handSide);
+        Vec3d hand = actor.getEyePos().add(0, -0.36, 0).add(toward.multiply(0.58)).add(shoulder);
         if (actor.squaredDistanceTo(ember) <= 6.25 && inView(world, ember, hand)) {
             actor.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
-            actor.swingHand(Hand.MAIN_HAND);
+            actor.setBodyYaw(actor.getYaw());
+            actor.getNavigation().stop();
+            if (!actor.showHeldObject(world.getTime() + 20)) return false;
             event(world, actor, "showed", prop);
             return true;
         }
@@ -937,14 +943,15 @@ public final class HearthMod implements ModInitializer {
     private boolean acceptOffer(ServerWorld world, HearthResident giver, ServerPlayerEntity ember) {
         String name = giver.getName().getString();
         var offer = propOffers.get(name);
-        if (offer == null || offer.received() || world.getTime() >= offer.until() || ember.hasVehicle()
+        long tick = world.getTime();
+        if (offer == null || offer.received() || tick < offer.ready() || tick >= offer.until() || ember.hasVehicle()
                 || !withinFeedingReach(giver, ember) || !ember.getMainHandStack().isEmpty()
                 || !offer.name().equals(heldName(giver))) return false;
         ItemStack held = giver.getMainHandStack();
         ember.setStackInHand(Hand.MAIN_HAND, held.split(1));
         if (held.isEmpty()) giver.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
-        long tick = world.getTime();
-        propOffers.put(name, new PropOffer(offer.name(), tick + 140, true));
+        propOffers.put(name, new PropOffer(offer.name(), offer.ready(), tick + 140, true));
+        giver.lowerHand();
         lastReachTick = tick;
         keep(new Event(tick, "Ember", "received object", "Reached for and took " + offer.name() + " from " + name + ".",
             position(ember.getEyePos()), new String[]{name}, null, null));
@@ -958,8 +965,10 @@ public final class HearthMod implements ModInitializer {
         propOffers.entrySet().removeIf(entry -> {
             HearthResident giver = cast.get(entry.getKey());
             var offer = entry.getValue();
-            return giver == null || !canHear(giver, ember) || ember.hasVehicle() || world.getTime() >= offer.until()
+            boolean ended = giver == null || !canHear(giver, ember) || ember.hasVehicle() || world.getTime() >= offer.until()
                 || (!offer.received() && !offer.name().equals(heldName(giver)));
+            if (ended && giver != null && !offer.received()) giver.lowerHand();
+            return ended;
         });
     }
 
@@ -1423,6 +1432,7 @@ public final class HearthMod implements ModInitializer {
                 || !shortText(order.carry(), 20).isEmpty() || !shortText(order.food(), 40).isEmpty()
                 || (!shortText(order.prop(), 65).isEmpty() && !offer.name().equals(order.prop())))) {
             propOffers.remove(order.resident());
+            resident.lowerHand();
         }
         long now = world.getTime();
         boolean wasSeeking = mara && now < maraSearchingUntil && !withinFeedingReach(resident, ember);

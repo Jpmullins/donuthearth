@@ -13,7 +13,7 @@ import torch
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
 from hearth.minecraft_ember import HEARING_DELAY, Ears, action_examples, append_channels, effort, experiences
-from hearth.minecraft_grounding import Encounter, VocalGrounding, scene_while_listening
+from hearth.minecraft_grounding import Encounter, SceneSound, VocalGrounding, scene_while_listening
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
@@ -71,6 +71,24 @@ class MinecraftSensesTest(TestCase):
         np.testing.assert_array_equal(ticks, [20, 30, 40])
         np.testing.assert_array_equal(frames[:, 0, 0, 0], ticks)
         self.assertIsNone(scene_while_listening(vision, -50, 42))
+
+    def test_short_sounds_keep_the_real_frames_without_repeating_a_glimpse(self):
+        vision = [(tick, np.full((3, 2, 2), tick, dtype=np.uint8)) for tick in (10, 15, 20, 25)]
+        ticks, frames = scene_while_listening(vision, 12, 22)
+        np.testing.assert_array_equal(ticks, [15, 20])
+        np.testing.assert_array_equal(frames[:, 0, 0, 0], ticks)
+        ticks, _ = scene_while_listening(vision, 12, 18)
+        np.testing.assert_array_equal(ticks, [15])
+        self.assertIsNone(scene_while_listening(vision, 11, 14))
+
+    def test_alignment_ignores_padding_when_encounters_have_different_view_counts(self):
+        model = SceneSound(mouth_width=4, width=12)
+        view = torch.randn(2, 5, 64)
+        sounds = torch.randn(2, 9, 4)
+        audible = torch.ones(2, 9, dtype=torch.bool)
+        padded = torch.cat((view, torch.randn(2, 3, 64) * 500), dim=1)
+        visible = torch.arange(8).unsqueeze(0).expand(2, -1) < 5
+        torch.testing.assert_close(model(view, sounds, audible), model(padded, sounds, audible, visible))
 
     def test_action_examples_use_acknowledged_efforts_at_the_next_observation(self):
         view = torch.arange(16, dtype=torch.float32).reshape(1, 4, 4)

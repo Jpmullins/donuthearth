@@ -37,11 +37,12 @@ def scene_at(vision: Iterable[tuple[int, np.ndarray]], tick: int) -> tuple[int, 
 def scene_while_listening(vision: Iterable[tuple[int, np.ndarray]], onset: int,
                           finished: int) -> tuple[np.ndarray, np.ndarray] | None:
     glimpses = [(tick, frame) for tick, frame in vision if onset <= tick <= finished]
-    if len(glimpses) < LOOKS or glimpses[0][0] - onset > 10 or finished - glimpses[-1][0] > 10:
+    if not glimpses or glimpses[0][0] - onset > 10 or finished - glimpses[-1][0] > 10:
         return None
     if any(later[0] - earlier[0] > 20 for earlier, later in zip(glimpses, glimpses[1:])):
         return None
-    selected = [glimpses[index] for index in np.rint(np.linspace(0, len(glimpses) - 1, LOOKS)).astype(int)]
+    locations = np.rint(np.linspace(0, len(glimpses) - 1, min(len(glimpses), LOOKS))).astype(int)
+    selected = [glimpses[index] for index in locations]
     return np.asarray([tick for tick, _ in selected]), np.stack([frame for _, frame in selected])
 
 
@@ -78,12 +79,15 @@ class SceneSound(nn.Module):
         self.audio = nn.Sequential(nn.Conv1d(mouth_width, width, 5, padding=2), nn.GELU(),
                                    nn.Conv1d(width, width, 3, padding=1))
 
-    def forward(self, regions: Tensor, sounds: Tensor, audible: Tensor) -> Tensor:
+    def forward(self, regions: Tensor, sounds: Tensor, audible: Tensor, visible: Tensor | None = None) -> Tensor:
         visual = F.normalize(self.vision(regions), dim=-1)
         acoustic = F.normalize(self.audio(sounds.transpose(1, 2)).transpose(1, 2), dim=-1)
         matches = torch.einsum("ipd,jtd->ijpt", visual, acoustic)
         # Each stretch can align with its own region. Soft pooling lets more than one region contribute.
-        local = (matches * 12).softmax(dim=2).mul(matches).sum(2)
+        logits = matches * 12
+        if visible is not None:
+            logits = logits.masked_fill(~visible[:, None, :, None], -torch.inf)
+        local = logits.softmax(dim=2).mul(matches).sum(2)
         return (local * audible).sum(-1) / audible.sum(-1).clamp_min(1)
 
 
@@ -119,6 +123,7 @@ class VocalGrounding:
         self.count = 0
         self.timed_views = 0
         self.listening_views = 0
+        self.recovered_listening = 0
         self.steps = 0
         self.metrics = {}
         saved = sorted(self.directory.glob("*.npz"))
@@ -134,16 +139,17 @@ class VocalGrounding:
                     frames = full.shape[-1] if full is not None else record["sound"].shape[-1]
                     finished = onset + ceil(frames * HOP * 20 / RATE) + 4
                 listening = record.get("listening_view")
-                if listening is None and remembered:
-                    began = int(record.get("physical_onset", onset))
-                    ended = int(record.get("physical_end", finished))
+                if listening is None and remembered and "physical_onset" in record and "physical_end" in record:
+                    began = int(record["physical_onset"])
+                    ended = int(record["physical_end"])
                     first, last = np.searchsorted(remembered_ticks, (began, ended + 1))
                     recovered = scene_while_listening(((int(t), remembered[t]) for t in remembered_ticks[first:last]),
                                                      began, ended)
                     if recovered is not None:
                         listening = recovered[1]
+                        self.recovered_listening += 1
                 self.history.append(Encounter(native_resolution(record["view"]), record["sound"], full, onset,
-                                              int(finished), listening))
+                                              int(finished), native_resolution(listening) if listening is not None else None))
         if self.checkpoint.is_file():
             checkpoint = torch.load(self.checkpoint, map_location=device, weights_only=True)
             self.model.load_state_dict(checkpoint["model"])
@@ -178,8 +184,8 @@ class VocalGrounding:
                 continue
             onset, original_view, scene_tick, heard_at = episode
             physical_end = (endings or {}).get(clip)
-            listening = scene_while_listening(vision, onset if heard_at is None else heard_at,
-                                              tick if physical_end is None else physical_end)
+            listening = (scene_while_listening(vision, heard_at, physical_end)
+                         if heard_at is not None and physical_end is not None else None)
             heard = full_sound[:, -MOTOR_STEPS:]
             target = F.pad(heard, (0, MOTOR_STEPS - heard.size(-1))).numpy().astype(np.float16)
             full = full_sound.numpy().astype(np.float16)
@@ -212,11 +218,16 @@ class VocalGrounding:
         return seen, self.mouth.encode(sound)
 
     @torch.no_grad()
-    def scene_sound_inputs(self, examples: list[Encounter], include_listening: bool = False) -> tuple[Tensor, Tensor, Tensor]:
-        view = np.stack([np.concatenate((example.view, example.listening if example.listening is not None else example.view))
-                         if include_listening else example.view for example in examples])
+    def scene_sound_inputs(self, examples: list[Encounter], include_listening: bool = False) -> tuple[Tensor, ...]:
+        groups = [np.concatenate((example.view, example.listening))
+                  if include_listening and example.listening is not None else example.view for example in examples]
+        counts = [len(group) for group in groups]
+        longest = max(counts)
+        view = np.stack([np.pad(group, ((0, longest - len(group)), (0, 0), (0, 0), (0, 0))) for group in groups])
         photos = torch.as_tensor(view, device=self.device).flatten(0, 1).float() / 255
         regions = F.adaptive_avg_pool2d(self.eye[:6](photos), (5, 8)).flatten(2).transpose(1, 2)
+        seen = torch.arange(longest, device=self.device) < torch.tensor(counts, device=self.device)[:, None]
+        visible = seen.repeat_interleave(regions.size(1), dim=1)
         regions = regions.reshape(len(examples), -1, regions.size(-1))
         tracks = [item.full_sound if item.full_sound is not None else item.sound for item in examples]
         length = max(track.shape[-1] for track in tracks)
@@ -225,7 +236,7 @@ class VocalGrounding:
         spectrum = torch.as_tensor(stacked, device=self.device, dtype=torch.float32)
         sound = self.mouth.encode(spectrum)
         audible = spectrum.unflatten(-1, (-1, STRIDE)).amax(dim=(1, 3)) > 0
-        return regions, sound * audible[..., None], audible
+        return regions, sound * audible[..., None], audible, visible
 
     def fit_alignment(self, reserve: list[Encounter]) -> None:
         if len(reserve) < ALIGNMENT_RESERVED + 16:
@@ -236,7 +247,7 @@ class VocalGrounding:
             return
         for _ in range(4):
             batch = self.rng.choice(len(training), size=16, replace=False)
-            scores = self.alignment(*self.scene_sound_inputs([training[index] for index in batch]))
+            scores = self.alignment(*self.scene_sound_inputs([training[index] for index in batch], include_listening=True))
             labels = torch.arange(len(batch), device=self.device)
             loss = 0.5 * (F.cross_entropy(scores * 12, labels) + F.cross_entropy(scores.T * 12, labels))
             self.alignment_optimizer.zero_grad(set_to_none=True)
@@ -245,7 +256,7 @@ class VocalGrounding:
             self.alignment_optimizer.step()
             self.alignment_steps += 1
         with torch.no_grad():
-            self.matches = match_scores(self.alignment(*self.scene_sound_inputs(held)))
+            self.matches = match_scores(self.alignment(*self.scene_sound_inputs(held, include_listening=True)))
             observed = [episode for episode in held if episode.listening is not None]
             if len(observed) >= 8:
                 self.matches["listening"] = {

@@ -3,12 +3,14 @@ package hearth.minecraft;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityModelLayerRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
 import net.minecraft.client.model.Dilation;
+import net.minecraft.client.model.ModelPart;
 import net.minecraft.client.model.TexturedModelData;
 import net.minecraft.client.render.entity.EntityRendererFactory;
 import net.minecraft.client.render.entity.MobEntityRenderer;
 import net.minecraft.client.render.entity.feature.HeldItemFeatureRenderer;
 import net.minecraft.client.render.entity.model.BipedEntityModel;
 import net.minecraft.client.render.entity.model.EntityModelLayer;
+import net.minecraft.util.Arm;
 import net.minecraft.util.Identifier;
 
 /** Render the residents as Hearth's own humanoid cast. */
@@ -30,8 +32,26 @@ final class ResidentRenderer extends MobEntityRenderer<HearthResident, BipedEnti
     }
 
     private ResidentRenderer(EntityRendererFactory.Context context) {
-        super(context, new BipedEntityModel<>(context.getPart(LAYER)), 0.45f);
+        super(context, new ResidentModel(context.getPart(LAYER)), 0.45f);
         addFeature(new HeldItemFeatureRenderer<>(this, context.getHeldItemRenderer()));
+    }
+
+    private static final class ResidentModel extends BipedEntityModel<HearthResident> {
+        ResidentModel(ModelPart root) {
+            super(root);
+        }
+
+        @Override
+        public void setAngles(HearthResident resident, float limbSwing, float limbSwingAmount, float age,
+                              float headYaw, float headPitch) {
+            super.setAngles(resident, limbSwing, limbSwingAmount, age, headYaw, headPitch);
+            if (resident.handRaised()) {
+                ModelPart arm = resident.getMainArm() == Arm.RIGHT ? rightArm : leftArm;
+                arm.pitch = -1.45f;
+                arm.yaw = 0;
+                arm.roll = 0;
+            }
+        }
     }
 
     @Override
