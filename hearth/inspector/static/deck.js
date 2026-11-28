@@ -424,6 +424,9 @@ function showLearner(panel, learner) {
       measure(panel,"Imitation attempts",learner.voice.imitations.toLocaleString());
       measure(panel,"Free vocal attempts",learner.voice.babbles.toLocaleString());
     }
+    if (learner.voice.sequenced_vocals != null) {
+      measure(panel,"Free vocal attempts from learned sound sequences",learner.voice.sequenced_vocals.toLocaleString());
+    }
     const feedback = learner.voice.ear_feedback?.latest;
     if (feedback) {
       measure(panel,"Imitations checked from her hearing",learner.voice.ear_feedback.imitations.toLocaleString());
@@ -442,6 +445,18 @@ function showLearner(panel, learner) {
         measure(panel,"Sight matched to its sound",`${alignment.scene_to_sound} / ${alignment.held}`);
         measure(panel,"Sound matched to its scene",`${alignment.sound_to_scene} / ${alignment.held}`);
         measure(panel,"Matched versus swapped score",alignment.margin.toFixed(4));
+      }
+      const phrasing = learner.voice.grounding.phrasing;
+      if (phrasing?.held) {
+        measure(panel,"Speech sequences held out",phrasing.held.toLocaleString());
+        measure(panel,"Starting sound error with actual context",phrasing.actual_start.toFixed(3));
+        measure(panel,"Starting sound error with a swapped view",phrasing.shuffled_view_start.toFixed(3));
+        measure(panel,"Starting sound error without scene or earlier sound",phrasing.quiet_start.toFixed(3));
+        if (phrasing.actual_prefix != null) {
+          measure(panel,"Sequence error with the actual prefix",phrasing.actual_prefix.toFixed(3));
+          measure(panel,"Sequence error with an unrelated prefix",phrasing.unrelated_prefix.toFixed(3));
+        }
+        measure(panel,"Contextual speech available",phrasing.helps ? "Yes" : "Awaiting stronger results");
       }
     }
   }

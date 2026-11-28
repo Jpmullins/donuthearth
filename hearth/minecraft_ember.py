@@ -538,12 +538,16 @@ class Learner:
         state["voice"] = {"updates": self.voice.steps, "attempts": self.voice.attempts,
                           "opportunities": self.voice.opportunities, "recalls": self.voice.recalls,
                           "imitations": self.voice.imitations, "babbles": self.voice.babbles,
+                          "sequenced_vocals": self.voice.sequenced_vocals,
+                          "last_sequenced_effort": self.voice.last_sequenced_effort,
                           "ear_feedback": self.voice.ear_feedback,
                           "perceived": self.audible.mixed,
                           "grounding": {"pairs": self.grounding.count, "updates": self.grounding.steps,
                                         **self.grounding.metrics,
                                         "alignment": {"updates": self.grounding.alignment_steps,
-                                                      **self.grounding.matches}}}
+                                                      **self.grounding.matches},
+                                        "phrasing": {"updates": self.grounding.phrasing.steps,
+                                                     **self.grounding.phrasing.metrics}}}
         self.voice.persist()
         self.grounding.persist()
         stage = self.checkpoint.with_suffix(".tmp")
@@ -610,15 +614,17 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             audible.hear(ears.span, tick, tick <= learner.voice.own_sound_until)
             learner.voice.hear_attempt(audible.after_vocal_effort)
             recall = None
-            if audible.arrivals or audible.completed or tick - learner.voice.last_heard > 100:
+            can_recall = tick - learner.voice.last_heard > 100 and learner.grounding.speech_available(tick)
+            if audible.arrivals or audible.completed or can_recall:
                 glimpses = [moment.senses["light"] for moment in list(learner.recent)[-LOOKS:]]
                 view = np.stack([glimpses[0]] * (LOOKS - len(glimpses)) + glimpses)
                 learner.grounding.observe(tick, view, audible.arrivals, audible.completed)
-                if tick - learner.voice.last_heard > 100 and not audible.completed:
-                    recall = learner.grounding.speak(view)
+                if can_recall and not audible.completed:
+                    recall = lambda: learner.grounding.speak(view, tick)
             utterance = learner.voice.decide(tick, context, audible.other, float(sense["body"][HUNGER]),
                                              float(sense["body"][COMFORT]), recall,
-                                             listening=audible.path is not None and not audible.after_effort)
+                                             listening=audible.path is not None and not audible.after_effort,
+                                             explore=learner.grounding.phrasing.explore)
             if utterance is not None:
                 publish(client / "voice.json", utterance)
     except KeyboardInterrupt:
@@ -678,6 +684,10 @@ def main() -> None:
             learner.save()
         if learner.rehearse_action_outcomes():
             learner.save()
+        if not learner.grounding.phrasing.steps:
+            learner.grounding.phrasing.fit(list(learner.grounding.history), steps=240)
+            if learner.grounding.phrasing.steps:
+                learner.save()
         live(args.client, learner, args.frames)
 
 

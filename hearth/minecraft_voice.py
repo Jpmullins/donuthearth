@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from base64 import b64encode
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
@@ -333,6 +334,8 @@ class VocalPractice:
         self.recalls = 0
         self.imitations = 0
         self.babbles = 0
+        self.sequenced_vocals = 0
+        self.last_sequenced_effort = None
         self.trial: VocalTrial | None = None
         self.ear_feedback = {"imitations": 0, "babbles": 0}
         self.steps = saved.get("steps", 0)
@@ -360,6 +363,8 @@ class VocalPractice:
             self.recalls = state.get("recalls", 0)
             self.imitations = state.get("imitations", 0)
             self.babbles = state.get("babbles", 0)
+            self.sequenced_vocals = state.get("sequenced_vocals", 0)
+            self.last_sequenced_effort = state.get("last_sequenced_effort")
             self.ear_feedback = state.get("ear_feedback", self.ear_feedback)
 
     def echo_chance(self, event: Tensor) -> Tensor:
@@ -410,7 +415,8 @@ class VocalPractice:
             self.steps += 8
 
     def decide(self, tick: int, event: Tensor, other: Path | None, hunger: float, comfort: float,
-               recall: Tensor | None = None, *, listening: bool = False) -> dict | None:
+               recall: Callable[[], Tensor | None] | None = None, *, listening: bool = False,
+               explore: Callable[[], Tensor | None] | None = None) -> dict | None:
         fresh = other is not None and other != self.recent_clip
         if fresh:
             self.last_heard = tick
@@ -458,22 +464,32 @@ class VocalPractice:
         self.pending = tick, context, voiced, copied, other, hunger, comfort, 0.0, invitation
         if not voiced:
             return None
+        sequenced = False
         if copied and available:
             commands = self.mouth.imitate(self.condition)[0]
             self.imitations += 1
-        elif copied and recall is not None:
-            commands = recall
-            self.recalls += 1
         else:
-            commands = self.mouth.continue_sound(None)[0]
-            self.babbles += 1
+            commands = recall() if copied and recall is not None else None
+            if commands is None:
+                commands = explore() if explore is not None else None
+                if commands is None:
+                    commands = self.mouth.continue_sound(None)[0]
+                else:
+                    self.sequenced_vocals += 1
+                    sequenced = True
+                self.babbles += 1
+            else:
+                self.recalls += 1
         reference = self.condition[0].detach().cpu() if available else None
         self.trial = VocalTrial(tick, commands.detach().cpu(), reference, bool(copied and available))
         sounding_ticks = (4 * commands.size(-1) + 24) // 25
         self.busy_until = tick + max(30, sounding_ticks + 10)
         self.own_sound_until = self.busy_until + 6
         self.attempts += 1
-        return {**voice_effort(commands, time_ns()), "until": tick + 22}
+        sequence = time_ns()
+        if sequenced:
+            self.last_sequenced_effort = {"tick": tick, "sequence": sequence}
+        return {**voice_effort(commands, sequence), "until": tick + 22}
 
     def persist(self) -> None:
         save(self.mouth, self.optimizer, self.directory, self.steps, sorted(self.trained))
@@ -482,6 +498,7 @@ class VocalPractice:
                     "attempts": self.attempts, "opportunities": self.opportunities, "expected": self.expected,
                     "echo": self.echo.state_dict(), "echo_optimizer": self.echo_optimizer.state_dict(),
                     "recalls": self.recalls, "imitations": self.imitations, "babbles": self.babbles,
+                    "sequenced_vocals": self.sequenced_vocals, "last_sequenced_effort": self.last_sequenced_effort,
                     "ear_feedback": self.ear_feedback}, stage)
         stage.replace(self.checkpoint)
 

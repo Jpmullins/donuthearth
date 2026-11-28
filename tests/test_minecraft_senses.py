@@ -12,7 +12,8 @@ import torch
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
 from hearth.minecraft_ember import Ears, action_examples, append_channels, effort, experiences
-from hearth.minecraft_grounding import VocalGrounding
+from hearth.minecraft_grounding import Encounter, VocalGrounding
+from hearth.minecraft_phrases import PhraseSequence, earlier_turn
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
 from hearth.minecraft_residents import decision, shared_activity, spatial_audio
@@ -23,6 +24,25 @@ from hearth.town_people import PEOPLE
 
 
 class MinecraftSensesTest(TestCase):
+    def test_spoken_units_cannot_read_future_parts_of_the_phrase(self):
+        model = PhraseSequence(vision_width=8, glimpses=3, width=32).eval()
+        view = torch.randn(1, 3, 8)
+        heard_before = torch.tensor([[4, 5, 6]])
+        prefix = torch.tensor([[12, 30, 37, 20, 15]])
+        later = prefix.clone()
+        later[:, 3:] = torch.tensor([[24, 25]])
+        with torch.no_grad():
+            original = model(view, heard_before, prefix)
+            altered = model(view, heard_before, later)
+        torch.testing.assert_close(original[:, :3], altered[:, :3])
+
+    def test_a_phrase_can_only_use_completed_earlier_sound_as_context(self):
+        sample = np.zeros((2, 10), dtype=np.float32)
+        heard = Encounter(sample, sample, onset=100, finished=140)
+        self.assertFalse(earlier_turn(Encounter(sample, sample, onset=130, finished=170), heard))
+        self.assertTrue(earlier_turn(Encounter(sample, sample, onset=141, finished=170), heard))
+        self.assertFalse(earlier_turn(Encounter(sample, sample, onset=400, finished=430), heard))
+
     def test_action_examples_use_acknowledged_efforts_at_the_next_observation(self):
         view = torch.arange(16, dtype=torch.float32).reshape(1, 4, 4)
         body = torch.arange(4, dtype=torch.float32).reshape(1, 4, 1).expand(-1, -1, BODY_CHANNELS)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
 import wave
 
@@ -13,7 +14,8 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .minecraft_mind import native_resolution
-from .minecraft_voice import MOTOR_STEPS, PHRASE_STEPS, STRIDE, Mouth, heard_bands
+from .minecraft_phrases import GroundedPhrases
+from .minecraft_voice import HOP, MOTOR_STEPS, PHRASE_STEPS, RATE, STRIDE, Mouth, heard_bands
 
 
 LOOKS = 3
@@ -27,6 +29,8 @@ class Encounter:
     view: np.ndarray
     sound: np.ndarray
     full_sound: np.ndarray | None = None
+    onset: int = 0
+    finished: int = 0
 
 
 class SceneVoice(nn.Module):
@@ -96,8 +100,13 @@ class VocalGrounding:
         self.count = len(saved)
         for path in saved[-HISTORY:]:
             with np.load(path, allow_pickle=False) as record:
-                self.history.append(Encounter(native_resolution(record["view"]), record["sound"],
-                                              record.get("full_sound")))
+                full = record.get("full_sound")
+                onset = int(path.stem.split("-", 1)[0])
+                finished = record.get("finished")
+                if finished is None:
+                    frames = full.shape[-1] if full is not None else record["sound"].shape[-1]
+                    finished = onset + ceil(frames * HOP * 20 / RATE) + 4
+                self.history.append(Encounter(native_resolution(record["view"]), record["sound"], full, onset, int(finished)))
         if self.checkpoint.is_file():
             checkpoint = torch.load(self.checkpoint, map_location=device, weights_only=True)
             self.model.load_state_dict(checkpoint["model"])
@@ -109,6 +118,7 @@ class VocalGrounding:
                 self.alignment_optimizer.load_state_dict(checkpoint["alignment_optimizer"])
                 self.alignment_steps = checkpoint["alignment_steps"]
                 self.matches = checkpoint["matches"]
+        self.phrasing = GroundedPhrases(directory, eye, mouth, width, LOOKS, device)
 
     def observe(self, tick: int, view: np.ndarray, arrivals: list[Path], completed: list[Path]) -> None:
         for clip in arrivals:
@@ -130,9 +140,9 @@ class VocalGrounding:
                 continue
             stage = name.with_suffix(".tmp")
             with stage.open("wb") as stream:
-                np.savez_compressed(stream, view=original_view, sound=target, full_sound=full)
+                np.savez_compressed(stream, view=original_view, sound=target, full_sound=full, finished=tick)
             stage.replace(name)
-            self.history.append(Encounter(original_view, target, full))
+            self.history.append(Encounter(original_view, target, full, onset, tick))
             self.count += 1
 
     @torch.no_grad()
@@ -195,6 +205,7 @@ class VocalGrounding:
             self.steps += 1
         self.metrics = self.evaluate(training[-32:], held)
         self.fit_alignment(reserve)
+        self.phrasing.fit(reserve)
 
     @torch.no_grad()
     def evaluate(self, training: list[Encounter], held: list[Encounter]) -> dict:
@@ -213,12 +224,21 @@ class VocalGrounding:
                 "helps": matched < 0.97 * min(shuffled, average) and hits >= 2}
 
     @torch.inference_mode()
-    def speak(self, view: np.ndarray) -> Tensor | None:
+    def speech_available(self, tick: int) -> bool:
+        return bool(self.metrics.get("helps") or (self.phrasing.metrics.get("helps") and self.history
+                    and tick - self.history[-1].finished <= 240))
+
+    @torch.inference_mode()
+    def speak(self, view: np.ndarray, tick: int) -> Tensor | None:
+        phrase = self.phrasing.speak(view, tick, self.history[-1] if self.history else None)
+        if phrase is not None:
+            return phrase
         if self.metrics.get("helps"):
             return self.mouth.drive(self.model(self.eyes(view[None])))[0]
         return None
 
     def persist(self) -> None:
+        self.phrasing.persist()
         stage = self.checkpoint.with_suffix(".tmp")
         torch.save({"model": self.model.state_dict(), "optimizer": self.optimizer.state_dict(),
                     "steps": self.steps, "metrics": self.metrics,
