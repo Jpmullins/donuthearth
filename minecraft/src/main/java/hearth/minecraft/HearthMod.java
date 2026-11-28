@@ -411,6 +411,8 @@ public final class HearthMod implements ModInitializer {
                     event(world, speaker, "show missed", "Could not bring " + turn.prop() + " into view.");
                 }
                 dialogues.remove(name);
+            } else if (turn.leaveAfter() == 0 && turn.prop() != null && !heldName(speaker).equals(turn.prop())) {
+                if (!errands.containsKey(name)) approachProp(world, speaker, turn.prop());
             } else if (turn.leaveAfter() == 0 && canHear(speaker, ember)) {
                 if (turn.prop() != null) {
                     if (name.equals("Mara")) maraSearchingUntil = 0;
@@ -428,6 +430,17 @@ public final class HearthMod implements ModInitializer {
                 if (turn.next() != null && !errands.containsKey(name)) walk(world,speaker,turn.next());
                 dialogues.remove(name);
             }
+        }
+    }
+
+    private void approachProp(ServerWorld world, HearthResident actor, String name) {
+        if (holdProp(world, actor, name) || !actor.getNavigation().isIdle()) return;
+        for (var display : exhibits(world, actor)) {
+            if (!name.equals(display.getItemStack().getName().getString())) continue;
+            var route = actor.getNavigation();
+            BlockPos stand = BlockPos.ofFloored(display.getPos());
+            var path = route.findPathToAny(Direction.Type.HORIZONTAL.stream().map(stand::offset), 0);
+            if (path != null && path.reachesTarget() && route.startMovingAlong(path, 0.55)) return;
         }
     }
 
@@ -753,10 +766,17 @@ public final class HearthMod implements ModInitializer {
         }
         if (!onErrand) useFood(world, resident, ember, order.food());
         String prop = shortText(order.prop(), 65);
+        Dialogue previousTurn = dialogues.get(order.resident());
+        if (previousTurn != null && previousTurn.leaveAfter() == 0 && previousTurn.prop() != null
+                && !onErrand && (prop.isEmpty() || previousTurn.prop().equals(prop))) return true;
+        if (previousTurn != null && previousTurn.leaveAfter() == 0 && previousTurn.prop() != null) {
+            event(world, resident, "show missed", "Set aside the presentation of " + previousTurn.prop() + ".");
+            dialogues.remove(order.resident());
+        }
         if (!onErrand && prop.equals("put down")) {
             putDown(world, resident);
             prop = "";
-        } else if (!prop.isEmpty() && (onErrand || !holdProp(world, resident, prop))) {
+        } else if (!prop.isEmpty() && (onErrand || (!addressed && !holdProp(world, resident, prop)))) {
             event(world, resident, "show missed", "Could not pick up " + prop + ".");
             return true;
         }
@@ -764,7 +784,7 @@ public final class HearthMod implements ModInitializer {
         String posted = shortText(order.note(), 57);
         if (!posted.isEmpty()) postNote(world, resident, posted);
         if (addressed) {
-            dialogues.put(order.resident(), new Dialogue(spoken, place, world.getTime() + (prop.isEmpty() ? 500 : 140), 0,
+            dialogues.put(order.resident(), new Dialogue(spoken, place, world.getTime() + (prop.isEmpty() ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop));
             if (canHear(resident,ember) && !onErrand) resident.getNavigation().stop();
             else if (!seeking && !onErrand) {
@@ -1156,6 +1176,10 @@ public final class HearthMod implements ModInitializer {
             person.add("reachable_objects", JSON.toJsonTree(java.util.stream.Stream.concat(reachableDisplays, reachableFloor)
                 .distinct().sorted().toList()));
             person.addProperty("object_in_hand", heldName(actor));
+            Dialogue ongoing = dialogues.get(name);
+            if (ongoing != null && ongoing.leaveAfter() == 0 && ongoing.prop() != null) {
+                person.addProperty("presenting_object", ongoing.prop());
+            }
             var recentEvents = events.descendingIterator();
             while (recentEvents.hasNext()) {
                 Event occurrence = recentEvents.next();

@@ -194,6 +194,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     reachable_props = set(current.get("reachable_objects", [])[:18])
     if prop_in_hand:
         reachable_props.update((prop_in_hand, "put down"))
+    props = reachable_props | (set(objects) if actor.caregiver and ember_visible else set())
     if held and held not in objects:
         objects.append(held)
     food = ["", "get a meal"]
@@ -216,7 +217,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "food": {"type": "string", "enum": food},
         "encourage": {"type": "boolean", "enum": [False, True] if actor.caregiver and recent_response else [False]},
         "welcome": {"type": "boolean", "enum": [False, True] if actor.caregiver and ember_visible else [False]},
-        "prop": {"type": "string", "enum": ["", *sorted(reachable_props)] if not meal else [""]},
+        "prop": {"type": "string", "enum": ["", *sorted(props)] if not meal else [""]},
     }
     instruction = (
         f"You are {actor.name}, a resident of Hearth. {actor.personality} Your long-term aim is {actor.aim} "
@@ -225,7 +226,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "Remember what you personally saw and distinguish it from what someone told you. "
         "An empty visit means stay or keep walking toward your present destination. If you're already at the place "
         "you meant to visit, do something there instead of requesting the same visit again. "
-        "When speaking to a person, name them in address. Use an empty string for actions you do not choose. "
+        "When speaking to a person, name them in address. Keep each spoken turn short and finish its sentence. "
+        "Use an empty string for actions you do not choose. "
         "A note goes on a public board if you are near one."
         " You feel the effects of walking, weather, and eating. If you want to eat or share food, "
         "first get a portion from reachable stock, then eat it or set it down. "
@@ -241,8 +243,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "Bring her when you have an outing, carry her when she cannot keep up, and put her down near something she can try. "
             "When she asks to go somewhere or play, weigh her request before settling on an agenda item. "
             "When you are together, often show one actual object in your hand or point to one she can see. "
-            "Prefer an object from reachable_props for hands-on play. Choose its name in prop, address Ember, and "
-            "say its short name. You will take the actual object and bring it into view before the naming turn. "
+            "For hands-on play, choose a nearby object's name in prop, address Ember, and say its short name. "
+            "You may need to walk to the object first. You will bring the actual object into view before the naming turn. "
+            "If you are already bringing something into view, give that presentation time before starting another. "
             "Use 'put down' in prop to give Ember a chance to reach or move toward what you were holding. "
             "When your last presentation missed her view, try a quiet invitation or a different activity before naming it again. "
             "Say only its familiar name, such as 'Apple' for a real apple, or two or three words such as 'More apple'. "
@@ -284,7 +287,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
                 "nearby_people": nearby, "nearby_objects": objects, "heard_here": list(heard),
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
-                "object_in_hand": prop_in_hand, "recent_presentation": current.get("recent_presentation"),
+                "object_in_hand": prop_in_hand, "presenting_object": current.get("presenting_object"),
+                "recent_presentation": current.get("recent_presentation"),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
                 "food_you_are_carrying": held, "meal_errand":meal,
                 "can_walk":current.get("can_walk", True)}
