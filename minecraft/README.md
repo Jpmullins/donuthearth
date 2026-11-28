@@ -102,6 +102,8 @@ The hearing buffer groups sounds across pauses shorter than 0.4 seconds. Recent 
 
 Scene and speech practice draws part of each batch from a rotating selection of short stretches of Ember's older recordings, sampled across her life. The latest encounters remain available for checking predictions on new experience. Rehearsal uses the camera views and sound Ember actually recorded, and each older excerpt starts with its own conversational context.
 
+When Ember feels a new grip settle close to a recorded sound, rehearsal can also use the camera view of what she held. Switching to a pocket item, a grip released before it settles, and a recording with several possible pickups are excluded from this selection. The Deck counts these recordings and compares sight-to-sound matching with and without the held view on the same recent encounters.
+
 Part of the learner's auditory replay budget goes to sequences where a heard stretch precedes positive bodily feedback, provided Ember's intervening actions were acknowledged in the same experience. The replay includes her actual senses before and after the sound. The Deck shows how many such sequences each update sampled and how many were available.
 
 Sight and sound training pairs are drawn from Ember's camera and ears. Recordings that overlap in heard time or have almost identical acoustic contours are excluded as negative examples for each other. The Deck shows both the original retrieval check and the check with those ambiguous comparisons excluded, alongside its chance score. These checks measure scene and sound association. Spoken requests and Ember's actions in Hearth provide separate evidence of word understanding.

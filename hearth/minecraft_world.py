@@ -55,6 +55,7 @@ HALL_NORTH_TRAYS = "Town Hall north trays"
 HALL_LAWN_TABLE = "Hall lawn table"
 EAST_PATH_TABLE = "East path table"
 EAST_VISIT_TABLES = (HALL_LAWN_TABLE, EAST_PATH_TABLE)
+EAST_TABLE_LIGHTS = ((241, 56), (248, 55), (255, 38))
 HALL_CUPBOARD = (229, 65, 52)
 SCHOOL_SNACK_CUPBOARD = (60, 65, 50)
 COMMUNITY_PANTRIES = {
@@ -257,7 +258,7 @@ def town_lighting(places):
                        f"if block {x} {y+1} {z} #minecraft:slabs "
                        "unless entity @a[distance=..1] "
                        f"run {setblock(x, y, z, 'minecraft:lantern[hanging=true]')}")
-    for x, z in ((187, 3), (207, -5), (214, 5), (225, -11), (233, -4), (241, 5)):
+    for x, z in ((187, 3), (207, -5), (214, 5), (225, -11), (233, -4), (241, 5), *EAST_TABLE_LIGHTS):
         y = FLOOR + 1
         yield (f"execute positioned {x+.5} {y} {z+.5} if block {x} {y} {z} minecraft:air "
                "unless entity @a[distance=..1] unless entity @e[type=hearth:resident,distance=..1] "

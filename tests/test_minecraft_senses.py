@@ -13,16 +13,18 @@ import torch
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
 from hearth.minecraft_alignment_trial import observed_names, transfer_pairs
-from hearth.minecraft_ember import (HEARING_DELAY, Ears, Moment, action_examples, append_channels, contact_checks, effort,
-                                   expand_action_tensor, experiences, heard_then_felt_starts)
+from hearth.minecraft_ember import (HEARING_DELAY, Ears, GraspCamera, Moment, action_examples, append_channels,
+                                   contact_checks, effort, expand_action_tensor, experiences, heard_then_felt_starts)
 from hearth.minecraft_grounding import (
-    Encounter, SceneSound, VocalGrounding, alignment_loss, ambiguous_pairs, encode_scene_sound, match_scores,
-    print_while_listening, recording_relationships, rehearsal_excerpts, scene_while_listening,
+    Encounter, GraspView, SceneSound, VocalGrounding, alignment_loss, ambiguous_pairs, encode_scene_sound,
+    grasp_for_sound, match_scores, print_while_listening, recording_relationships, rehearsal_excerpts,
+    scene_while_listening,
 )
 from hearth.minecraft_phrases import GroundedPhrases, PhraseSequence, earlier_turn, training_before_holdout
-from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SIDE_CONTACT, SUPPORTED, AcousticOutcome,
-                                  ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, SHORT_PRINT_BYTES, Senses,
-                                  VISION_SIZE, hand_policy, native_resolution, policy_choices, policy_statistics)
+from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, HAND_OCCUPIED, POCKET_CYCLE, SIDE_CONTACT,
+                                  SUPPORTED, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES,
+                                  PRINT_BYTES, SHORT_PRINT_BYTES, Senses, VISION_SIZE, hand_policy, native_resolution,
+                                  policy_choices, policy_statistics)
 from hearth.minecraft_residents import (
     audible_speech_ticks, decision, interpretation, last_meal, local_hearing, named_encounters, notices_for, prepare_turn,
     remember_servings, shared_activity, spatial_audio, witnessed_name, witnessed_pickup,
@@ -225,6 +227,46 @@ class MinecraftSensesTest(TestCase):
         torch.testing.assert_close(detailed[0][..., :64], reference[0])
         for actual, expected in zip(detailed[1:], reference[1:], strict=True):
             torch.testing.assert_close(actual, expected)
+
+    def test_a_settled_grasp_adds_only_lower_camera_regions_to_alignment(self):
+        eye = Senses(16).light
+        mouth = Mouth()
+        frame = np.full((3, 3, 90, 160), 128, dtype=np.uint8)
+        sound = np.ones((mouth.encoder[0].in_channels, 32), dtype=np.float32)
+        grasp = GraspView(12, 22, frame[-1])
+        examples = [Encounter(frame, sound, grasp=grasp), Encounter(frame, sound)]
+        original = encode_scene_sound(examples, eye, mouth, torch.device("cpu"))
+        embodied = encode_scene_sound(examples, eye, mouth, torch.device("cpu"), include_grasps=True)
+        torch.testing.assert_close(embodied[0][:, :120], original[0])
+        self.assertTrue(embodied[3][:, :120].all())
+        self.assertFalse(embodied[3][0, 120:136].any())
+        self.assertTrue(embodied[3][0, 136:].all())
+        self.assertFalse(embodied[3][1, 120:].any())
+
+    def test_grasp_camera_waits_for_an_actual_grip_and_ignores_pocket_switches(self):
+        camera = GraspCamera()
+        drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
+        frame = np.full((3, 90, 160), 128, dtype=np.uint8)
+
+        def sample(tick, held, command):
+            body = np.zeros(BODY_CHANNELS, dtype=np.float32)
+            body[HAND_OCCUPIED] = held
+            return Moment({"light": frame, "body": body}, command, command, 0, 1, tick, False, consequence=True)
+
+        empty, first, next_view, settled = [sample(tick, held, drive) for tick, held in ((5, 0), (10, 1), (15, 1), (20, 1))]
+        self.assertIsNone(camera.observe(empty, first.tick, first.senses))
+        grip = camera.observe(first, next_view.tick, next_view.senses)
+        self.assertIsNone(camera.observe(next_view, settled.tick, settled.senses))
+        self.assertEqual((grip.grasped, grip.seen), (10, 15))
+        self.assertIs(grip.frame, frame)
+        self.assertIs(grasp_for_sound([grip], 7, 15), grip)
+        self.assertIsNone(grasp_for_sound([grip, GraspView(14, 24, frame)], 7, 15))
+        self.assertIsNone(grasp_for_sound([grip], 40, 55))
+        switch = drive.copy()
+        switch[POCKET_CYCLE] = 1
+        self.assertIsNone(camera.observe(sample(5, 0, switch), first.tick, first.senses))
+        self.assertIsNone(camera.observe(first, next_view.tick, next_view.senses))
+        self.assertIsNone(camera.observe(next_view, settled.tick, settled.senses))
 
     def test_alignment_does_not_penalize_overlapping_or_repeated_sounds(self):
         tones = np.tile(np.linspace(0, 1, 96, dtype=np.float32), (48, 1))
@@ -1478,11 +1520,15 @@ class MinecraftSensesTest(TestCase):
             self.assertIsNone(grounding.history[-1].listening_print)
             grounding.observe(51, onset, [paired], [], clocks={paired: 25})
             grounding.observe(66, later, [], [paired], endings={paired: 35},
-                              ink=[(26, lettering), (31, lettering), (36, b"")])
+                              ink=[(26, lettering), (31, lettering), (36, b"")],
+                              grasps=[GraspView(29, 34, later[-1])])
             grounding.persist()
             restored = VocalGrounding(directory, torch.nn.Identity(), Mouth(), 4, torch.device("cpu"))
             self.assertEqual(restored.history[-1].listening_print, lettering)
             self.assertEqual(restored.printed_listening, 1)
+            self.assertEqual(restored.grasp_views, 1)
+            self.assertEqual(restored.history[-1].grasp.grasped, 29)
+            np.testing.assert_array_equal(restored.history[-1].grasp.frame, native_resolution(later[-1]))
 
     def test_delayed_sound_uses_only_views_already_seen_at_its_physical_onset(self):
         with TemporaryDirectory() as folder:

@@ -21,9 +21,10 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from .english.model import BEGIN, END, PAD
-from .minecraft_grounding import VocalGrounding, scene_at
-from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, CUE_SAMPLES, FATIGUE, HAND_EFFORTS, HEARING_DELAY, HORIZONS,
-                             HUNGER, MODALITIES, MOTOR_SIZES, PRINT_BYTES, SIDE_CONTACT, SUPPORTED, VISION_SIZE,
+from .minecraft_grounding import GraspView, VocalGrounding, scene_at
+from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, CUE_SAMPLES, FATIGUE, HAND_EFFORTS, HAND_OCCUPIED,
+                             HEARING_DELAY, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES, POCKET_CYCLE, PRINT_BYTES,
+                             SIDE_CONTACT, SUPPORTED, VISION_SIZE,
                              AcousticOutcome, ActionConsequences, Ember, attention_heads, hand_policy, native_resolution,
                              policy_choices, policy_statistics)
 from .minecraft_voice import EAR_BLOCK, LISTENING_LIMIT, LISTENING_PAUSE, AudibleEvents, VocalPractice, listening_pressure
@@ -133,6 +134,35 @@ class Moment:
     printed: bool
     reward: float = 0
     consequence: bool = False
+
+
+class GraspCamera:
+    """Keep the first settled view from a sustained new grip."""
+
+    def __init__(self):
+        self.grasped: int | None = None
+
+    def observe(self, before: Moment, tick: int, senses: dict[str, np.ndarray]) -> GraspView | None:
+        occupied = senses["body"][HAND_OCCUPIED] >= 0.5
+        if not before.consequence or not 0 < tick - before.tick <= 10 or before.drive[POCKET_CYCLE] or not occupied:
+            self.grasped = None
+        elif before.senses["body"][HAND_OCCUPIED] < 0.5:
+            self.grasped = tick
+        elif self.grasped is not None and tick - self.grasped >= 4:
+            view = GraspView(self.grasped, tick, senses["light"])
+            self.grasped = None
+            return view
+        return None
+
+
+def remembered_grasps(moments):
+    camera = GraspCamera()
+    entries = list(moments)
+    for before, after in zip(entries, entries[1:]):
+        if before.segment != after.segment:
+            camera.grasped = None
+        elif (view := camera.observe(before, after.tick, after.senses)) is not None:
+            yield view
 
 
 def experiences(directory: Path, through: int | None = None):
@@ -356,7 +386,8 @@ class Learner:
         self.checked_through = self.frames
         self.hearing_timing = {}
         self.grounding = VocalGrounding(voice_path, self.target.light, self.voice.mouth, self.mind.width, device,
-                                       remembered_vision=((moment.tick, moment.senses["light"]) for moment in self.history))
+                                       remembered_vision=((moment.tick, moment.senses["light"]) for moment in self.history),
+                                       remembered_grasps=remembered_grasps(self.history))
 
     def separate(self) -> None:
         self.trace.clear()
@@ -670,6 +701,8 @@ class Learner:
                                         "listening_views": self.grounding.listening_views,
                                         "printed_listening": self.grounding.printed_listening,
                                         "recovered_listening": self.grounding.recovered_listening,
+                                        "grasp_views": self.grounding.grasp_views,
+                                        "recovered_grasps": self.grounding.recovered_grasps,
                                         "alignment": {"updates": self.grounding.alignment_steps,
                                                       **self.grounding.matches},
                                         "phrasing": {"updates": self.grounding.phrasing.steps,
@@ -706,6 +739,8 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
     last_advance = monotonic()
     vision = deque()
     visible_print = deque()
+    grasp_camera = GraspCamera()
+    grasp_views = deque()
     vocal_efforts = deque(maxlen=4)
     heard_turn = None
     try:
@@ -729,18 +764,24 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             if not 0 < tick - previous_tick < 24:
                 vision.clear()
                 visible_print.clear()
+                grasp_views.clear()
             vision.append((tick, sense["light"]))
             visible_print.append((tick, ink))
             while tick - vision[0][0] > VISION_MEMORY_TICKS:
                 vision.popleft()
                 visible_print.popleft()
+            while grasp_views and tick - grasp_views[0].grasped > VISION_MEMORY_TICKS:
+                grasp_views.popleft()
             learner.heard = heard_at_start + ears.clips
             learner.heard_self = self_at_start + ears.own_clips
             if pending is not None and packet["effort"] == sequence and 0 < tick - pending.tick < 24 and frame > previous_frame:
                 learner.accept(pending, sense)
+                if (grasp := grasp_camera.observe(pending, tick, sense)) is not None:
+                    grasp_views.append(grasp)
                 previous_drive = pending.drive
             else:
                 learner.separate()
+                grasp_camera.grasped = None
                 previous_drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
                 previous_ink = b""
             pending = Moment(sense, previous_drive, previous_drive, 0, learner.segment, tick, bool(ink and ink != previous_ink))
@@ -768,6 +809,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
                 _, view = scene_at(vision, tick)
                 learner.grounding.observe(tick, view, arrivals, completed,
                                            clocks=listening.arrival_ticks, vision=vision, ink=visible_print,
+                                           grasps=grasp_views,
                                            endings=listening.completed_ends)
                 if can_recall and not completed:
                     recall = lambda: learner.grounding.speak(view, tick)

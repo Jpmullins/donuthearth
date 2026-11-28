@@ -482,6 +482,11 @@ function showLearner(panel, learner, recognition) {
       if (learner.voice.grounding.recovered_listening) {
         measure(panel,"Earlier views recovered for replay",learner.voice.grounding.recovered_listening.toLocaleString());
       }
+      if (learner.voice.grounding.grasp_views != null) {
+        const grounding = learner.voice.grounding;
+        measure(panel,"Sounds paired with Ember holding something she picked up",
+          `${grounding.grasp_views} recorded · ${grounding.recovered_grasps ?? 0} recovered from recent experience`);
+      }
       measure(panel,"Vocal recalls",learner.voice.recalls.toLocaleString());
       if (learner.voice.grounding.held) {
         const {hits,held} = learner.voice.grounding;
@@ -502,6 +507,11 @@ function showLearner(panel, learner, recognition) {
         const {onset, with_listening} = alignment.listening;
         measure(panel,"Sound matches with onset views",`${onset.scene_to_sound} / ${onset.held}`);
         measure(panel,"Sound matches with onset and listening views",`${with_listening.scene_to_sound} / ${with_listening.held}`);
+      }
+      if (alignment?.grasp?.with_grasp?.held) {
+        const {scene, with_grasp} = alignment.grasp;
+        measure(panel,"Sound to view matches with and without the view of her grip",
+          `${with_grasp.sound_to_scene} with · ${scene.sound_to_scene} without · ${with_grasp.held} comparisons`);
       }
       const phrasing = learner.voice.grounding.phrasing;
       if (phrasing?.held) {

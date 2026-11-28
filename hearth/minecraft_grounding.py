@@ -62,6 +62,20 @@ def print_while_listening(ink: Iterable[tuple[int, bytes]], onset: int, finished
 
 
 @dataclass(eq=False)
+class GraspView:
+    grasped: int
+    seen: int
+    frame: np.ndarray
+
+
+def grasp_for_sound(grasps: Iterable[GraspView], onset: int, finished: int) -> GraspView | None:
+    # One settled acquisition is informative. Several different grips in a clip are ambiguous.
+    close = [view for view in grasps if onset - 8 <= view.grasped <= finished + 10
+             and view.seen <= finished + 20]
+    return close[0] if len(close) == 1 else None
+
+
+@dataclass(eq=False)
 class Encounter:
     view: np.ndarray
     sound: np.ndarray
@@ -71,6 +85,7 @@ class Encounter:
     listening: np.ndarray | None = None
     hearing_window: tuple[int, int] | None = None
     listening_print: bytes | None = None
+    grasp: GraspView | None = None
 
 
 def rehearsal_excerpts(paths: list[Path], rotation: int = 0) -> list[list[Path]]:
@@ -100,9 +115,12 @@ def read_encounter(path: Path) -> Encounter:
         timing = ((int(record["physical_onset"]), int(record["physical_end"]))
                   if "physical_onset" in record and "physical_end" in record else None)
         printed = record.get("listening_print")
+        grasp = None
+        if "grasp_view" in record:
+            grasp = GraspView(int(record["grasped_at"]), int(record["held_view_at"]), native_resolution(record["grasp_view"]))
         return Encounter(native_resolution(record["view"]), record["sound"], full, onset, int(finished),
                      native_resolution(listening) if listening is not None else None, timing,
-                     printed.tobytes() if printed is not None else None)
+                     printed.tobytes() if printed is not None else None, grasp)
 
 
 class SceneVoice(nn.Module):
@@ -215,9 +233,18 @@ def match_scores(scores: Tensor, ambiguous: Tensor | None = None) -> dict:
 
 @torch.no_grad()
 def encode_scene_sound(examples: list[Encounter], eye: nn.Module, mouth: Mouth, device: torch.device,
-                       include_listening: bool = False, *, preserve_detail: bool = False) -> tuple[Tensor, ...]:
-    groups = [np.concatenate((example.view, example.listening))
-              if include_listening and example.listening is not None else example.view for example in examples]
+                       include_listening: bool = False, *, preserve_detail: bool = False,
+                       include_grasps: bool = False) -> tuple[Tensor, ...]:
+    groups = []
+    grasp_indexes = []
+    for example in examples:
+        frames = [example.view]
+        if include_listening and example.listening is not None:
+            frames.append(example.listening)
+        grasp_indexes.append(sum(map(len, frames)) if include_grasps and example.grasp is not None else -1)
+        if grasp_indexes[-1] >= 0:
+            frames.append(example.grasp.frame[None])
+        groups.append(np.concatenate(frames) if len(frames) > 1 else frames[0])
     counts = [len(group) for group in groups]
     longest = max(counts)
     view = np.stack([np.pad(group, ((0, longest - len(group)), (0, 0), (0, 0), (0, 0))) for group in groups])
@@ -233,8 +260,14 @@ def encode_scene_sound(examples: list[Encounter], eye: nn.Module, mouth: Mouth, 
     else:
         regions = F.adaptive_avg_pool2d(eye[:6](photos), (5, 8))
     regions = regions.flatten(2).transpose(1, 2)
-    seen = torch.arange(longest, device=device) < torch.tensor(counts, device=device)[:, None]
-    visible = seen.repeat_interleave(regions.size(1), dim=1)
+    frames = torch.arange(longest, device=device)
+    seen = frames < torch.tensor(counts, device=device)[:, None]
+    visible = seen[..., None].expand(-1, -1, regions.size(1))
+    if include_grasps:
+        at_hand = frames == torch.tensor(grasp_indexes, device=device)[:, None]
+        # The rendered grip and its contents are in the lower part of the first-person camera.
+        lower = torch.arange(regions.size(1), device=device) >= 2 * 8
+        visible = visible & (~at_hand[..., None] | lower)
     regions = regions.reshape(len(examples), -1, regions.size(-1))
     tracks = [item.full_sound if item.full_sound is not None else item.sound for item in examples]
     length = max(track.shape[-1] for track in tracks)
@@ -243,14 +276,15 @@ def encode_scene_sound(examples: list[Encounter], eye: nn.Module, mouth: Mouth, 
     spectrum = torch.as_tensor(stacked, device=device, dtype=torch.float32)
     sound = mouth.encode(spectrum)
     audible = spectrum.unflatten(-1, (-1, STRIDE)).amax(dim=(1, 3)) > 0
-    return regions, sound * audible[..., None], audible, visible
+    return regions, sound * audible[..., None], audible, visible.flatten(1)
 
 
 class VocalGrounding:
     """Learn from Ember's causally paired retinal and acoustic recordings."""
 
     def __init__(self, directory: Path, eye: nn.Module, mouth: Mouth, width: int, device: torch.device,
-                 remembered_vision: Iterable[tuple[int, np.ndarray]] = ()):
+                 remembered_vision: Iterable[tuple[int, np.ndarray]] = (),
+                 remembered_grasps: Iterable[GraspView] = ()):
         self.directory = directory / "scenes"
         self.directory.mkdir(parents=True, exist_ok=True)
         self.checkpoint = directory / "grounding.pt"
@@ -273,14 +307,20 @@ class VocalGrounding:
         self.listening_views = 0
         self.printed_listening = 0
         self.recovered_listening = 0
+        self.grasp_views = 0
+        self.recovered_grasps = 0
         self.steps = 0
         self.metrics = {}
         saved = sorted(self.directory.glob("*.npz"))
         self.count = len(saved)
         remembered = dict(remembered_vision)
+        remembered_grasps = tuple(remembered_grasps)
         remembered_ticks = np.asarray(sorted(remembered))
         for path in saved[-HISTORY:]:
             episode = read_encounter(path)
+            if episode.grasp is None and episode.hearing_window is not None:
+                episode.grasp = grasp_for_sound(remembered_grasps, *episode.hearing_window)
+                self.recovered_grasps += int(episode.grasp is not None)
             if episode.listening is None and remembered and episode.hearing_window is not None:
                 began, ended = episode.hearing_window
                 first, last = np.searchsorted(remembered_ticks, (began, ended + 1))
@@ -298,6 +338,7 @@ class VocalGrounding:
             self.timed_views = checkpoint.get("timed_views", 0)
             self.listening_views = checkpoint.get("listening_views", 0)
             self.printed_listening = checkpoint.get("printed_listening", 0)
+            self.grasp_views = checkpoint.get("grasp_views", 0)
             self.metrics = checkpoint["metrics"]
             if "alignment" in checkpoint:
                 self.alignment.load_state_dict(checkpoint["alignment"])
@@ -314,17 +355,27 @@ class VocalGrounding:
                           for group in rehearsal_excerpts(sorted(self.directory.glob("*.npz")), rotation)]
         self.last_rehearsal = self.steps
 
-    def training_batch(self, recent: list[Encounter], old: list[Encounter]) -> list[Encounter]:
+    def training_batch(self, recent: list[Encounter], old: list[Encounter], *, grasp_examples: int = 0) -> list[Encounter]:
         past = min(len(old), 4)
-        return ([recent[i] for i in self.rng.choice(len(recent), min(16 - past, len(recent)), replace=False)]
-                + [old[i] for i in self.rng.choice(len(old), past, replace=False)])
+        batch = ([recent[i] for i in self.rng.choice(len(recent), min(16 - past, len(recent)), replace=False)]
+                 + [old[i] for i in self.rng.choice(len(old), past, replace=False)])
+        if grasp_examples:
+            retained = set(batch)
+            extra = [item for item in (*recent, *old) if item.grasp is not None and item not in retained]
+            replace = [i for i, item in enumerate(batch[:-past] if past else batch) if item.grasp is None]
+            needed = min(len(extra), len(replace), max(0, grasp_examples - sum(item.grasp is not None for item in batch)))
+            for target, source in zip(replace[:needed], self.rng.choice(len(extra), needed, replace=False)):
+                batch[target] = extra[source]
+        return batch
 
     def observe(self, tick: int, view: np.ndarray, arrivals: list[Path], completed: list[Path], *,
                 clocks: dict[Path, int] | None = None, vision: Iterable[tuple[int, np.ndarray]] = (),
                 ink: Iterable[tuple[int, bytes]] = (),
+                grasps: Iterable[GraspView] = (),
                 endings: dict[Path, int] | None = None) -> None:
         vision = tuple(vision)
         ink = tuple(ink)
+        grasps = tuple(grasps)
         for clip in arrivals:
             heard_at = clocks.get(clip) if clocks else None
             timed = scene_at(vision, heard_at) if heard_at is not None and heard_at <= tick else None
@@ -343,6 +394,7 @@ class VocalGrounding:
             window = (heard_at, physical_end) if heard_at is not None and physical_end is not None else None
             listening = scene_while_listening(vision, *window) if window is not None else None
             printed = print_while_listening(ink, *window) if window is not None else None
+            grasp = grasp_for_sound(grasps, *window) if window is not None else None
             heard = full_sound[:, -MOTOR_STEPS:]
             target = F.pad(heard, (0, MOTOR_STEPS - heard.size(-1))).numpy().astype(np.float16)
             full = full_sound.numpy().astype(np.float16)
@@ -357,14 +409,17 @@ class VocalGrounding:
                     timing.update(listening_ticks=listening[0], listening_view=listening[1])
                 if printed is not None:
                     timing["listening_print"] = np.frombuffer(printed, dtype=np.uint8)
+                if grasp is not None:
+                    timing.update(grasped_at=grasp.grasped, held_view_at=grasp.seen, grasp_view=grasp.frame)
                 np.savez_compressed(stream, view=original_view, sound=target, full_sound=full, finished=tick, **timing)
             stage.replace(name)
             self.history.append(Encounter(original_view, target, full, onset, tick,
-                                          listening[1] if listening is not None else None, window, printed))
+                                          listening[1] if listening is not None else None, window, printed, grasp))
             self.count += 1
             self.timed_views += int(scene_tick is not None)
             self.listening_views += int(listening is not None)
             self.printed_listening += int(printed is not None)
+            self.grasp_views += int(grasp is not None)
 
     @torch.no_grad()
     def eyes(self, view: np.ndarray) -> Tensor:
@@ -373,14 +428,23 @@ class VocalGrounding:
 
     @torch.no_grad()
     def batch(self, examples: list[Encounter]) -> tuple[Tensor, Tensor]:
-        seen = self.eyes(np.stack([example.view for example in examples]))
+        views = []
+        for example in examples:
+            view = example.view
+            if (example.grasp is not None and example.hearing_window is not None
+                    and example.grasp.seen >= example.hearing_window[0]):
+                view = np.concatenate((view[1:], example.grasp.frame[None]))
+            views.append(view)
+        seen = self.eyes(np.stack(views))
         sound = torch.as_tensor(np.stack([example.sound for example in examples]),
                                 device=self.device, dtype=torch.float32)
         return seen, self.mouth.encode(sound)
 
     @torch.no_grad()
-    def scene_sound_inputs(self, examples: list[Encounter], include_listening: bool = False) -> tuple[Tensor, ...]:
-        return encode_scene_sound(examples, self.eye, self.mouth, self.device, include_listening)
+    def scene_sound_inputs(self, examples: list[Encounter], include_listening: bool = False, *,
+                           include_grasps: bool = False) -> tuple[Tensor, ...]:
+        return encode_scene_sound(examples, self.eye, self.mouth, self.device, include_listening,
+                                  include_grasps=include_grasps)
 
     def fit_alignment(self, reserve: list[Encounter], archived: list[Encounter]) -> None:
         if len(reserve) < ALIGNMENT_RESERVED + 16:
@@ -391,8 +455,8 @@ class VocalGrounding:
         if len(training) < 16:
             return
         for _ in range(4):
-            batch = self.training_batch(training, old)
-            scores = self.alignment(*self.scene_sound_inputs(batch, include_listening=True))
+            batch = self.training_batch(training, old, grasp_examples=2)
+            scores = self.alignment(*self.scene_sound_inputs(batch, include_listening=True, include_grasps=True))
             loss = alignment_loss(scores, ambiguous_pairs(batch, self.device))
             self.alignment_optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -400,7 +464,7 @@ class VocalGrounding:
             self.alignment_optimizer.step()
             self.alignment_steps += 1
         with torch.no_grad():
-            scores = self.alignment(*self.scene_sound_inputs(held, include_listening=True))
+            scores = self.alignment(*self.scene_sound_inputs(held, include_listening=True, include_grasps=True))
             self.matches = match_scores(scores)
             self.matches["distinct"] = match_scores(scores, ambiguous_pairs(held, self.device))
             observed = [episode for episode in held if episode.listening is not None]
@@ -408,6 +472,14 @@ class VocalGrounding:
                 self.matches["listening"] = {
                     "onset": match_scores(self.alignment(*self.scene_sound_inputs(observed))),
                     "with_listening": match_scores(self.alignment(*self.scene_sound_inputs(observed, include_listening=True))),
+                }
+            grasped = [episode for episode in held if episode.grasp is not None]
+            if len(grasped) >= 4:
+                ambiguous = ambiguous_pairs(grasped, self.device)
+                self.matches["grasp"] = {
+                    "scene": match_scores(self.alignment(*self.scene_sound_inputs(grasped, include_listening=True)), ambiguous),
+                    "with_grasp": match_scores(self.alignment(*self.scene_sound_inputs(
+                        grasped, include_listening=True, include_grasps=True)), ambiguous),
                 }
 
     def fit(self) -> None:
@@ -422,7 +494,7 @@ class VocalGrounding:
         archived = [episode for group in self.rehearsal for episode in group]
         old = [episode for episode in archived if episode.finished < held[0].onset - HOLDOUT_GAP]
         for _ in range(4):
-            seen, heard = self.batch(self.training_batch(training, old))
+            seen, heard = self.batch(self.training_batch(training, old, grasp_examples=2))
             loss = F.smooth_l1_loss(self.model(seen), heard, beta=0.15)
             self.optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -469,6 +541,7 @@ class VocalGrounding:
         torch.save({"model": self.model.state_dict(), "optimizer": self.optimizer.state_dict(),
                     "steps": self.steps, "metrics": self.metrics, "timed_views": self.timed_views,
                     "listening_views": self.listening_views, "printed_listening": self.printed_listening,
+                    "grasp_views": self.grasp_views,
                     "alignment": self.alignment.state_dict(), "alignment_optimizer": self.alignment_optimizer.state_dict(),
                     "alignment_steps": self.alignment_steps, "matches": self.matches}, stage)
         stage.replace(self.checkpoint)
