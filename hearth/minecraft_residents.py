@@ -361,6 +361,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     meal = current.get("meal_errand")
     labels = current.get("nearby_labels", {}) if "Ember" in nearby and not meal else {}
+    looked_at = current.get("label_ember_is_looking_at")
+    seen_label = labels.get(looked_at)
     shared_outing = current.get("shared_outing")
     outings = [""]
     if actor.caregiver and not meal:
@@ -817,6 +819,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "recent_route_failure": recent_route_failure,
                 "recent_meal_search_came_back_empty": failed_meal,
                 "nearby_people": nearby, "nearby_objects": objects, "nearby_print": books, "nearby_labels": labels,
+                "label_ember_appears_to_be_looking_at": seen_label,
                 "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand, "cupboard_objects": sorted(cupboard_objects),
                 "last_shared_activity": activity, "holding_out_to_ember": offering,
@@ -898,6 +901,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                         "guide_comparison": True,
                         "seek": not ember_reachable and not current.get("approaching_ember", False),
                     }
+        if seen_label and not offering and current.get("recent_label_read") != seen_label:
+            choices = {f"read the {seen_label} tray label aloud": {"lookAt": looked_at}}
         if choices:
             prompt = (
                 f"You are {actor.name}, Ember's caregiver in Hearth. {actor.personality} "
@@ -998,6 +1003,7 @@ def main():
     can_recognize = ear_program.is_file() and ear_model.is_file()
     listening = []
     seen_hands = {}
+    seen_labels = {}
     last_hand_prompt = {}
     visited_events = deque(maxlen=256)
     diagnostics = diagnostic_windows(home)
@@ -1139,6 +1145,10 @@ def main():
                 name = resident["name"]
                 if name not in roles:
                     continue
+                label = resident.get("label_ember_is_looking_at")
+                if label and seen_labels.get(name) != label:
+                    urgent.add(name)
+                seen_labels[name] = label
                 hand = resident.get("ember_visible_object", "")
                 last_hand, since = seen_hands.get(name, ("", tick))
                 if hand != last_hand:

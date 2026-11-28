@@ -1608,6 +1608,8 @@ public final class HearthMod implements ModInitializer {
         HearthResident resident = cast.get(order.resident());
         if (resident == null) return false;
         if (resident.isUsingItem()) return true;
+        Dialogue activeTurn = dialogues.get(order.resident());
+        if (activeTurn != null && activeTurn.label() != null && activeTurn.leaveAfter() == 0) return true;
         Place place = places.get(order.visit());
         Goal previous = goals.get(order.resident());
         String destination = place != null ? place.name() : previous == null ? "" : previous.destination();
@@ -1798,7 +1800,8 @@ public final class HearthMod implements ModInitializer {
             ViewPreparation preparation = visualTurn
                 ? new ViewPreparation(mara && order.guide_comparison(), invitation,
                     order.invitation_audio(), speechDuration(order.invitation_ticks()), requested) : null;
-            dialogues.put(order.resident(), new Dialogue(spoken, place, now + (prop.isEmpty() && display == null ? 500 : 220), 0,
+            dialogues.put(order.resident(), new Dialogue(spoken, place,
+                now + (prop.isEmpty() && display == null && label == null ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
                 handReference.isEmpty() ? null : handReference, comparison, speechDuration(order.speech_ticks()),
                 preparation, display, withEmber, offerProp, label));
@@ -2201,8 +2204,9 @@ public final class HearthMod implements ModInitializer {
     }
 
     static SignBlockEntity visibleSign(World world, LivingEntity viewer, Vec3d eye) {
-        for (int pitch : new int[]{0, -5, 5}) {
-            for (int yaw : new int[]{0, -5, 5}) {
+        int[] offsets = {0, -5, 5, -10, 10};
+        for (int pitch : offsets) {
+            for (int yaw : offsets) {
                 Vec3d sight = Vec3d.fromPolar(viewer.getPitch() + pitch, viewer.getYaw() + yaw);
                 var hit = world.raycast(new RaycastContext(eye, eye.add(sight.multiply(5.5)),
                     RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, viewer));
@@ -2651,9 +2655,18 @@ public final class HearthMod implements ModInitializer {
             }
             person.add("nearby_people", company);
             if (company.contains(new JsonPrimitive("Ember"))) {
+                var reachableLabels = servingLabels(world, actor);
                 var labels = new JsonObject();
-                servingLabels(world, actor).forEach((key, label) -> labels.addProperty(key, label.text()));
+                reachableLabels.forEach((key, label) -> labels.addProperty(key, label.text()));
                 if (!labels.isEmpty()) person.add("nearby_labels", labels);
+                if (!labels.isEmpty() && ember != null && unobstructedView(ember)) {
+                    var board = visibleSign(world, ember, ember.getEyePos());
+                    if (board != null) {
+                        reachableLabels.forEach((key, label) -> {
+                            if (board.getPos().equals(label.pos())) person.addProperty("label_ember_is_looking_at", key);
+                        });
+                    }
+                }
             }
             remembered.entrySet().removeIf(seen -> !remembers(seen.getValue(), tick));
             person.add("remembered_neighbors", JSON.toJsonTree(remembered.keySet().stream().sorted().toList()));
@@ -2786,6 +2799,9 @@ public final class HearthMod implements ModInitializer {
                 }
                 if (age <= 400 && occurrence.kind().equals("compared") && !person.has("recent_comparison")) {
                     person.addProperty("recent_comparison", occurrence.content());
+                }
+                if (age <= 300 && occurrence.kind().equals("read label") && !person.has("recent_label_read")) {
+                    person.addProperty("recent_label_read", occurrence.content());
                 }
                 if (age <= 450 && !person.has("recent_presentation") && (occurrence.kind().equals("showed")
                         || occurrence.kind().equals("showed display") || occurrence.kind().equals("show missed"))) {

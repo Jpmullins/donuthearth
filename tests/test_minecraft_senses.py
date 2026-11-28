@@ -419,12 +419,16 @@ class MinecraftSensesTest(TestCase):
     def test_mara_reads_the_text_from_the_actual_label_she_chose(self):
         class ResidentModel:
             def respond(self, instruction, evidence, schema):
+                self.choices = schema["properties"]["action"]["enum"]
                 return {"action": "read the Apple tray label aloud", "say": "Fruit.", "invite": "Look here."}
 
         mara = next(person for person in PEOPLE if person.name == "Mara")
+        model = ResidentModel()
         current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
-                   "nearby_labels": {"Tray label: Apple": "Apple"}}
-        result = decision(ResidentModel(), mara, current, {"places": []}, (), (), {})
+                   "nearby_labels": {"Tray label: Apple": "Apple", "Tray label: Bread": "Bread"},
+                   "label_ember_is_looking_at": "Tray label: Apple"}
+        result = decision(model, mara, current, {"places": []}, (), (), {})
+        self.assertEqual(model.choices, ["read the Apple tray label aloud"])
         self.assertEqual((result["lookAt"], result["say"], result["address"]), ("Tray label: Apple", "Apple.", "Ember"))
         self.assertFalse(result["prop"])
 
