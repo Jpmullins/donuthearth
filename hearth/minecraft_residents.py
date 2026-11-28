@@ -249,14 +249,33 @@ def shared_activity(events, name, tick):
 
 def named_encounters(events):
     """Recall names through enacted demonstrations the resident took part in."""
-    cues = {(event["who"], event["tick"]): event["content"] for event in events
-            if event["kind"] in ("showed", "showed display", "hand reference")}
+    cues = {}
+    current_tick = None
     for event in events:
+        if event["tick"] != current_tick:
+            cues.clear()
+            current_tick = event["tick"]
+        if event["kind"] in ("showed", "showed display", "hand reference"):
+            cues[event["who"]] = event["content"]
         if event["kind"] != "speech" or event.get("ear") is None:
             continue
-        name = cues.get((event["who"], event["tick"]))
+        name = cues.get(event["who"])
         if name and words_in(name, event["content"]):
             yield event["who"], name.casefold(), event["tick"]
+
+
+def full_event_history(path, diagnostics):
+    try:
+        with path.open("rb") as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except (UnicodeError, ValueError):
+                    continue
+                if outside_diagnostics(event, diagnostics):
+                    yield event
+    except FileNotFoundError:
+        return
 
 
 def words_in(name, line):
@@ -981,12 +1000,28 @@ def main():
                 if ember_attempt:
                     responses[listener] = max(responses.get(listener, -1), event["tick"])
 
-    recent_history = [event for event in entries_since(home / "events.jsonl", max(0, initial["tick"] - 7 * DAY_TICKS))
+    event_log = home / "events.jsonl"
+    recent_history = [event for event in entries_since(event_log, max(0, initial["tick"] - 7 * DAY_TICKS))
                       if outside_diagnostics(event, diagnostics)]
-    names_shared = {name: {} for name in roles}
-    for who, thing, tick in named_encounters(recent_history):
-        if who in names_shared:
-            names_shared[who][thing] = tick
+    name_path = home / "resident-shared-names.json"
+    try:
+        remembered_names = read(name_path)
+        name_history = recent_history
+    except (FileNotFoundError, json.JSONDecodeError):
+        remembered_names = {}
+        name_history = full_event_history(event_log, diagnostics)
+    names_shared = {name: set(remembered_names.get(name, ())) for name in roles}
+
+    def remember_names(events, after=-1):
+        changed = False
+        for who, thing, when in named_encounters(events):
+            if when > after and who in names_shared and thing not in names_shared[who]:
+                names_shared[who].add(thing)
+                changed = True
+        if changed:
+            write_atomic(name_path, {who: sorted(names) for who, names in names_shared.items()})
+
+    remember_names(name_history)
     for event in recent_history:
         if event["tick"] < first_live_event and event["kind"] in ("speech", *witnessed_actions):
             remember(event, event["content"], from_memory=True)
@@ -1005,9 +1040,7 @@ def main():
                 continue
             local_events = [event for event in state.get("events", []) if outside_diagnostics(event, diagnostics)]
             if state["tick"] > last_name_tick:
-                for who, thing, when in named_encounters(local_events):
-                    if who in names_shared and when > last_name_tick:
-                        names_shared[who][thing] = when
+                remember_names(local_events, last_name_tick)
                 last_name_tick = state["tick"]
             for event in local_events:
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
@@ -1111,8 +1144,6 @@ def main():
                     response = tick - last_response <= 100 and last_response > answered.get(name, -1000)
                     activity = shared_activity(local_events, name, tick)
                     heard_here = local_hearing(heard[name], tick, caregiver=caregiver)
-                    names_shared[name] = {thing: when for thing, when in names_shared[name].items()
-                                          if tick - when <= 7 * DAY_TICKS}
                     resident = {**resident, "names_you_shared": sorted(names_shared[name])}
                     if caregiver and (destination := resident.get("shared_outing")):
                         walk_events = [event for event in local_events if event["who"] == name
