@@ -222,13 +222,20 @@ public final class HearthClient implements ClientModInitializer {
         float tilt = MathHelper.clamp(effort.pitch(), -14, 14);
         client.player.setPitch(tilt == 0 ? MathHelper.lerp(0.18f, pitch, 8)
                                         : MathHelper.clamp(pitch + tilt, -80, 80));
-        if (client.currentScreen == null && effort.cycle() != 0) {
+        boolean stopUsing = effort.sustainedReach() == 2;
+        if (stopUsing) {
+            cancelSustainedReach();
+            if (client.player.isUsingItem()) client.interactionManager.stopUsingItem(client.player);
+        }
+        // Putting away or letting go of an item uses the same hand as active item use.
+        boolean handFree = client.currentScreen == null && !client.player.isUsingItem();
+        if (handFree && effort.cycle() != 0) {
             cancelSustainedReach();
             var inventory = client.player.getInventory();
             inventory.scrollInHotbar(-MathHelper.clamp(effort.cycle(), -1, 1));
             client.player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(inventory.selectedSlot));
         }
-        if (client.currentScreen == null && effort.release() && !client.player.getMainHandStack().isEmpty()) {
+        if (handFree && effort.release() && !client.player.getMainHandStack().isEmpty()) {
             cancelSustainedReach();
             client.player.dropSelectedItem(false);
         }
@@ -240,8 +247,7 @@ public final class HearthClient implements ClientModInitializer {
         options.jumpKey.setPressed(canMove && stamina.canJump() && effort.jump());
         strideHolding = Math.min(stamina.effortTicks(), Math.max(1, effort.ticks()));
         options.sneakKey.setPressed(effort.crouch());
-        tapReach = effort.reach();
-        if (effort.sustainedReach() == 2) cancelSustainedReach();
+        tapReach = !stopUsing && effort.reach();
         if (client.currentScreen == null && effort.sustainedReach() == 1 && reachHolding == 0) {
             if (client.player.getMainHandStack().isEmpty()) {
                 reachStarting = START_USE_TICKS;

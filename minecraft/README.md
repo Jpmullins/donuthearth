@@ -58,7 +58,7 @@ Learning uses the camera's full 160 × 90 RGB frame. Older 80 × 45 recordings r
 
 The body can cycle to the previous or next quick slot and put down one copy from its current grip. The camera shows its own hand and any held object without the inventory HUD. These efforts start with a strong bias toward doing nothing. Older trajectories still teach sensory prediction, but their probabilities are skipped in training the enlarged action policy.
 
-The orchard, kitchen lane, and north meadow have shared tables with visible servings. Reaching for an occupied tray with an empty hand takes the real item. Empty trays are replenished on the daily delivery. Ember can feel hand contact and whether a held action is underway. Sustained reach can start use of the item she holds, and she can cancel it or switch items. The timed observer review records completed native eating separately from meals provided by Mara.
+The orchard, kitchen lane, and north meadow have shared tables with visible servings. Reaching for an occupied tray with an empty hand takes the real item. Empty trays are replenished on the daily delivery. Ember can feel hand contact and whether a held action is underway. Sustained reach can start use of the item she holds. While using it, she must stop that effort before switching or letting go. The timed observer review records completed native eating separately from meals provided by Mara.
 
 Apples fall beneath the orchard trees and the trees along the lane. Ember can pick one up by walking to it, or reach down with an empty hand to take it directly. The observer records these two pickups separately from completed eating.
 
