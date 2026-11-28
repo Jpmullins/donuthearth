@@ -125,6 +125,9 @@ def experiences(directory: Path, through: int | None = None):
         with np.load(record, allow_pickle=False) as data:
             columns = {key: data[key] for key in data.files}
         columns["light"] = native_resolution(columns["light"])
+        missing_print = PRINT_BYTES + 2 - columns["ink"].shape[-1]
+        if missing_print > 0:
+            columns["ink"] = np.pad(columns["ink"], ((0, 0), (0, missing_print)), constant_values=PAD)
         consequence = columns.get("consequence", np.zeros(len(columns["tick"]), dtype=bool))
         missing = len(MOTOR_SIZES) - columns["drive"].shape[-1]
         if missing > 0:
@@ -158,7 +161,7 @@ def tensors(batch: list[list[Moment]], device: torch.device) -> dict[str, Tensor
 
 
 EXPANDED_PARAMETERS = {"senses.body.0.weight": 1, "efference.weight": 1, "motor.weight": 0,
-                       "motor.bias": 0, "expected.0.weight": 1}
+                       "motor.bias": 0, "expected.0.weight": 1, "ink_position": 0}
 
 
 def append_channels(tensor: Tensor, full_shape: torch.Size, axis: int) -> Tensor:
@@ -326,6 +329,7 @@ class Learner:
         ink_loss = memory.sum() * 0
         if writing.any():
             text = batch["ink"][writing]
+            text = text[:, :int(text.ne(PAD).sum(-1).max())]
             letters = self.mind.write_logits(memory[writing], text[:, :-1])
             wanted = text[:, 1:]
             ink_loss = F.cross_entropy(letters.flatten(0, 1), wanted.flatten(), ignore_index=PAD)
@@ -412,6 +416,7 @@ class Learner:
         state = {"frames": self.frames, "updates": self.updates, "pages": self.pages, "heard": self.heard,
                  "moving": self.moving, "heard_self": self.heard_self,
                  "vision_size": VISION_SIZE,
+                 "print_bytes": PRINT_BYTES,
                  "motor_sizes": MOTOR_SIZES,
                  "body_channels": BODY_CHANNELS,
                  "parameters": sum(parameter.numel() for model in (self.mind, self.acoustic)

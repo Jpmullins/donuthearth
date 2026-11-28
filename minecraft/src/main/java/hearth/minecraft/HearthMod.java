@@ -20,6 +20,7 @@ import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.entity.BarrelBlockEntity;
+import net.minecraft.block.entity.LecternBlockEntity;
 import net.minecraft.block.entity.SignBlockEntity;
 import net.minecraft.command.argument.EntityAnchorArgumentType;
 import net.minecraft.component.DataComponentTypes;
@@ -104,6 +105,7 @@ public final class HearthMod implements ModInitializer {
     record Place(String name, int[] bounds, int[] door, int[] notice, boolean rooms, int[][] containers,
                  String[] original_stock) {}
     record Goal(String intent, String destination) {}
+    record ReadingDesk(BlockPos pos, String title, String page) {}
     record Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
                  String voice) {}
     record Order(String resident, String goal, String visit, String say, String carry, String lookAt, String note,
@@ -669,7 +671,7 @@ public final class HearthMod implements ModInitializer {
             && visibleFrom(world, ember, eye, first) && visibleFrom(world, ember, eye, second);
     }
 
-    private static boolean visibleFrom(ServerWorld world, ServerPlayerEntity viewer, Vec3d eye, Vec3d target) {
+    private static boolean visibleFrom(ServerWorld world, LivingEntity viewer, Vec3d eye, Vec3d target) {
         return world.raycast(new RaycastContext(eye, target, RaycastContext.ShapeType.COLLIDER,
                              RaycastContext.FluidHandling.NONE, viewer)).getType() == HitResult.Type.MISS;
     }
@@ -1302,9 +1304,31 @@ public final class HearthMod implements ModInitializer {
                     sharedAttention = new SharedAttention(display, listener.distanceTo(display),
                         faces(listener, display.getPos()), world.getTime() + 100);
                 }
-                break;
+                return;
+            }
+            for (var desk : readingDesks(world, resident)) {
+                if (!desk.title().equals(target)) continue;
+                resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, Vec3d.ofBottomCenter(desk.pos()).add(0, 1, 0));
+                resident.swingHand(Hand.MAIN_HAND);
+                event(world, resident, "point", desk.title());
+                return;
             }
         }
+    }
+
+    private static java.util.List<ReadingDesk> readingDesks(ServerWorld world, HearthResident resident) {
+        var nearby = new java.util.ArrayList<ReadingDesk>();
+        for (BlockPos pos : BlockPos.iterateOutwards(resident.getBlockPos(), 4, 1, 4)) {
+            if (!(world.getBlockEntity(pos) instanceof LecternBlockEntity desk)) continue;
+            Vec3d book = Vec3d.ofBottomCenter(pos).add(0, 1, 0);
+            if (resident.squaredDistanceTo(book) > 16 || !visibleFrom(world, resident, resident.getEyePos(), book)) continue;
+            var contents = desk.getBook().get(DataComponentTypes.WRITTEN_BOOK_CONTENT);
+            int index = desk.getCurrentPage();
+            if (contents == null || index < 0 || index >= contents.pages().size()) continue;
+            String page = contents.pages().get(index).raw().getString();
+            nearby.add(new ReadingDesk(pos.toImmutable(), contents.title().raw(), shortText(page, 256)));
+        }
+        return nearby;
     }
 
     private void postNote(ServerWorld world, HearthResident resident, String posted) {
@@ -1603,6 +1627,9 @@ public final class HearthMod implements ModInitializer {
             }
             person.add("nearby_objects", JSON.toJsonTree(visibleCounts.keySet()));
             person.add("visible_object_counts", JSON.toJsonTree(visibleCounts));
+            var print = new JsonObject();
+            for (ReadingDesk desk : readingDesks(world, actor)) print.addProperty(desk.title(), desk.page());
+            if (!print.isEmpty()) person.add("nearby_print", print);
             var carryableDisplays = visibleObjects.stream().filter(display -> !display.getCommandTags().contains(FIXED_DISPLAY))
                 .toList();
             person.add("carryable_displays", JSON.toJsonTree(carryableDisplays.stream()

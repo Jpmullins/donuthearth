@@ -218,6 +218,61 @@ def comparison_displays():
                    f"run data merge entity @s {{item:{display_stack(kind)}}}")
 
 
+READING_DESKS = (
+    (24, 11, "east", "Things We Do at Home", "Mara", (
+        "I am Mara. This is our home. The door opens onto the lane. We can step outside together and come back when we are ready.",
+        "I put a ball on the floor. I can reach for it with my hand. If I roll it toward you, watch where it goes. Can you roll it back?",
+        "We can look at an apple before we eat it. There are red apples and green apples. You can hold one, and I can hold the other.",
+        "When you are hungry, we can get something to eat. You might want an apple or a piece of bread. Tell me, show me, or take my hand.",
+        "I thought the ball was by the bed. I looked and it was by the door. I was wrong about where it was, and looking helped me find it.",
+    )),
+    (46, 29, "west", "Notes from the Kitchen", "Idris", (
+        "Bread keeps in the pantry. Ask me for a piece when you are hungry. When we take the last piece, we can tell whoever comes to eat after us.",
+        "Two people came to the table. I set out one piece of bread for each person. There were two pieces of bread on the table.",
+        "If a third person comes, we need one more piece. Two and one make three. We can make a row and count the pieces as we put them down.",
+        "I could hear Iona in the lane. She said we had three apples. I checked the pantry and saw only two. Maybe someone took one before I looked.",
+        "I can write how many I saw and when I saw them. Tomorrow someone might bring more. A count from yesterday can be right about yesterday.",
+    )),
+    (18, 24, "east", "A Story About a Boat", "Nell", (
+        "This is a story I made up. In the story, a little boat lived by a well. At night the boat could talk. It asked the moon to come down and play.",
+        "The boat asked a fox where the moon had gone. The fox could see the moon in the water. When the wind blew, the moon in the water broke into pieces.",
+        "In the story, the fox tried to gather the pieces. The boat waited quietly until the wind stopped. Then the moon came back in the water.",
+        "We can look for a toy boat here in Hearth. The toy boat in your hand and the boat in the story have some things in common. What can each one do?",
+        "I never met a talking boat at our well. I can tell this story again and make up a different ending. When I write down something I saw, I try to keep it as it happened.",
+    )),
+    (17, 29, "east", "Looking for What Happened", "Nell", (
+        "If someone says the door is open, we can go to the door and look. If we look from the lane and cannot see the door, we can move closer.",
+        "Iona told me there was a carrot on a stand. I walked there and saw a carrot. The next day I went back and it was gone. A thing can change between two visits.",
+        "A person can be wrong even when they are trying to help. If we disagree about what is on the stand, we can go there together and each take a look.",
+        "If I hear a claim but have yet to check it, I can say who told me. If I saw it myself, I can say where I was and what I saw.",
+    )),
+    (34, 48, "north", "Garden Walk", "Idris", (
+        "Walk to the garden and look for the stands. A carrot and a pumpkin look and feel different. You can ask someone to show you each one.",
+        "A radish is a root. A carrot is a root too. They can look very different above the soil. Sometimes we need to look at more than one part of a plant.",
+        "We can sort what we find. Put two carrots together. Put the radish beside them. There are three vegetables in the group if we count them all.",
+        "I do not know how many vegetables are on the stands today. Come with me and count. If I miss one, you can show me where it is.",
+    )),
+    (48, 9, "south", "The Market Count", "Iona", (
+        "I count what is on the tables before I open the market. I say each number as I point to the next thing. I try to point to every thing once.",
+        "Here is an example. Suppose there are two apples and one loaf. There are two apples. There are three things altogether. The answer depends on what we count.",
+        "Someone bought one apple. That leaves one apple and one loaf. We can look at the table again and check how many things are left.",
+        "The example in this book is for practice. Today the tables may hold carrots, apples, bread, or something else. Tell me what you can actually see.",
+    )),
+)
+
+
+def reading_desks():
+    for x, z, facing, title, author, pages in READING_DESKS:
+        y = FLOOR + 1
+        leaves = ",".join(snbt_text(text) for text in pages)
+        content = f"title:{json.dumps(title)},author:{json.dumps(author)},resolved:1b,pages:[{leaves}]"
+        book = f'{{id:"minecraft:written_book",count:1,components:{{"minecraft:written_book_content":{{{content}}}}}}}'
+        block = f"minecraft:lectern[facing={facing},has_book=true]{{Book:{book},Page:0}}"
+        yield (f"execute positioned {x+.5} {y} {z+.5} if block {x} {y} {z} minecraft:air "
+               f"unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] "
+               f"run {setblock(x, y, z, block)}")
+
+
 def community_pantries():
     """Put a shared food cupboard on the accessible side of each busy place."""
     staples = ("bread", "apple", "carrot", "baked_potato", "bread", "apple") * 4
@@ -338,6 +393,7 @@ def export(root):
     (functions / "surroundings.mcfunction").write_text("\n".join(surroundings(width, height))+"\n")
     (functions / "community_pantries.mcfunction").write_text("\n".join(community_pantries())+"\n")
     (functions / "comparison_displays.mcfunction").write_text("\n".join(comparison_displays())+"\n")
+    (functions / "reading_desks.mcfunction").write_text("\n".join(reading_desks())+"\n")
     (functions / "play_court.mcfunction").write_text("\n".join(play_court())+"\n")
     (functions / "repair_floors.mcfunction").write_text("\n".join(repair_floors(width, height, legacy + next_districts))+"\n")
     init = (
@@ -350,6 +406,7 @@ def export(root):
     build = ["kill @e[tag=hearth_display]", "function hearth:surroundings", *blocks,
              *(f"function hearth:{key(place['name'])}" for place in overview["places"]),
              *orchard_and_water(), "function hearth:community_pantries", "function hearth:comparison_displays",
+             "function hearth:reading_desks",
              "kill @e[tag=hearth_resident]"]
     for name,(x,z) in RESIDENTS.items():
         pockets = ",HearthStock:[" + ",".join(display_stack(KINDS[toy]) for toy in MARA_TOYS) + "]" if name == "Mara" else ""

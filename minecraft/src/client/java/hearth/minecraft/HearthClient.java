@@ -11,7 +11,9 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.DisconnectedScreen;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.gui.screen.ingame.AbstractSignEditScreen;
+import net.minecraft.client.gui.screen.ingame.BookScreen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.client.gui.screen.ingame.LecternScreen;
 import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
 import net.minecraft.client.network.ServerAddress;
 import net.minecraft.client.network.ServerInfo;
@@ -19,6 +21,9 @@ import net.minecraft.client.option.Perspective;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.block.entity.SignBlockEntity;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
+import net.minecraft.screen.LecternScreenHandler;
+import net.minecraft.text.StringVisitable;
+import net.minecraft.text.Style;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.MathHelper;
@@ -37,6 +42,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.stream.Collectors;
 
 /** The optional learner client exchanges rendered light, bodily signals, and relative motor drives. */
 public final class HearthClient implements ClientModInitializer {
@@ -184,6 +190,14 @@ public final class HearthClient implements ClientModInitializer {
         if (!message.has("sequence") || message.get("sequence").getAsLong() <= newestCommand) return;
         Effort effort = HearthMod.JSON.fromJson(message, Effort.class);
         newestCommand = message.get("sequence").getAsLong();
+        if (client.currentScreen instanceof LecternScreen lectern) {
+            release(client);
+            var handler = lectern.getScreenHandler();
+            if (effort.backward()) lectern.close();
+            else if (effort.reach()) client.interactionManager.clickButton(handler.syncId, LecternScreenHandler.NEXT_PAGE_BUTTON_ID);
+            else if (effort.touch()) client.interactionManager.clickButton(handler.syncId, LecternScreenHandler.PREVIOUS_PAGE_BUTTON_ID);
+            return;
+        }
         if (effort.backward() && client.currentScreen instanceof HandledScreen<?>) client.player.closeHandledScreen();
         var options = client.options;
         client.player.setYaw(client.player.getYaw() + MathHelper.clamp(effort.yaw(), -18, 18));
@@ -301,20 +315,35 @@ public final class HearthClient implements ClientModInitializer {
             }
             message.addProperty("heard_sequence",latestSound);
         }
-        SignBlockEntity board = visibleSign(client, fraction);
-        if (board != null) {
-            var ink = board.isPlayerFacingFront(player) ? board.getFrontText() : board.getBackText();
-            StringBuilder writing = new StringBuilder();
-            for (int line=0; line<4; line++) {
-                if (line > 0) writing.append('\n');
-                writing.append(ink.getMessage(line, false).getString());
-            }
-            byte[] bytes = writing.toString().stripTrailing().getBytes(StandardCharsets.UTF_8);
-            if (bytes.length > 0) message.addProperty("text",Base64.getEncoder().encodeToString(bytes));
-        }
+        byte[] print = visiblePrint(client, fraction).getBytes(StandardCharsets.UTF_8);
+        if (print.length > 0) message.addProperty("text", Base64.getEncoder().encodeToString(print));
         Path stage = home.resolve("sense.tmp");
         Files.writeString(stage, HearthMod.JSON.toJson(message));
         Files.move(stage, home.resolve("sense.json"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static String visiblePrint(MinecraftClient client, float fraction) {
+        if (client.currentScreen instanceof LecternScreen lectern) {
+            var handler = lectern.getScreenHandler();
+            if (client.player.currentScreenHandler != handler) return "";
+            var book = BookScreen.Contents.create(handler.getBookItem());
+            if (book == null) return "";
+            var page = book.getPage(handler.getPage());
+            var lines = client.textRenderer.getTextHandler().wrapLines(page, 114, Style.EMPTY);
+            // The vanilla book screen draws at most fourteen lines of the current page.
+            return lines.size() <= 14 ? page.getString()
+                : lines.stream().limit(14).map(StringVisitable::getString).collect(Collectors.joining("\n"));
+        }
+        if (client.currentScreen != null) return "";
+        SignBlockEntity board = visibleSign(client, fraction);
+        if (board == null) return "";
+        var ink = board.isPlayerFacingFront(client.player) ? board.getFrontText() : board.getBackText();
+        StringBuilder writing = new StringBuilder();
+        for (int line = 0; line < 4; line++) {
+            if (line > 0) writing.append('\n');
+            writing.append(ink.getMessage(line, client.shouldFilterText()).getString());
+        }
+        return writing.toString().stripTrailing();
     }
 
     private static SignBlockEntity visibleSign(MinecraftClient client, float fraction) {

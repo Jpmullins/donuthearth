@@ -14,7 +14,8 @@ from .english.model import BEGIN, END, PAD
 
 MOTOR_SIZES = (3, 3, 3, 3, 2, 2, 2, 2, 3, 2)
 CONTEXT = 24
-PRINT_BYTES = 96
+SHORT_PRINT_BYTES = 96
+PRINT_BYTES = 256
 MODALITIES = ("light", "body", "air", "ink")
 HORIZONS = ((1, 2, 3), (5, 6, 7, 8))
 BODY_CHANNELS = 10
@@ -65,14 +66,26 @@ class Senses(nn.Module):
         self.ink = nn.Sequential(nn.Conv1d(width, width, 5, padding=2), nn.GELU(), nn.Conv1d(width, width, 5, padding=2))
         self.ink_out = nn.Linear(4 * width, width)
 
+    def read_print(self, symbols: Tensor) -> Tensor:
+        encoded = self.ink_out.bias.expand(symbols.size(0), -1)
+        visible = symbols[:, 0].ne(PAD)
+        extended = symbols[:, SHORT_PRINT_BYTES + 2:].ne(PAD).any(-1)
+        # Preserve the original pooling positions for earlier observations of short print.
+        for mask, capacity in ((visible & ~extended, SHORT_PRINT_BYTES), (extended, PRINT_BYTES)):
+            rows = mask.nonzero().flatten()
+            if rows.numel():
+                text = symbols.index_select(0, rows)[:, :capacity + 2]
+                features = self.ink(self.bytes(text).transpose(1, 2)).masked_fill(text[:, None].eq(PAD), 0)
+                pooled = F.adaptive_avg_pool1d(features, 4).flatten(1)
+                encoded = encoded.index_copy(0, rows, self.ink_out(pooled))
+        return encoded
+
     def forward(self, light: Tensor, body: Tensor, air: Tensor, ink: Tensor) -> Tensor:
         batches, moments = body.shape[:2]
         visual = self.light(light.flatten(0, 1).float() / 255)
         bodily = self.body(body.flatten(0, 1))
         acoustic = self.air(air.flatten(0, 1).float() / 255)
-        written = self.bytes(ink.flatten(0, 1)).transpose(1, 2)
-        written = self.ink(written).masked_fill(ink.flatten(0, 1)[:, None].eq(PAD), 0)
-        written = self.ink_out(F.adaptive_avg_pool1d(written, 4).flatten(1))
+        written = self.read_print(ink.flatten(0, 1))
         return torch.stack((visual, bodily, acoustic, written), dim=1).unflatten(0, (batches, moments))
 
 

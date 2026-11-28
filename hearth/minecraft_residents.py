@@ -226,6 +226,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     blocked_visit = recent_route_failure.removeprefix("Route unavailable to ")
     known = sorted({place["name"] for place in town["places"]} - {blocked_visit})
     objects = current.get("nearby_objects", [])[:18]
+    books = current.get("nearby_print", {})
     nearby = current.get("nearby_people", [])
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
     ember_reachable = current.get("ember_within_reach", "Ember" in nearby)
@@ -264,7 +265,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "say": {"type": "string", "maxLength": 105},
         "address": {"type": "string", "enum": ["", *sorted(audience)]},
         "seek": {"type": "boolean", "enum": [False, True] if can_seek and not current.get("ember_in_arms") else [False]},
-        "lookAt": {"type": "string", "enum": ["", *objects]},
+        "lookAt": {"type": "string", "enum": ["", *dict.fromkeys([*objects, *books])]},
         "note": {"type": "string", "maxLength": 57},
         "carry": {"type": "string", "enum": ["", "pick up", "set down"] if actor.caregiver and ember_reachable else [""]},
         "food": {"type": "string", "enum": food},
@@ -304,6 +305,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " To name a single object on a stand, choose its name in show_display and address Ember. "
             "You'll point at it and speak when she can see it. Leave prop, lookAt, compare_with, reference_hand "
             "and visit empty. This also works for things fixed to stands that you cannot pick up."
+        )
+    if books:
+        instruction += (
+            " You can see the current pages of the books in nearby_print. To read together, point with lookAt "
+            "set to the book's title. Use say to read a short line you see, invite someone to open the book, "
+            "or talk about something you can check nearby. Mention when you are reading a story or a made-up example."
         )
     if failed_meal and not meal:
         instruction += (
@@ -433,7 +440,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
                 "recent_route_failure": recent_route_failure,
                 "recent_meal_search_came_back_empty": failed_meal,
-                "nearby_people": nearby, "nearby_objects": objects, "heard_here": list(heard),
+                "nearby_people": nearby, "nearby_objects": objects, "nearby_print": books, "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand,
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),

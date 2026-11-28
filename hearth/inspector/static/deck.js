@@ -18,7 +18,7 @@ let hearingUrl;
 let liveAudio;
 let mindStage = "fusion";
 let mindCheckpoint = "";
-const defaultMindArchitecture = {width:128, depth:3, context:24, heads:4, motorGroups:8, motorScores:20, bodyChannels:9};
+const defaultMindArchitecture = {width:128, depth:3, context:24, heads:4, motorGroups:8, motorScores:20, bodyChannels:9, printBytes:96};
 let mindArchitecture = defaultMindArchitecture;
 
 function text(tag, content, name) {
@@ -455,7 +455,7 @@ function showReview(panel, review) {
   for (const finding of detected) panel.append(text("p",finding));
 }
 
-const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bodyChannels}) => ({
+const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bodyChannels, printBytes}) => ({
   vision: {
     title:"Vision", shape:`3 × 90 × 160 → ${width}`,
     description:"Ember receives a first-person color frame. Its pixels give her access to the visible scene, including whatever her movement or an obstruction brings into view.",
@@ -478,11 +478,11 @@ const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bod
              ["Hunger","The client converts its food level to a bounded hunger signal and smooths it across ticks. The exact resource levels shown elsewhere in the Deck are observer readings."]],
   },
   ink: {
-    title:"Print on signs", shape:`98 positions → ${width}`,
-    description:"Looking at a nearby sign can bring visible lettering into the input. The learner acquires a byte representation from scratch.",
-    pipeline:[["Visible lettering","Up to 96 UTF-8 bytes"],["Byte embedding", `259 IDs × ${width}`],["Two convolutions", `${width} channels · kernel 5`],["Pool and project", `${4 * width} → ${width}`]],
+    title:"Visible print", shape:`Up to ${printBytes + 2} positions → ${width}`,
+    description:"Ember can see the lettering on a sign she faces or the current page of a book she opened at a lectern. She learns the byte representation from scratch.",
+    pipeline:[["Visible lettering",`Up to ${printBytes} UTF-8 bytes`],["Byte embedding", `259 IDs × ${width}`],["Two convolutions", `${width} channels · kernel 5`],["Pool and project", `${4 * width} → ${width}`]],
     details:[["Sequence boundaries","Begin, end, and padding have their own IDs. The convolution outputs at padding positions are cleared. Four pooled positions preserve coarse sequence order."],
-             ["Sensor access","The sign enters this input only through the client’s gaze check. The expected continuation of text is learned separately by the print prediction head."]],
+             ["Body controls","Reach for a lectern to open it. While reading, reaching turns forward, touching turns back, and stepping backward closes the book."]],
   },
   effort: {
     title:"Previous effort", shape:`${motorGroups} choices → ${motorScores} bits → ${width}`,
@@ -773,7 +773,8 @@ function paintMindObservation({state,senses,capture,learner,vocal}) {
   const config = learner?.architecture;
   const sizes = learner?.motor_sizes;
   const fields = {...config, heads:learner?.attention_heads,
-    motorGroups:sizes?.length, motorScores:sizes?.reduce((sum,size)=>sum+size,0), bodyChannels:learner?.body_channels};
+    motorGroups:sizes?.length, motorScores:sizes?.reduce((sum,size)=>sum+size,0), bodyChannels:learner?.body_channels,
+    printBytes:learner?.print_bytes};
   const architecture = {...defaultMindArchitecture};
   for (const field of Object.keys(architecture)) {
     if (Number.isSafeInteger(fields[field]) && fields[field] > 0) architecture[field] = fields[field];
@@ -816,16 +817,17 @@ function paintMindObservation({state,senses,capture,learner,vocal}) {
   if (mindStage === "ink") {
     const panel = $("mind-ink-live");
     const encoded = senses?.text;
-    if (panel.dataset.print === (encoded ?? "")) return;
-    panel.dataset.print = encoded ?? "";
+    const printKey = `${mindArchitecture.printBytes}:${encoded ?? ""}`;
+    if (panel.dataset.print === printKey) return;
+    panel.dataset.print = printKey;
     panel.replaceChildren();
     if (encoded) {
-      const bytes = Uint8Array.from(atob(encoded),byte=>byte.charCodeAt(0)).slice(0,96);
+      const bytes = Uint8Array.from(atob(encoded),byte=>byte.charCodeAt(0)).slice(0,mindArchitecture.printBytes);
       const decoded = text("p",new TextDecoder().decode(bytes),"mind-print-readout");
       panel.append(decoded,text("span","Begin"));
       for (const byte of bytes) panel.append(text("span",byte.toString(16).padStart(2,"0")));
       panel.append(text("span","End"));
-    } else panel.append(text("p","No sign text in the current observation."));
+    } else panel.append(text("p","No print in the current observation."));
   }
 }
 

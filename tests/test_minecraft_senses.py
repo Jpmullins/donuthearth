@@ -9,11 +9,12 @@ import wave
 import numpy as np
 import torch
 
+from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
 from hearth.minecraft_ember import Ears, append_channels, effort, experiences
 from hearth.minecraft_grounding import VocalGrounding
-from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, VISION_SIZE,
-                                  native_resolution)
+from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
+                                  SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
 from hearth.minecraft_residents import shared_activity, spatial_audio
 from hearth.minecraft_review import review
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, heard_bands, normalize_length, render_effort,
@@ -21,6 +22,19 @@ from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, heard_b
 
 
 class MinecraftSensesTest(TestCase):
+    def test_padded_signs_keep_their_encoding_with_long_pages_in_the_same_batch(self):
+        senses = Senses(width=32)
+        sign = torch.full((1, SHORT_PRINT_BYTES + 2), PAD)
+        sign[0, :7] = torch.tensor([BEGIN, *b"Apple", END])
+        page = torch.full((1, PRINT_BYTES + 2), PAD)
+        page[0, :130] = torch.tensor([BEGIN, *b"a" * 128, END])
+        padded_sign = torch.nn.functional.pad(sign, (0, PRINT_BYTES - SHORT_PRINT_BYTES), value=PAD)
+        expected = senses.read_print(sign)
+        combined = senses.read_print(torch.cat((padded_sign, page)))
+        torch.testing.assert_close(combined[:1], expected)
+        page[0, 101:125] = ord("b")
+        self.assertFalse(torch.allclose(combined[1:], senses.read_print(page)))
+
     def test_mara_recalls_a_shared_object_and_responses_she_witnessed(self):
         events = [
             {"tick": 100, "who": "Ember", "kind": "vocal", "content": "Earlier sound", "audience": ["Mara"]},
