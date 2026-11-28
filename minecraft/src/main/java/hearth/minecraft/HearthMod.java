@@ -877,7 +877,8 @@ public final class HearthMod implements ModInitializer {
                 dialogues.remove(name);
             } else if (turn.leaveAfter() == 0 && turn.prop() != null && !heldName(speaker).equals(turn.prop())) {
                 if (!errands.containsKey(name)) approachProp(world, speaker, turn.prop());
-            } else if (turn.leaveAfter() == 0 && turn.prop() != null && !canHear(speaker, ember)
+            } else if (turn.leaveAfter() == 0 && (turn.prop() != null || (table != null && turn.preparation().guide
+                    && !turn.preparation().attempted && ember != null && !ember.hasVehicle())) && !canHear(speaker, ember)
                     && canSeeEmber(speaker, ember) && speaker.getNavigation().isIdle()) {
                 approachPosition(speaker, ember.getPos(), 0.55);
             } else if (turn.leaveAfter() == 0 && (canHear(speaker, ember)
@@ -907,9 +908,9 @@ public final class HearthMod implements ModInitializer {
                 var observedServings = table == null ? null : turn.preparation().observedServings;
                 var countTargets = trayRow;
                 if (table != null) {
-                    if (!counterVisible(world, speaker, trayRow)) continue;
+                    boolean fullRowVisible = counterVisible(world, speaker, trayRow);
                     if (observedServings != null) {
-                        if (!marketCounts(trayRow).entrySet().containsAll(observedServings.entrySet())) {
+                        if (fullRowVisible && !marketCounts(trayRow).entrySet().containsAll(observedServings.entrySet())) {
                             finishViewGuide(world, speaker, ember, turn.preparation(), true);
                             event(world, speaker, "servings changed", table.name());
                             dialogues.remove(name);
@@ -919,7 +920,7 @@ public final class HearthMod implements ModInitializer {
                             && observedServings.containsKey(itemName(slot))).toList();
                     }
                     if (!prepareViewing(world, speaker, ember, countTargets.stream().map(slot -> slot.getPos()).toList(),
-                            36, true, turn.preparation())) continue;
+                            36, true, turn.preparation()) || !fullRowVisible) continue;
                 }
                 if (pair != null && comparisonChoice != null) continue;
                 if (pair != null && !prepareViewing(world, speaker, ember,
@@ -1028,9 +1029,13 @@ public final class HearthMod implements ModInitializer {
                 ? inCameraFrame(world, ember, eye, facing, target) : inView(world, ember, target)));
         if (allVisible) return true;
         Vec3d center = targets.stream().reduce(Vec3d.ZERO, Vec3d::add).multiply(1.0 / targets.size());
-        if (preparation.guide && !preparation.attempted && withinFeedingReach(speaker, ember)
+        if (preparation.guide && !preparation.attempted && (ember.getVehicle() == speaker || canSeeEmber(speaker, ember))
                 && (ember.getVehicle() == null || ember.getVehicle() == speaker)
                 && (ember.getVehicle() == speaker || !roomToSee(world, ember, eye, targets, center, rangeSquared, market))) {
+            if (!withinFeedingReach(speaker, ember)) {
+                if (speaker.getNavigation().isIdle()) approachPosition(speaker, ember.getPos(), 0.55);
+                return false;
+            }
             preparation.attempted = true;
             preparation.destination = startViewGuide(world, speaker, ember, targets, center, rangeSquared, market);
             if (preparation.destination != null) {
