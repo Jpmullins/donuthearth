@@ -289,6 +289,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     nearby = current.get("nearby_people", [])
     ember_visible = current.get("ember_in_view", "Ember" in nearby)
     ember_reachable = current.get("ember_within_reach", "Ember" in nearby)
+    recent_words = any(speaker == "Ember" and line.startswith("May have said: ") for speaker, line in heard)
     can_seek = actor.caregiver and (ember_visible or current.get("remembers_where_ember_was", False))
     audience = set(nearby) | ({"Ember"} if actor.caregiver and ember_visible else set())
     meal = current.get("meal_errand")
@@ -558,13 +559,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 " You have already given her time to walk. If she isn't going your way, stay and do something here, "
                 "or pick her up to get to a nearby place together. Don't keep calling her along the same route."
             )
-        if stalled and not props and not ember_hand and not named_displays and not meal:
+        if stalled and not meal and not recent_words and not current.get("ember_in_arms"):
+            properties["outing"]["enum"] = ["stop"]
             instruction += (
-                " This route has stalled more than once and there is nothing here to work with. Change the plan. "
-                "If you can't carry Ember, stop the outing and choose 'bring Ember a snack' to fetch something "
-                "real to share, or plan a short cupboard errand and return with an object. "
-                "If she told you she wants to go somewhere else, follow her request. "
-                "Avoid another invitation to continue the walk she already left."
+                " This walk has stalled more than once. Stop the outing. If Ember is near something you can "
+                "show or offer, spend time on it together. Otherwise choose 'bring Ember a snack' to bring a real "
+                "portion back to her, or get an object from a nearby cupboard and return with it. You can look "
+                "for her using seek if you need to get closer. Avoid another invitation to follow the same route."
             )
         if hunger >= 0.65 and not meal and not failed_meal:
             instruction += (
@@ -713,7 +714,6 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         evidence["nearby_places_to_do_something_together"] = [
             {"place": name, "blocks_away": round(distance)} for distance, name in near[:4]]
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
-    recent_words = any(speaker == "Ember" and line.startswith("May have said: ") for speaker, line in heard)
     # Reserve short, hands-on turns when there is actually something to share.
     # Mara still chooses which thing to use, how to present it, and what to say.
     if (actor.caregiver and current.get("ember_in_view") and "Ember" in nearby and not meal and not recent_words
@@ -753,7 +753,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                                    "say": {"type": "string", "minLength": 1, "maxLength": 45}}}
             turn = giver.respond(prompt, json.dumps(evidence, ensure_ascii=False), step)
             return {
-                "resident": actor.name, "goal": turn["action"], "visit": "", "outing": "", "say": turn["say"],
+                "resident": actor.name, "goal": turn["action"], "visit": "",
+                "outing": "stop" if properties["outing"]["enum"] == ["stop"] else "", "say": turn["say"],
                 "address": "Ember", "seek": False, "lookAt": "", "note": "", "carry": "", "food": "",
                 "encourage": recent_response, "welcome": True, "prop": "", "offer_prop": False,
                 "show_display": "", "tally_item": "", "tally_count": -1, "reference_hand": "", "compare_with": "",
