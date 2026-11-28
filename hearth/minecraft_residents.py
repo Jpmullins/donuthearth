@@ -246,6 +246,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if actor.caregiver:
         instruction += (
             " You and Ember live together at Mara's Home. She can make only very short efforts and needs you nearby. "
+            " Your main work together is hands-on. Help her do or see something while you talk about it. "
             "Stay together there for much of her early practice. Share your own meals and everyday activities with her. "
             "Bring her when you have an outing, carry her when she cannot keep up, and put her down near something she can try. "
             "When she asks to go somewhere or play, weigh her request before settling on an agenda item. "
@@ -286,15 +287,26 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "cannot reach, give her space to try, or start a different shared activity. "
             "A portion you put down gives her a chance to try on her own."
         )
-        if "Ember" in nearby and not meal:
-            instruction += (
-                " Ember is close enough to hear you now. Unless one of you needs food or immediate care, "
-                "spend this turn with her. If she is holding an object you can identify, try naming it or inviting her "
-                "to use it, and choose reference_hand. Otherwise, use a real object from reachable_props or pocketed_objects "
-                "for a short spoken demonstration or a chance to touch it. Use a short name during the demonstration. "
-                "If you already showed that thing, let her try it. If an object is still coming into view, let the turn "
-                "finish. Speak naturally about a genuine request she makes."
-            )
+        if not meal:
+            if "Ember" in nearby and (ember_hand or props):
+                instruction += (
+                    " Ember is close enough to hear you now and you have something real to share. "
+                    "Use reference_hand if you follow what she is holding. Otherwise show a real object with prop, "
+                    "or put down what you already showed so she can try it. Give a pending presentation time to finish. "
+                    "Treat little sounds during the activity as participation. Respond naturally to an actual request."
+                )
+            elif "Ember" in nearby:
+                instruction += (
+                    " Ember is close enough to hear you, and there is nothing on hand to show here. "
+                    "If you can reach her, you can pick her up and take her to Mara's Home or a nearby place with things "
+                    "to do. Choose both carry and visit when you want to go together. Put her down somewhere she can try. "
+                    "If you cannot reach her, approach. Don't ask her to name invisible things or keep repeating reassurance."
+                )
+            elif can_seek and not prop_in_hand and reachable_props - {"put down"}:
+                instruction += (
+                    " You are away from Ember and have a reachable object to bring back. If you are about to look for her, "
+                    "you can pick up a nearby object on this turn by choosing prop with seek. Say its name once you can show it."
+                )
     hunger = (current.get("felt") or {}).get("hunger", 0)
     if hunger >= 0.9:
         if meal == "Bringing food to Ember":
@@ -437,8 +449,10 @@ def main():
                 if state["paused"] or (args.turns is not None and completed + len(pending) >= args.turns):
                     continue
                 together = roles[name].caregiver and "Ember" in resident.get("nearby_people", [])
-                interval = 100 if together else 350
-                if name not in recent or tick - recent[name] >= interval or name in urgent:
+                caregiver = roles[name].caregiver
+                interval = 100 if together else 150 if caregiver else 350
+                since_turn = tick - recent.get(name, -1000)
+                if since_turn >= interval or (name in urgent and (not caregiver or since_turn >= 45)):
                     response = tick - responses.get(name, -1000) <= 100
                     pending[name] = pool.submit(resident_turn, roles[name], resident, tuple(heard[name]),
                                                 tuple(prior[name]), dated, response)
