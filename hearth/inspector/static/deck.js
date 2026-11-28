@@ -420,6 +420,11 @@ function showReview(panel, review) {
   if (review.learner.perceived != null) {
     measure(panel,"New sound events from Ember’s hearing",review.learner.perceived.toLocaleString());
   }
+  if (review.food) {
+    measure(panel,"Portions handed to residents",review.food.handoffs.toLocaleString());
+    measure(panel,"Portions residents ate",review.food.meals_eaten.toLocaleString());
+    for (const delivery of review.food.recent_handoffs) measure(panel,delivery.who,delivery.content);
+  }
   measure(panel,"Mara’s speech Ember could hear",review.mara.heard_by_ember.toLocaleString());
   measure(panel,"Mara pointed and spoke",review.mara.showed_and_spoke.toLocaleString());
   if (review.mara.held_in_view != null) {

@@ -24,10 +24,10 @@ from .english.caregiver import OpenAICaregiver
 from .english.hearing_stream import read_wave
 from .english.speak import hear_caregiver
 from .english.voice import RATE
-from .minecraft_review import diagnostic_windows, outside_diagnostics
+from .minecraft_review import diagnostic_windows, entries_since, outside_diagnostics
 from .minecraft_voice import render_effort
 from .resident_voice import ResidentVoice
-from .town_content import notices
+from .town_content import DAY_TICKS, notices
 from .town_people import PEOPLE
 
 
@@ -253,6 +253,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         objects.append(held)
     food = [""] if failed_meal else ["", "get a meal"]
     food.extend(("eat", "set food down") if held else ("take food",))
+    known_neighbors = sorted(set(current.get("remembered_neighbors", [])) - {actor.name, "Ember"})
+    if current.get("can_walk", True) and (held or not failed_meal):
+        food.extend(f"bring food to {name}" for name in known_neighbors)
     if actor.caregiver and can_seek and not failed_meal:
         food.append("get Ember a meal")
     if actor.caregiver and held and ember_reachable:
@@ -293,13 +296,21 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         " A tentative hearing of Ember is fallible. Ask what she meant or respond to the situation if you are unsure."
         " You feel the effects of walking, weather, and eating. If you want to eat or share food, "
         "first get a portion from reachable stock, then eat it or set it down. "
-        "Taking food only works near a container that actually has something to eat."
+        "Taking food works if there is a portion on the ground within reach or a nearby pantry has food."
         " 'get a meal' travels to a real pantry and then eats the food you find. Sleep, conversation, or a meal errand can interrupt an agenda. "
         "Prioritize getting food when you feel hungry. If you cannot walk and are carrying food, eat it where you are."
         " If you hear a sound from Ember without clear words, treat it as an attempt to engage. "
         "If you can see what Ember is holding, you can address her and use reference_hand to name it very briefly. "
         "Leave prop empty for this, since Ember is the one holding the thing."
     )
+    if any(action.startswith("bring food to ") for action in food):
+        instruction += (
+            " When someone asks you for food, use 'bring food to NAME' to help them. You will use a portion you "
+            "carry or fetch one from a real cupboard. Then you will walk back to where you last saw that person, "
+            "look for them, and hand them the food once within reach. Say what you are doing if they can hear you. "
+            "Wait to say you have handed it over until the handoff actually happens. Once you have handed them a "
+            "portion, give them time to eat it. Start another delivery only if a new request or need comes up."
+        )
     if named_displays:
         instruction += (
             " To name a single object on a stand, choose its name in show_display and address Ember. "
@@ -427,16 +438,22 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                     " You are away from Ember and have a reachable object to bring back. If you are about to look for her, "
                     "you can pick up a nearby object on this turn by choosing prop with seek. Say its name once you can show it."
                 )
+        if any(action.startswith("bring food to ") for action in food):
+            instruction += (
+                " If someone you heard is too hungry to walk and their request is still outstanding, you can "
+                "interrupt play or reading briefly to bring them food. Bring Ember along when she needs your arms, "
+                "or resume your shared activity as soon as you find each other again."
+            )
     hunger = (current.get("felt") or {}).get("hunger", 0)
     if hunger >= 0.9:
-        if meal == "Bringing food to Ember":
+        if meal and current.get("meal_recipient"):
             instruction += " Your hunger is now severe. Stop the current errand to make time for your own meal."
         elif not meal and held:
             instruction += " Your hunger is now severe and you have food in hand. Eat that portion now before continuing your plans."
         elif not held and not current.get("can_walk", True):
             instruction += (
-                " Your hunger has left you unable to walk, but you can still reach. If you are beside a pantry, "
-                "try 'take food' and then eat the portion. Food is delivered to the public pantries each day. "
+                " Your hunger has left you unable to walk, but you can still reach. If pantry_within_reach or "
+                "food_on_ground is true, try 'take food' now and then eat the portion. "
                 "If there is nothing within reach, ask someone to bring you food."
             )
         elif "get a meal" in food:
@@ -456,7 +473,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "comparison_pairs": pairs, "recent_comparison": current.get("recent_comparison"),
                 "recent_presentation": current.get("recent_presentation"),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
-                "food_you_are_carrying": held, "meal_errand":meal,
+                "food_you_are_carrying": held, "meal_errand":meal, "meal_recipient": current.get("meal_recipient"),
+                "remembered_neighbors": known_neighbors, "pantry_within_reach": current.get("pantry_within_reach", False),
+                "food_on_ground": current.get("food_on_ground", False),
                 "can_walk":current.get("can_walk", True)}
     if actor.caregiver:
         last_meal = current.get("since_mara_fed_ember")
@@ -504,6 +523,17 @@ def main():
     last_hand_prompt = {}
     visited_events = deque(maxlen=256)
     diagnostics = diagnostic_windows(home)
+    try:
+        initial = read(home / "observer.json")
+    except (OSError, ValueError):
+        initial = {"tick": 0}
+    first_live_event = min((event["tick"] for event in initial.get("events", [])), default=initial["tick"])
+    for event in entries_since(home / "events.jsonl", max(0, initial["tick"] - 7 * DAY_TICKS)):
+        if event["tick"] >= first_live_event or event["kind"] != "speech" or not outside_diagnostics(event, diagnostics):
+            continue
+        for listener in event["audience"]:
+            if listener in roles:
+                heard[listener].append((event["who"], event["content"]))
     completed = 0
     torch.set_num_threads(2)
     if args.teacher_voice:
@@ -517,7 +547,10 @@ def main():
         return prepare_turn(voice, prepared, turn)
 
     def remember(event, content):
-        for listener in event["audience"]:
+        witnesses = set(event["audience"])
+        if event["kind"] == "handoff":
+            witnesses.add(event["who"])
+        for listener in witnesses:
             if listener in roles:
                 heard[listener].append((event["who"], content))
                 urgent.add(listener)
@@ -540,7 +573,7 @@ def main():
                     continue
                 identity = (event["tick"], event["who"], event["kind"], event["content"], event.get("voice"))
                 if identity in visited_events or event["kind"] not in (
-                        "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze"):
+                        "speech", "vocal", "gesture", "attention", "comparison reach", "comparison gaze", "handoff"):
                     continue
                 if event["kind"] == "vocal" or (event["kind"] == "speech" and event["who"] in roles):
                     try:
@@ -561,7 +594,8 @@ def main():
                         end = event["tick"] + math.ceil(20 * recording.getnframes() / recording.getframerate())
                     listening.append((event, end, recognizer.submit(recognize_vocalization, sample, ear_program, ear_model)))
                 else:
-                    remember(event, event["content"])
+                    description = f"[Witnessed {event['content']}]" if event["kind"] == "handoff" else event["content"]
+                    remember(event, description)
             waiting = []
             for event, end, job in listening:
                 if state["tick"] < end or not job.done():

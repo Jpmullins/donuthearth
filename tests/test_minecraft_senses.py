@@ -15,13 +15,28 @@ from hearth.minecraft_ember import Ears, append_channels, effort, experiences
 from hearth.minecraft_grounding import VocalGrounding
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
-from hearth.minecraft_residents import shared_activity, spatial_audio
+from hearth.minecraft_residents import decision, shared_activity, spatial_audio
 from hearth.minecraft_review import review
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, heard_bands, normalize_length, render_effort,
                                     save, voice_effort)
+from hearth.town_people import PEOPLE
 
 
 class MinecraftSensesTest(TestCase):
+    def test_resident_can_offer_a_meal_to_a_remembered_neighbor(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.food_choices = schema["properties"]["food"]["enum"]
+                return {"food": "bring food to Idris"}
+
+        iona = next(person for person in PEOPLE if person.name == "Iona")
+        model = ResidentModel()
+        current = {"plan": {}, "remembered_neighbors": ["Iona", "Idris", "Ember"], "nearby_people": []}
+        turn = decision(model, iona, current, {"places": []}, (("Idris", "Could you bring food?"),), (), {})
+        self.assertEqual(turn["food"], "bring food to Idris")
+        self.assertEqual([food for food in model.food_choices if food.startswith("bring food to ")],
+                         ["bring food to Idris"])
+
     def test_padded_signs_keep_their_encoding_with_long_pages_in_the_same_batch(self):
         senses = Senses(width=32)
         sign = torch.full((1, SHORT_PRINT_BYTES + 2), PAD)

@@ -101,6 +101,7 @@ public final class HearthMod implements ModInitializer {
     private ComparisonChoice comparisonChoice;
     private final Map<String, Meal> errands = new HashMap<>();
     private final Map<String, Place> journeys = new HashMap<>();
+    private final Map<String, Map<String, Sighting>> neighbors = new HashMap<>();
 
     record Place(String name, int[] bounds, int[] door, int[] notice, boolean rooms, int[][] containers,
                  String[] original_stock) {}
@@ -160,6 +161,7 @@ public final class HearthMod implements ModInitializer {
     }
     record Clock(String operation, float rate) {}
     record Pantry(String place, BlockPos cupboard) {}
+    record Sighting(long tick, double[] at) {}
     static final class VocalAssembly {
         final long sequence;
         final long began;
@@ -176,16 +178,18 @@ public final class HearthMod implements ModInitializer {
     static final class Meal {
         final ArrayDeque<Pantry> options;
         final long ends;
-        final boolean forEmber;
+        final String recipient;
         Pantry goingTo;
+        Vec3d lastSawRecipient;
         Vec3d following;
         long review;
         int search;
 
-        Meal(ArrayDeque<Pantry> options, long ends, boolean forEmber) {
+        Meal(ArrayDeque<Pantry> options, long ends, String recipient, Vec3d lastSawRecipient) {
             this.options = options;
             this.ends = ends;
-            this.forEmber = forEmber;
+            this.recipient = recipient;
+            this.lastSawRecipient = lastSawRecipient;
         }
     }
     static final class Physiology {
@@ -316,6 +320,17 @@ public final class HearthMod implements ModInitializer {
                 double[] at = JSON.fromJson(Files.readString(memory), double[].class);
                 if (at.length == 3) maraLastSawEmber = new Vec3d(at[0], at[1], at[2]);
             }
+            Path neighborMemory = home.resolve("neighbor-memory.json");
+            if (Files.isRegularFile(neighborMemory)) {
+                var saved = JsonParser.parseString(Files.readString(neighborMemory)).getAsJsonObject();
+                for (var entry : saved.entrySet()) {
+                    var known = new HashMap<String, Sighting>();
+                    for (var seen : entry.getValue().getAsJsonObject().entrySet()) {
+                        known.put(seen.getKey(), JSON.fromJson(seen.getValue(), Sighting.class));
+                    }
+                    neighbors.put(entry.getKey(), known);
+                }
+            }
             Path lastMeal = home.resolve("mara-last-fed-ember.txt");
             if (Files.isRegularFile(lastMeal)) maraLastFedEmber = Long.parseLong(Files.readString(lastMeal).strip());
             Path declined = home.resolve("mara-last-declined-food.txt");
@@ -363,7 +378,7 @@ public final class HearthMod implements ModInitializer {
                     var present = residents(world);
                     for (var plan : errands.entrySet().stream().toList()) {
                         HearthResident actor = present.get(plan.getKey());
-                        if (actor != null) continueMeal(world, actor, ember, plan.getValue());
+                        if (actor != null) continueMeal(world, actor, ember, present, plan.getValue());
                     }
                 }
                 continueDialogues(world, ember);
@@ -900,9 +915,11 @@ public final class HearthMod implements ModInitializer {
         return path != null && path.reachesTarget() && route.startMovingAlong(path, speed);
     }
 
-    private void beginMeal(ServerWorld world, HearthResident actor, boolean forEmber) {
+    private void beginMeal(ServerWorld world, HearthResident actor, String recipient, Vec3d lastSawRecipient) {
         String name = actor.getName().getString();
         if (errands.containsKey(name)) return;
+        journeys.remove(name);
+        actor.getNavigation().stop();
         var options = new java.util.ArrayList<Pantry>();
         for (String site : java.util.List.of("Mara's Home", "Square", "Kitchen", "Market", "Bakery", "Orchard",
                                             "School", "Library", "Garden", "Workshop")) {
@@ -914,22 +931,32 @@ public final class HearthMod implements ModInitializer {
         }
         options.sort(Comparator.comparingDouble(pantry -> actor.squaredDistanceTo(Vec3d.ofCenter(pantry.cupboard()))));
         if (name.equals("Mara")) maraSearchingUntil = 0;
-        errands.put(name, new Meal(new ArrayDeque<>(options), world.getTime() + 4200, forEmber));
-        event(world, actor, "care", forEmber ? "Went to get Ember a meal." : "Went to get a meal.");
+        errands.put(name, new Meal(new ArrayDeque<>(options), world.getTime() + 4200, recipient, lastSawRecipient));
+        event(world, actor, "care", recipient == null ? "Went to get a meal." : "Went to get food for " + recipient + ".");
     }
 
-    private void continueMeal(ServerWorld world, HearthResident actor, ServerPlayerEntity ember, Meal errand) {
+    private void continueMeal(ServerWorld world, HearthResident actor, ServerPlayerEntity ember,
+                              Map<String, HearthResident> cast, Meal errand) {
         long tick = world.getTime();
         if (tick >= errand.ends) {
             finishMeal(world, actor, "Stopped looking for a meal.");
             return;
         }
-        if (errand.forEmber && canSeeEmber(actor, ember)) maraLastSawEmber = ember.getPos();
-        if (foodSlot(actor) >= 0) {
-            if (!errand.forEmber) {
+        boolean forEmber = "Ember".equals(errand.recipient);
+        HearthResident neighbor = errand.recipient == null ? null : cast.get(errand.recipient);
+        boolean seesRecipient = forEmber ? canSeeEmber(actor, ember) : neighborInView(actor, neighbor);
+        if (forEmber) {
+            if (seesRecipient) maraLastSawEmber = ember.getPos();
+            errand.lastSawRecipient = maraLastSawEmber;
+        } else if (seesRecipient) {
+            errand.lastSawRecipient = neighbor.getPos();
+        }
+        int portion = foodSlot(actor);
+        if (portion >= 0) {
+            if (errand.recipient == null) {
                 useFood(world, actor, null, "eat");
                 finishMeal(world, actor, null);
-            } else if (withinFeedingReach(actor, ember)) {
+            } else if (forEmber && withinFeedingReach(actor, ember)) {
                 if (ember.canConsume(false)) {
                     useFood(world, actor, ember, "feed Ember");
                     finishMeal(world, actor, null);
@@ -937,9 +964,13 @@ public final class HearthMod implements ModInitializer {
                     maraLastDeclinedFood = tick;
                     finishMeal(world, actor, "Kept the offered meal for later.");
                 }
+            } else if (neighbor != null && neighbor.isAlive() && actor.squaredDistanceTo(neighbor) <= 6.25
+                    && actor.canSee(neighbor)) {
+                boolean delivered = handOverFood(world, actor, neighbor, portion);
+                finishMeal(world, actor, delivered ? null : neighbor.getName().getString() + " had no room to take the food.");
             } else if (tick >= errand.review) {
                 errand.review = tick + 20;
-                returnToEmber(actor, ember, errand);
+                returnWithFood(actor, seesRecipient, errand);
             }
             return;
         }
@@ -951,6 +982,15 @@ public final class HearthMod implements ModInitializer {
             errand.goingTo = null;
         }
         if (tick < errand.review) return;
+        if (takeFoodFromGround(world, actor)) return;
+        if (bodies.get(actor.getName().getString()).nourishment <= 0) {
+            for (Pantry pantry : errand.options) {
+                if (withinCupboardReach(world, actor, pantry.cupboard())
+                        && takeFood(world, actor, pantry.cupboard(), pantry.place())) return;
+            }
+            finishMeal(world, actor, "Could not find food in the reachable pantries.");
+            return;
+        }
         if (errand.goingTo != null && !actor.getNavigation().isIdle()) return;
         errand.review = tick + 20;
         var navigation = actor.getNavigation();
@@ -968,11 +1008,11 @@ public final class HearthMod implements ModInitializer {
         finishMeal(world, actor, "Could not find food in the reachable pantries.");
     }
 
-    private void returnToEmber(HearthResident mara, ServerPlayerEntity ember, Meal errand) {
-        Vec3d remembered = maraLastSawEmber;
+    private void returnWithFood(HearthResident actor, boolean seesRecipient, Meal errand) {
+        Vec3d remembered = errand.lastSawRecipient;
         if (remembered == null) return;
-        var navigation = mara.getNavigation();
-        if (!canSeeEmber(mara, ember) && mara.squaredDistanceTo(remembered) < 9) {
+        var navigation = actor.getNavigation();
+        if (!seesRecipient && actor.squaredDistanceTo(remembered) < 9) {
             if (!navigation.isIdle()) return;
             for (int i = 0; i < 4; i++) {
                 Direction direction = Direction.fromHorizontal((errand.search++) % 4);
@@ -982,9 +1022,17 @@ public final class HearthMod implements ModInitializer {
             }
         }
         if (navigation.isIdle() || errand.following == null || errand.following.squaredDistanceTo(remembered) > 1) {
-            approachPosition(mara, remembered, 0.8);
+            approachPosition(actor, remembered, 0.8);
             errand.following = remembered;
         }
+    }
+
+    private static boolean neighborInView(HearthResident actor, HearthResident other) {
+        return other != null && other != actor && other.isAlive() && actor.squaredDistanceTo(other) <= 49 && actor.canSee(other);
+    }
+
+    private static boolean remembers(Sighting seen, long now) {
+        return seen != null && now >= seen.tick();
     }
 
     private static boolean withinFeedingReach(HearthResident mara, ServerPlayerEntity ember) {
@@ -1022,6 +1070,7 @@ public final class HearthMod implements ModInitializer {
         if (ember != null) mobility(ember, ember.getHungerManager().getFoodLevel() > 0);
         if (tick % 100 < elapsed) {
             save(home.resolve("bodies.json"), JSON.toJson(bodies));
+            save(home.resolve("neighbor-memory.json"), JSON.toJson(neighbors));
             if (maraLastSawEmber != null) save(home.resolve("mara-last-saw-ember.json"), JSON.toJson(position(maraLastSawEmber)));
             if (maraLastFedEmber >= 0) save(home.resolve("mara-last-fed-ember.txt"), Long.toString(maraLastFedEmber));
             if (maraLastDeclinedFood >= 0) save(home.resolve("mara-last-declined-food.txt"), Long.toString(maraLastDeclinedFood));
@@ -1068,7 +1117,8 @@ public final class HearthMod implements ModInitializer {
     private boolean apply(MinecraftServer server, Order order) {
         if (atlas == null || order == null || order.resident() == null) return false;
         ServerWorld world = server.getOverworld();
-        HearthResident resident = residents(world).get(order.resident());
+        var cast = residents(world);
+        HearthResident resident = cast.get(order.resident());
         if (resident == null) return false;
         Place place = places.get(order.visit());
         Goal previous = goals.get(order.resident());
@@ -1077,8 +1127,20 @@ public final class HearthMod implements ModInitializer {
         boolean addressed = "Ember".equals(order.address()) && !spoken.isEmpty();
         ServerPlayerEntity ember = server.getPlayerManager().getPlayer(learner);
         boolean mara = order.resident().equals("Mara");
-        if (mara && "get Ember a meal".equals(order.food())) beginMeal(world, resident, true);
-        if ("get a meal".equals(order.food())) beginMeal(world, resident, false);
+        if (mara && "get Ember a meal".equals(order.food())) beginMeal(world, resident, "Ember", maraLastSawEmber);
+        if ("get a meal".equals(order.food())) beginMeal(world, resident, null, null);
+        String delivery = "bring food to ";
+        if (order.food() != null && order.food().startsWith(delivery)) {
+            String recipient = order.food().substring(delivery.length());
+            HearthResident other = cast.get(recipient);
+            if (neighborInView(resident, other)) {
+                beginMeal(world, resident, recipient, other.getPos());
+            } else if (other != null && other != resident) {
+                Sighting seen = neighbors.getOrDefault(order.resident(), Map.of()).get(recipient);
+                if (remembers(seen, world.getTime())) beginMeal(world, resident, recipient,
+                    new Vec3d(seen.at()[0], seen.at()[1], seen.at()[2]));
+            }
+        }
         if (errands.containsKey(order.resident()) && "stop meal errand".equals(order.food())) {
             finishMeal(world, resident, "Stopped the meal errand.");
         }
@@ -1356,6 +1418,7 @@ public final class HearthMod implements ModInitializer {
         if (option == null || option.isBlank()) return;
         int held = foodSlot(resident);
         if ("take food".equals(option) && held < 0) {
+            if (takeFoodFromGround(world, resident)) return;
             for (Place place : places.values()) {
                 for (int[] at : place.containers()) {
                     BlockPos cupboard = new BlockPos(at[0], at[1], at[2]);
@@ -1391,6 +1454,39 @@ public final class HearthMod implements ModInitializer {
             resident.dropStack(removeFood(resident, held));
             event(world, resident, "food", "Set down " + food + ".");
         }
+    }
+
+    private static boolean receiveFood(HearthResident recipient, ItemStack portion) {
+        if (recipient.getMainHandStack().isEmpty()) {
+            recipient.equipStack(EquipmentSlot.MAINHAND, portion);
+            return true;
+        }
+        return recipient.getInventory().addStack(portion).isEmpty();
+    }
+
+    private boolean handOverFood(ServerWorld world, HearthResident giver, HearthResident recipient, int slot) {
+        ItemStack portion = foodStack(giver, slot).copyWithCount(1);
+        String food = portion.getName().getString();
+        if (!receiveFood(recipient, portion)) return false;
+        removeFood(giver, slot);
+        giver.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, recipient.getEyePos());
+        giver.swingHand(Hand.MAIN_HAND);
+        event(world, giver, "handoff", "Handed " + food + " to " + recipient.getName().getString() + ".");
+        return true;
+    }
+
+    private boolean takeFoodFromGround(ServerWorld world, HearthResident resident) {
+        for (ItemEntity item : floorProps(world, resident)) {
+            ItemStack stack = item.getStack();
+            if (!stack.contains(DataComponentTypes.FOOD)) continue;
+            String name = stack.getName().getString();
+            if (!receiveFood(resident, stack.copyWithCount(1))) continue;
+            item.setStack(stack.copyWithCount(stack.getCount() - 1));
+            if (item.getStack().isEmpty()) item.discard();
+            event(world, resident, "food", "Picked up " + name + ".");
+            return true;
+        }
+        return false;
     }
 
     private boolean takeFood(ServerWorld world, HearthResident resident, BlockPos cupboard, String place) {
@@ -1592,8 +1688,11 @@ public final class HearthMod implements ModInitializer {
             int portion = foodSlot(actor);
             if (portion >= 0) person.addProperty("carrying_food",foodStack(actor, portion).getName().getString());
             Meal meal = errands.get(name);
-            if (meal != null) person.addProperty("meal_errand", meal.forEmber && portion >= 0
-                ? "Bringing food to Ember" : "Getting food from a pantry");
+            if (meal != null) {
+                if (meal.recipient != null) person.addProperty("meal_recipient", meal.recipient);
+                person.addProperty("meal_errand", meal.recipient == null ? "Getting food from a pantry"
+                    : (portion >= 0 ? "Bringing food to " : "Getting food for ") + meal.recipient);
+            }
             if (agendas.has(name)) person.add("plan", agendas.getAsJsonArray(name).get(phase));
             if (goals.containsKey(name)) person.add("goal", JSON.toJsonTree(goals.get(name)));
             person.addProperty("moving", !actor.getNavigation().isIdle());
@@ -1601,11 +1700,24 @@ public final class HearthMod implements ModInitializer {
             for (ServerPlayerEntity listener : world.getPlayers()) {
                 if (actor.squaredDistanceTo(listener) <= 49 && actor.canSee(listener)) company.add(publicName(listener));
             }
+            var remembered = neighbors.computeIfAbsent(name, key -> new HashMap<>());
             for (var neighbor : localCast.entrySet()) {
-                if (neighbor.getValue() != actor && actor.squaredDistanceTo(neighbor.getValue()) <= 49
-                        && actor.canSee(neighbor.getValue())) company.add(neighbor.getKey());
+                if (neighborInView(actor, neighbor.getValue())) {
+                    company.add(neighbor.getKey());
+                    remembered.put(neighbor.getKey(), new Sighting(tick, position(neighbor.getValue().getPos())));
+                }
             }
             person.add("nearby_people", company);
+            remembered.entrySet().removeIf(seen -> !remembers(seen.getValue(), tick));
+            person.add("remembered_neighbors", JSON.toJsonTree(remembered.keySet().stream().sorted().toList()));
+            if (portion < 0) {
+                boolean nearPantry = places.values().stream().flatMap(place -> java.util.Arrays.stream(place.containers()))
+                    .map(at -> new BlockPos(at[0], at[1], at[2]))
+                    .anyMatch(at -> withinCupboardReach(world, actor, at) && world.getBlockEntity(at) instanceof BarrelBlockEntity);
+                person.addProperty("pantry_within_reach", nearPantry);
+                person.addProperty("food_on_ground", floorProps(world, actor).stream()
+                    .anyMatch(item -> item.getStack().contains(DataComponentTypes.FOOD)));
+            }
             String emberHand = visibleEmberHand(world, actor, ember);
             if (!emberHand.isEmpty()) person.addProperty("ember_visible_object", emberHand);
             if (name.equals("Mara")) {
