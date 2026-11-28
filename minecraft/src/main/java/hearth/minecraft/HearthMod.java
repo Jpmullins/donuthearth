@@ -821,7 +821,7 @@ public final class HearthMod implements ModInitializer {
         Vec3d toward = ember.getEyePos().subtract(actor.getEyePos()).multiply(1, 0, 1).normalize();
         Vec3d shoulder = new Vec3d(-toward.z, 0, toward.x).multiply(0.28);
         Vec3d hand = actor.getEyePos().add(0, -0.68, 0).add(toward.multiply(0.36)).add(shoulder);
-        if (inView(world, ember, hand)) {
+        if (actor.squaredDistanceTo(ember) <= 6.25 && inView(world, ember, hand)) {
             actor.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
             actor.swingHand(Hand.MAIN_HAND);
             event(world, actor, "showed", prop);

@@ -44,6 +44,8 @@ COMMUNITY_PANTRIES = {
 MARKET_COUNTER = {"name": "Market counter", "bounds": [43, 8, 47, 10], "door": [44, 65, 10],
                   "notice": [47, 65, 8], "rooms": False, "containers": [],
                   "original_stock": ["red apple", "red apple", "carrot"]}
+ORCHARD_STANDS = {"name": "Orchard stands", "bounds": [78, 19, 83, 22], "door": [81, 65, 20],
+                  "notice": [81, 65, 22], "rooms": False, "containers": [], "original_stock": []}
 
 
 def key(title):
@@ -417,6 +419,7 @@ def export(root):
               "difficulty easy"]
     (functions / "square.mcfunction").write_text("\n".join(square)+"\n")
     overview["places"].append(MARKET_COUNTER)
+    overview["places"].append(ORCHARD_STANDS)
     (functions / "market_counter.mcfunction").write_text("\n".join(market_counter())+"\n")
     overview["places"].append({"name":HOME,"bounds":[23,3,31,12],"door":[28,65,12],"notice":[30,65,11],
                                 "rooms":True,"containers":[[24,65,6]],"original_stock":["apple", "bread", "carrot"]})

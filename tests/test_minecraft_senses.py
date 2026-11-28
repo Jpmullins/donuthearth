@@ -16,7 +16,7 @@ from hearth.minecraft_grounding import Encounter, VocalGrounding
 from hearth.minecraft_phrases import PhraseSequence, earlier_turn
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequences, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES,
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
-from hearth.minecraft_residents import decision, shared_activity, spatial_audio
+from hearth.minecraft_residents import decision, local_hearing, shared_activity, spatial_audio
 from hearth.minecraft_review import review
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     save, voice_effort)
@@ -123,7 +123,36 @@ class MinecraftSensesTest(TestCase):
         self.assertEqual(shared_activity(events, "Mara", 150), {
             "object": "red apple", "you_said": "Apple.", "seconds_ago": 2, "ember_then_did": ["Reached toward Mara."],
         })
+        events.append({"tick": 146, "who": "Mara", "kind": "put down", "content": "red apple"})
+        self.assertTrue(shared_activity(events, "Mara", 150)["set_down"])
         self.assertIsNone(shared_activity(events, "Mara", 411))
+
+    def test_mara_cannot_seek_ember_in_reach_and_welcomes_attempts_during_play(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.seek = schema["properties"]["seek"]["enum"]
+                self.props = schema["properties"]["prop"]["enum"]
+                return {"welcome": True, "prop": self.prop}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        model = ResidentModel()
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_within_reach": True, "object_in_hand": "Apple"}
+        model.prop = ""
+        self.assertFalse(decision(model, mara, current, {"places": []}, (), (), {})["welcome"])
+        self.assertEqual(model.seek, [False])
+        model.prop = "Apple"
+        self.assertTrue(decision(model, mara, current, {"places": []}, (), (), {})["welcome"])
+        self.assertIn("put down", model.props)
+        decision(model, mara, {**current, "ember_within_reach": False}, {"places": []}, (), (), {})
+        self.assertEqual(model.seek, [False, True])
+        self.assertNotIn("put down", model.props)
+
+    def test_old_ember_sounds_do_not_keep_reopening_maras_current_turn(self):
+        heard = [(10, "Ember", "May have said: Apple."), (20, "Nell", "I'll meet you at the library."),
+                 (195, "Ember", "Ember made a sound.")]
+        self.assertEqual(local_hearing(heard, 200, caregiver=True),
+                         (("Nell", "I'll meet you at the library."), ("Ember", "Ember made a sound.")))
+        self.assertEqual(len(local_hearing(heard, 200, caregiver=False)), 3)
 
     def test_old_body_observations_remain_usable_without_replaying_their_control_credit(self):
         with TemporaryDirectory() as folder:

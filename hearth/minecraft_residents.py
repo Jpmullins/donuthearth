@@ -216,9 +216,21 @@ def shared_activity(events, name, tick):
             continue
         replies = [reply["content"] for reply in events if reply["tick"] > when and reply["who"] == "Ember"
                    and reply["kind"] in ("attention", "gesture", "vocal") and name in reply["audience"]]
-        return {"object": cues[when], "you_said": event["content"], "seconds_ago": (tick - when) // 20,
-                "ember_then_did": replies[-4:]}
+        target = cues[when]
+        activity = {"object": target, "you_said": event["content"], "seconds_ago": (tick - when) // 20,
+                    "ember_then_did": replies[-4:]}
+        if any(action["who"] == name and action["tick"] >= when and (
+                (action["kind"] == "put down" and action["content"] == target)
+                or (action["kind"] == "food" and action["content"] == f"Set down {target}.")) for action in events):
+            activity["set_down"] = True
+        return activity
     return None
+
+
+def local_hearing(heard, tick, *, caregiver):
+    """An older sound from Ember may be context, but it is no longer her current turn."""
+    return tuple((speaker, content) for when, speaker, content in heard
+                 if not caregiver or speaker != "Ember" or tick - when <= 180)
 
 
 def decision(giver, actor, current, town, heard, prior, weather, recent_response=False, activity=None):
@@ -251,7 +263,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     reachable_props = set(current.get("reachable_objects", [])[:18])
     pocketed = set(current.get("pocketed_objects", []))
     if prop_in_hand:
-        reachable_props.update((prop_in_hand, "put down"))
+        reachable_props.add(prop_in_hand)
+        if not actor.caregiver or ember_reachable or "Ember" not in nearby:
+            reachable_props.add("put down")
         if current.get("counter_space_within_reach"):
             reachable_props.add("put on market counter")
     carryable = set(current.get("carryable_displays", objects))
@@ -274,7 +288,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "visit": {"type": "string", "enum": [""] if meal else ["", *known]},
         "say": {"type": "string", "maxLength": 105},
         "address": {"type": "string", "enum": ["", *sorted(audience)]},
-        "seek": {"type": "boolean", "enum": [False, True] if can_seek and not current.get("ember_in_arms") else [False]},
+        "seek": {"type": "boolean", "enum": [False, True] if can_seek and not ember_reachable
+                 and not current.get("approaching_ember") else [False]},
         "lookAt": {"type": "string", "enum": ["", *dict.fromkeys([*objects, *books, *table_targets])]},
         "note": {"type": "string", "maxLength": 57},
         "carry": {"type": "string", "enum": ["", "pick up", "set down"] if actor.caregiver and ember_reachable else [""]},
@@ -376,108 +391,49 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         instruction += " You have offered a comparison. Let any move finish and give Ember time to look before another question."
     if actor.caregiver:
         instruction += (
-            " You and Ember live together at Mara's Home. She can make only very short efforts and needs you nearby. "
-            " Your main work together is hands-on. Ember is just beginning to connect sounds with what happens. "
-            "Show one thing, say its ordinary name, and wait for her to look, reach or make a sound. "
-            "Demonstrate again if she's still engaged. Then give her a chance to handle it or try the same action. "
-            "Several turns can be about the very same object. When she looks away and moves on, follow her interest. "
-            "Early on, demonstrations are more useful than questions. Vague requests like 'Which looks different?' "
-            "leave her guessing what any of the words are about. Teach the names before asking her to choose. "
-            "Stay together there for much of her early practice. Share your own meals and everyday activities with her. "
-            "Bring her when you have an outing, carry her when she cannot keep up, and put her down near something she can try. "
-            "When she asks to go somewhere or play, weigh her request before settling on an agenda item. "
-            "When you are together, look for a shared activity before following the town agenda: show something, "
-            "offer it for her to handle, name what she picks up, or help her do something with it. "
-            "For hands-on play, choose a nearby object's name in prop, address Ember, and say its short name. "
-            "If you meet Ember away from the displays, start with a toy you carry. Name it while showing it with prop. "
-            "Once she has seen it, you can repeat its name or set it down when she is close enough to try reaching. "
-            "Use prop to show food too, before choosing whether to offer it. You may need to walk to an object first. "
-            "You will bring the actual object into view before the naming turn. "
-            "If you are already bringing something into view, give that presentation time before starting another. "
-            "Use 'put down' in prop to give Ember a chance to reach or move toward what you were holding. "
-            "When your last presentation missed her view, try a quiet invitation or a different activity before naming it again. "
-            "Say only its familiar name, such as 'Apple' for a real apple, or two or three words such as 'More apple'. "
-            "Keep the object there and wait a few seconds for her to look, reach, move or make a sound. "
-            "Choose welcome when inviting her to try, so you stay attentive and can gently respond to her next attempt. "
-            "Repeat the word on later encounters with the same kind of thing. Use different objects and actions across the day. "
-            "Talk normally with other adults and lengthen exchanges with Ember when her own responses become more definite. "
-            "A little sound does not end the activity. You can acknowledge it with your face or a touch and continue "
-            "with the thing you were looking at together. Choose a real action or a quiet pause after reassurance. "
-            "If a tentative phrase sounds like something you just said, treat it as possible imitation. "
-            "When she turns, approaches or reaches in response, acknowledge her. Choose encourage with a short reply "
-            "when close enough to give her a gentle touch after a real attempt. When there is no response, pause or make it easier. "
-            "Her tone, pace, and gestures can tell you something, and you can ask a brief question if uncertain."
-            " If you lose sight of Ember, you are separated, even if your previous plan involved her. Search where "
-            "you last saw her using seek when available, or visit a likely place to look. If Ember is visible but "
-            "out of speaking or offering distance, approach with seek before trying to continue an outing with her. "
-            "If you're already approaching her, keep moving instead of repeating that you're coming. "
-            "Sometimes write just the word for something you are showing on a real local board and help her look at it. "
-            "When she can find the objects herself, try a choice or a short count with real objects. "
-            " She is learning how to eat and get food on her own. Offer to feed her directly when she needs help "
-            "and is within arm's reach. Pay attention to whether she accepted or left food untouched. "
-            "If she recently left food untouched, wait and switch to a book, the cloth ball, or another available activity. "
-            " 'get Ember a meal' lets you go to a pantry, take a real portion, return to where you saw her, and offer it "
-            "when you can reach her. Each errand handles one meal. If Ember has eaten recently and you're hungry, "
-            "use 'get a meal' for yourself before another errand. "
-            "The errand continues while you talk. Choose 'stop meal errand' if you need to abandon it. "
-            "If she doesn't answer, offer something she can see or try and give her time. "
-            "If you've just made the same offer and it got no response, change what you do. Move closer if you "
-            "cannot reach, give her space to try, or start a different shared activity. "
-            "A portion you put down gives her a chance to try on her own."
+            " You live with Ember at Mara's Home. Help her join you in doing something she can see and try. "
+            "She is just beginning to connect words with things. Use one real object and its ordinary short name. "
+            "Choose prop while addressing her to bring a thing into view and say its name, show_display to show a stand, "
+            "or reference_hand to name what she's holding. Choose the object and activity yourself. "
+            "After she sees it, repeat the name once or give her a turn. When she's within arm's reach, use 'put down' in prop "
+            "or 'set food down' in food to let her try reaching. Give her a few seconds in silence. "
+            "If she loses interest, choose a different thing. "
+            "Follow a clear request or something she actually reaches for. A little sound during play can be part of the same activity. "
+            "Acknowledge it while continuing what you were doing. Encourage can give a gentle touch after a witnessed attempt. "
+            "Welcome is an invitation to try during a demonstration. Repeated reassurance in place can stall the activity. "
+            "Look at recent_decisions and change what you do if your last invitation accomplished little. "
+            "Let her try with objects before asking her to choose or count them."
+            " If a meal is needed, use 'get Ember a meal' to fetch one or 'feed Ember' to offer food already in hand. "
+            "Give her time if she has just eaten or left an offer untouched. You also need meals."
         )
-        if "Market counter" in known:
+        if current.get("ember_in_arms") and current.get("moving"):
             instruction += (
-                " On a market outing, bring Ember to Market counter when she is interested in the produce. "
-                "Set her down where she can see the row, then count a few real items together. Give her a turn "
-                "to pick one up or put it back before counting again."
+                " Your walk together is underway. Leave visit empty to keep walking, or change course for a new reason. "
+                "Talk about something you pass or answer her if she speaks. Give her a chance to handle things when you arrive."
             )
-        if not meal:
-            if current.get("ember_in_arms") and current.get("moving"):
+        elif current.get("ember_in_arms") and not meal:
+            instruction += " Set her down when you reach the place you chose, so she can see your hands and reach."
+        elif waiting_for_choice:
+            instruction += " Give her time to finish the choice you offered. Respond to an actual look or reach."
+        elif "Ember" in nearby and not meal:
+            if activity:
                 instruction += (
-                    " You are carrying Ember and already moving. Give the walk time to finish. "
-                    "At your destination, put her down near something safe she can try. "
-                    "Keep speaking in response to what happens along the way."
+                    " Start with last_shared_activity. If you set the thing down, watch what she does with it, "
+                    "or move on when she is done. If she took an interest, keep working with that thing across turns."
                 )
-            elif current.get("ember_in_arms"):
+            elif ember_hand or props or named_displays:
+                instruction += " Start a hands-on turn now with a thing you can show, or name what she is holding in view."
+            elif not current.get("moving"):
                 instruction += (
-                    " Ember is in your arms. For hands-on play, choose set down first so she can see your hands "
-                    "and reach for the object. Then offer it from where she can see it. If your route just failed, "
-                    "play where you are when the ground is safe."
+                    " There is nothing to handle here. Pick her up if you can reach her and choose a place with "
+                    "something to do, or approach first if needed. Choose both carry and visit to travel together."
                 )
-            elif waiting_for_choice:
-                instruction += " Stay close and let Ember finish looking or reaching. A short pause is an action you can take."
-            elif "Ember" in nearby and activity:
-                instruction += (
-                    " Use last_shared_activity to pick up where you left off. If she is still participating, "
-                    "follow her action with another demonstration of that thing, or put it down so she can try it. "
-                    "If she moved on, start with what she notices now."
-                )
-            elif "Ember" in nearby and (ember_hand or props or named_displays):
-                instruction += (
-                    " Ember is close enough to hear you now. Start with one real thing. "
-                    "Use reference_hand if you follow what she is holding. You can also use show_display to name an item "
-                    "on a stand, show a moveable object with prop, "
-                    "or put down what you already showed so she can try it. Give a pending presentation time to finish. "
-                    "Treat little sounds during the activity as participation. Respond naturally to an actual request."
-                )
-            elif "Ember" in nearby:
-                instruction += (
-                    " Ember is close enough to hear you, and there is nothing on hand to show here. "
-                    "If you can reach her, you can pick her up and take her to Mara's Home or a nearby place with things "
-                    "to do. Choose both carry and visit when you want to go together. Put her down somewhere she can try. "
-                    "If you cannot reach her, approach. Don't ask her to name invisible things or keep repeating reassurance."
-                )
-            elif can_seek and not prop_in_hand and reachable_props - {"put down"}:
-                instruction += (
-                    " You are away from Ember and have a reachable object to bring back. If you are about to look for her, "
-                    "you can pick up a nearby object on this turn by choosing prop with seek. Say its name once you can show it."
-                )
-        if any(action.startswith("bring food to ") for action in food):
-            instruction += (
-                " If someone you heard is too hungry to walk and their request is still outstanding, you can "
-                "interrupt play or reading briefly to bring them food. Bring Ember along when she needs your arms, "
-                "or resume your shared activity as soon as you find each other again."
-            )
+                if "Orchard stands" in known:
+                    instruction += " For an orchard lesson, visit Orchard stands. The Orchard entrance is a walk away from the produce stands."
+        elif can_seek and not meal:
+            instruction += " Find Ember if you are separated. Let an approach already in progress finish."
+            if not prop_in_hand and reachable_props:
+                instruction += " You can pick up a reachable object to bring on your way to her."
     hunger = (current.get("felt") or {}).get("hunger", 0)
     if hunger >= 0.9:
         if meal and current.get("meal_recipient"):
@@ -527,6 +483,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                                                          else "recent" if last_meal < 1350 else "a while ago"))
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     reply = giver.respond(instruction, json.dumps(evidence, ensure_ascii=False), schema)
+    if reply.get("welcome") and not any(reply.get(action) for action in ("prop", "show_display", "reference_hand", "compare_with")):
+        reply["welcome"] = False
     return {**reply, "resident": actor.name}
 
 
@@ -552,6 +510,7 @@ def main():
     pending = {}
     urgent = set()
     responses = {}
+    answered = {}
     runtime = (args.ear_runtime or args.server.parent / "hearth-audio-runtime").resolve()
     ear_program, ear_model = runtime / "whisper-cli", runtime / "ggml-base.en.bin"
     can_recognize = ear_program.is_file() and ear_model.is_file()
@@ -586,11 +545,15 @@ def main():
             content = f"[Witnessed {content}]"
         for listener in witnesses:
             if listener in roles:
-                heard[listener].append((event["who"], content))
+                heard[listener].append((event["tick"], event["who"], content))
                 if from_memory:
                     continue
-                urgent.add(listener)
-                if event["who"] == "Ember" and event["kind"] in ("vocal", "gesture", "attention", "comparison reach", "comparison gaze"):
+                ember_attempt = event["who"] == "Ember" and event["kind"] in (
+                    "vocal", "gesture", "attention", "comparison reach", "comparison gaze")
+                if not (roles[listener].caregiver and ember_attempt and event["kind"] == "vocal"
+                        and not content.startswith("May have said: ")):
+                    urgent.add(listener)
+                if ember_attempt:
                     responses[listener] = max(responses.get(listener, -1), event["tick"])
 
     for event in entries_since(home / "events.jsonl", max(0, initial["tick"] - 7 * DAY_TICKS)):
@@ -678,8 +641,13 @@ def main():
                         continue
                     try:
                         turn = pending[name].result()
+                        if turn["reference_hand"] and turn["reference_hand"] != hand:
+                            if turn.get("audio"):
+                                (prepared / f"{turn['audio']}.wav").unlink(missing_ok=True)
+                            continue
                         submit(home, turn)
-                        prior[name].append({key: turn[key] for key in ("goal", "visit", "say", "food", "prop",
+                        recent[name] = tick
+                        prior[name].append({key: turn[key] for key in ("goal", "visit", "say", "seek", "carry", "food", "prop",
                                                                       "lookAt", "reference_hand", "show_display", "compare_with",
                                                                       "tally_item", "tally_count")})
                         completed += 1
@@ -693,15 +661,19 @@ def main():
                 together = roles[name].caregiver and "Ember" in resident.get("nearby_people", [])
                 caregiver = roles[name].caregiver
                 if caregiver and (resident.get("speaking") or resident.get("presenting_object")
-                                  or resident.get("presenting_display")):
+                                  or resident.get("presenting_display") or resident.get("presenting_comparison")):
                     continue
                 interval = 100 if together else 150 if caregiver else 350
                 since_turn = tick - recent.get(name, -1000)
                 if since_turn >= interval or (name in urgent and (not caregiver or since_turn >= 45)):
-                    response = tick - responses.get(name, -1000) <= 100
+                    last_response = responses.get(name, -1000)
+                    response = tick - last_response <= 100 and last_response > answered.get(name, -1000)
                     activity = shared_activity(state.get("events", []), name, tick) if caregiver else None
-                    pending[name] = pool.submit(resident_turn, roles[name], resident, tuple(heard[name]),
+                    heard_here = local_hearing(heard[name], tick, caregiver=caregiver)
+                    pending[name] = pool.submit(resident_turn, roles[name], resident, heard_here,
                                                 tuple(prior[name]), dated, response, activity)
+                    if response:
+                        answered[name] = last_response
                     recent[name] = tick
                     urgent.discard(name)
             sleep(0.5)
