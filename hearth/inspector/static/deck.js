@@ -410,10 +410,10 @@ function showReview(panel, review) {
 
 const mindLayers = ({width, depth, context, heads}) => ({
   vision: {
-    title:"Vision", shape:`3 × 45 × 80 → ${width}`,
+    title:"Vision", shape:`3 × 90 × 160 → ${width}`,
     description:"Ember receives a first-person color frame. Its pixels give her access to the visible scene, including whatever her movement or an obstruction brings into view.",
-    pipeline:[["Resize and scale","3 × 45 × 80"],["Three convolutions","24, 48, 64 channels"],["Pool to a grid","64 × 2 × 3"],["Flatten and project", `384 → ${width}`]],
-    details:[["Camera","The client sends a 160 × 90 RGB frame. The learner resizes it to 80 × 45 and scales RGB values to 0–1."],
+    pipeline:[["Camera and scale","3 × 90 × 160"],["Three convolutions","24, 48, 64 channels"],["Pool to a grid","64 × 2 × 3"],["Flatten and project", `384 → ${width}`]],
+    details:[["Camera","The learner keeps the full 160 × 90 RGB frame from its camera and scales RGB values to 0–1."],
              ["Spatial features","Kernels of 5, 3 and 3 pixels run at strides of 3, 2 and 2. A 2 × 3 pooled grid retains coarse spatial layout before projection and layer normalization."]],
   },
   hearing: {
@@ -594,7 +594,7 @@ function paintMindStage(stage) {
     const label = text("figcaption","Waiting for the observer camera preview.","mind-diagram-label");
     label.id = "mind-image-label";
     const figure = text("figure",null,"mind-figure");
-    figure.append(mindMedia("mind-image",80,45,"Observer camera preview resized to 80 by 45 pixels"),label);
+    figure.append(mindMedia("mind-image",160,90,"Observer camera preview resized to 160 by 90 pixels"),label);
     diagram.append(figure);
   }
   if (stage === "hearing") {
@@ -658,7 +658,7 @@ async function paintMindPicture(senses,capture) {
       canvas.getContext("2d").drawImage(bitmap,0,0,canvas.width,canvas.height);
       canvas.hidden = false;
       $("mind-image-label").textContent = capture?.displayStride === 0
-        ? "Last observer preview · camera display paused" : "Observer preview · shown at the learner’s 80 × 45 resolution";
+        ? "Last observer preview · camera display paused" : "Observer preview · shown at the learner’s 160 × 90 resolution";
     }
     bitmap.close();
   } catch {

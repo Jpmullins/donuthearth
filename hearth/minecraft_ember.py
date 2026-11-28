@@ -23,13 +23,12 @@ from torch.nn import functional as F
 from .english.model import BEGIN, END, PAD
 from .minecraft_grounding import LOOKS, VocalGrounding
 from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES,
-                             PRINT_BYTES, Ember, attention_heads, policy_statistics)
+                             PRINT_BYTES, VISION_SIZE, Ember, attention_heads, native_resolution, policy_statistics)
 from .minecraft_voice import VocalPractice
 
 
 HISTORY = 8192
 CHUNK = 128
-IMAGE_SIZE = (80, 45)
 BODY_RATE = 16_000
 EAR_WINDOW = np.hanning(256).astype(np.float32)
 
@@ -108,7 +107,7 @@ class Ears:
 
 def observe(packet: dict, ears: Ears, ticks: int) -> tuple[dict[str, np.ndarray], bytes]:
     with Image.open(BytesIO(b64decode(packet["light"]))) as frame:
-        light = np.asarray(frame.convert("RGB").resize(IMAGE_SIZE, Image.Resampling.BOX)).transpose(2, 0, 1)
+        light = np.asarray(frame.convert("RGB").resize(VISION_SIZE, Image.Resampling.BOX)).transpose(2, 0, 1)
     body = np.asarray(packet["body"], dtype=np.float32)
     if len(body) < BODY_CHANNELS:
         body = np.pad(body, (0, BODY_CHANNELS - len(body)))
@@ -139,6 +138,7 @@ def experiences(directory: Path, through: int | None = None):
     for record in records[-HISTORY // CHUNK:]:
         with np.load(record, allow_pickle=False) as data:
             columns = {key: data[key] for key in data.files}
+        columns["light"] = native_resolution(columns["light"])
         consequence = columns.get("consequence", np.zeros(len(columns["tick"]), dtype=bool))
         body = columns["body"]
         if body.shape[-1] < BODY_CHANNELS:
@@ -352,6 +352,7 @@ class Learner:
             self.unwritten = []
         state = {"frames": self.frames, "updates": self.updates, "pages": self.pages, "heard": self.heard,
                  "moving": self.moving, "heard_self": self.heard_self,
+                 "vision_size": VISION_SIZE,
                  "parameters": sum(parameter.numel() for parameter in self.mind.parameters()),
                  "segment": self.segment, "metrics": self.metrics, "replayed": self.replayed,
                  "architecture": {"width": self.mind.width, "depth": self.mind.depth, "context": self.mind.context},

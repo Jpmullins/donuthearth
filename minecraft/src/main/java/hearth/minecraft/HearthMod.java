@@ -817,6 +817,15 @@ public final class HearthMod implements ModInitializer {
 
     private boolean holdProp(ServerWorld world, HearthResident resident, String name) {
         if (heldName(resident).equals(name)) return true;
+        var pockets = resident.getInventory();
+        for (int slot = 0; slot < pockets.size(); slot++) {
+            ItemStack kept = pockets.getStack(slot);
+            if (kept.isEmpty() || !kept.getName().getString().equals(name)) continue;
+            pockets.setStack(slot, resident.getMainHandStack());
+            resident.equipStack(EquipmentSlot.MAINHAND, kept);
+            event(world, resident, "took from pocket", name);
+            return true;
+        }
         for (var display : exhibits(world, resident)) {
             ItemStack stack = display.getItemStack();
             if (resident.squaredDistanceTo(display) > 10.24 || !stack.getName().getString().equals(name)) continue;
@@ -1176,6 +1185,12 @@ public final class HearthMod implements ModInitializer {
             person.add("reachable_objects", JSON.toJsonTree(java.util.stream.Stream.concat(reachableDisplays, reachableFloor)
                 .distinct().sorted().toList()));
             person.addProperty("object_in_hand", heldName(actor));
+            JsonArray pockets = new JsonArray();
+            for (int slot = 0; slot < actor.getInventory().size(); slot++) {
+                ItemStack pocketed = actor.getInventory().getStack(slot);
+                if (!pocketed.isEmpty()) pockets.add(pocketed.getName().getString());
+            }
+            person.add("pocketed_objects", pockets);
             Dialogue ongoing = dialogues.get(name);
             if (ongoing != null && ongoing.leaveAfter() == 0 && ongoing.prop() != null) {
                 person.addProperty("presenting_object", ongoing.prop());

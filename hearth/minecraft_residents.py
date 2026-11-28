@@ -192,9 +192,10 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     held = current.get("carrying_food")
     prop_in_hand = current.get("object_in_hand", "")
     reachable_props = set(current.get("reachable_objects", [])[:18])
+    pocketed = set(current.get("pocketed_objects", []))
     if prop_in_hand:
         reachable_props.update((prop_in_hand, "put down"))
-    props = reachable_props | (set(objects) if actor.caregiver and ember_visible else set())
+    props = reachable_props | pocketed | (set(objects) if actor.caregiver and ember_visible else set())
     if held and held not in objects:
         objects.append(held)
     food = ["", "get a meal"]
@@ -244,7 +245,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "When she asks to go somewhere or play, weigh her request before settling on an agenda item. "
             "When you are together, often show one actual object in your hand or point to one she can see. "
             "For hands-on play, choose a nearby object's name in prop, address Ember, and say its short name. "
-            "You may need to walk to the object first. You will bring the actual object into view before the naming turn. "
+            "Use your own pocketed objects again when useful. You may need to walk to an object first. "
+            "You will bring the actual object into view before the naming turn. "
             "If you are already bringing something into view, give that presentation time before starting another. "
             "Use 'put down' in prop to give Ember a chance to reach or move toward what you were holding. "
             "When your last presentation missed her view, try a quiet invitation or a different activity before naming it again. "
@@ -287,7 +289,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     evidence = {"routine": current["plan"], "current_goal": current.get("goal"), "where_you_are": current.get("place"),
                 "nearby_people": nearby, "nearby_objects": objects, "heard_here": list(heard),
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
-                "object_in_hand": prop_in_hand, "presenting_object": current.get("presenting_object"),
+                "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
+                "presenting_object": current.get("presenting_object"),
                 "recent_presentation": current.get("recent_presentation"),
                 "recent_decisions": list(prior), "calendar": weather, "what_you_feel": current.get("felt"),
                 "food_you_are_carrying": held, "meal_errand":meal,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from math import log
 
+import numpy as np
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
@@ -18,6 +19,14 @@ MODALITIES = ("light", "body", "air", "ink")
 HORIZONS = ((1, 2, 3), (5, 6, 7, 8))
 BODY_CHANNELS = 9
 HUNGER, COMFORT, FATIGUE = 6, 7, 8
+VISION_SIZE = (160, 90)
+
+
+def native_resolution(photos: np.ndarray) -> np.ndarray:
+    """Read older half-resolution memories at the current input shape."""
+    if photos.shape[-2:] == (45, 80):
+        return photos.repeat(2, axis=-2).repeat(2, axis=-1)
+    return photos
 
 
 def motor_bits(drive: Tensor) -> Tensor:

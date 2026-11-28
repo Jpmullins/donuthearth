@@ -12,6 +12,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from .minecraft_mind import native_resolution
 from .minecraft_voice import MOTOR_STEPS, STRIDE, Mouth, heard_bands
 
 
@@ -62,7 +63,7 @@ class VocalGrounding:
         self.count = len(saved)
         for path in saved[-HISTORY:]:
             with np.load(path, allow_pickle=False) as record:
-                self.history.append(Encounter(record["view"], record["sound"]))
+                self.history.append(Encounter(native_resolution(record["view"]), record["sound"]))
         if self.checkpoint.is_file():
             checkpoint = torch.load(self.checkpoint, map_location=device, weights_only=True)
             self.model.load_state_dict(checkpoint["model"])

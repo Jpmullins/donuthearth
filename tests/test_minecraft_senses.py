@@ -10,12 +10,19 @@ import torch
 from hearth.english.voice import pcm
 from hearth.minecraft_ember import Ears
 from hearth.minecraft_grounding import VocalGrounding
-from hearth.minecraft_mind import Ember, MODALITIES, PRINT_BYTES
+from hearth.minecraft_mind import Ember, MODALITIES, PRINT_BYTES, VISION_SIZE, native_resolution
 from hearth.minecraft_residents import spatial_audio
 from hearth.minecraft_voice import Mouth
 
 
 class MinecraftSensesTest(TestCase):
+    def test_old_frames_keep_their_pixels_when_restored_at_native_shape(self):
+        before = np.random.default_rng(12).integers(0, 256, (3, 3, 45, 80), dtype=np.uint8)
+        restored = native_resolution(before)
+        self.assertEqual(restored.shape[-2:], VISION_SIZE[::-1])
+        np.testing.assert_array_equal(restored[..., ::2, ::2], before)
+        self.assertIs(native_resolution(restored), restored)
+
     def test_vocal_practice_gets_the_recording_after_it_was_heard(self):
         with TemporaryDirectory() as folder:
             body = Path(folder)
