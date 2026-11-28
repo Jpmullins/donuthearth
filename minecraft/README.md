@@ -32,9 +32,13 @@ Mara can take a reachable object off its display or from the floor, carry it in 
 
 When Mara has a concrete thing to share and their other needs allow it, Luna chooses a short turn about an object Mara can show, offer, or see Ember handling. If Ember is looking elsewhere, Mara can first give a brief audible invitation to look. Ember chooses whether to turn, and the main line waits until the thing is in view. Mara gives Ember time to respond while the offer is still available. A tentative request from Ember can change the plan. The Run review records invitations to look, object-linked turns, and presentations that missed Ember’s view.
 
+Each resident finishes the audio of their current line before starting another. Other people can speak nearby, and Ember hears the resulting mixture through the same ears.
+
 Residents can compare two objects on nearby stands. The question waits until Ember can see both objects. A resident can give a brief audible invitation while Ember is looking elsewhere. If her position gives her too little room to see both, Mara can choose to carry her to a clear spot and set her down. Ember then decides where to look. The Run review records sustained looks and reaches after the question. The fixed samples stay in place for repeated questions. There are stands by Mara’s home, the Market, the Garden, and the Orchard.
 
 The East shelter has a public cupboard, a serving table, and comparison stands. The sign records the opening number of portions, which can differ from the number still on the table. The Shelter Ledger gives examples of counting, checking a claim, and telling an invented story. Iona, Nell, and Idris take turns hosting. The Run review shows the variety of things named during recent visible exchanges.
+
+`function hearth:lighting` adds lanterns in the houses and along the east lanes of an existing save. Residents wait until Ember can see the physical scene before a visual presentation. At a barrel, Ember can reach with an empty hand to take one real item from the front of its stock. With an occupied hand, she can put one item back if there is room. The Deck counts these transfers separately from eating.
 
 ## Observe and connect a learner
 

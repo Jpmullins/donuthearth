@@ -41,6 +41,16 @@ class MinecraftSensesTest(TestCase):
             self.assertIn("minecraft:carrot", delivery)
             self.assertEqual(shelter.count("run summon minecraft:item_display"), len(EAST_SHELTER["original_stock"]))
 
+    def test_town_lighting_is_part_of_construction_and_preserves_occupied_blocks(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            export(root)
+            functions = root / "world/datapacks/hearth/data/hearth/function"
+            lighting = (functions / "lighting.mcfunction").read_text()
+            self.assertIn("function hearth:lighting", (functions / "construct.mcfunction").read_text())
+            self.assertIn("if block 222 68 10 minecraft:air if block 222 69 10 #minecraft:slabs", lighting)
+            self.assertIn("setblock 222 68 10 minecraft:lantern[hanging=true]", lighting)
+
     def test_spoken_units_cannot_read_future_parts_of_the_phrase(self):
         model = PhraseSequence(vision_width=8, glimpses=3, width=32).eval()
         view = torch.randn(1, 3, 8)
@@ -435,6 +445,7 @@ class MinecraftSensesTest(TestCase):
                   {"tick": 40, "who": "Ember", "kind": "received object", "content": "Took the apple."}]
         self.assertEqual(review(previous, current, events, [])["shared_objects"], {
             "offers_heard": {"Nell": 1}, "objects_ember_took": 1,
+            "ember_cupboard_takes": 0,
             "object_variety": 1, "presentations_by_object": {"apple": 2},
             "seen_with_multiple_speakers": {"apple": ["Mara", "Nell"]},
         })
@@ -450,6 +461,16 @@ class MinecraftSensesTest(TestCase):
         food = review(previous, current, events, [])["food"]
         self.assertEqual(food["ember_servings"], 1)
         self.assertEqual(food["ember_meals"], ["Ate Carrot."])
+
+    def test_review_counts_taking_from_a_barrel_separately_from_eating(self):
+        previous = {"world": {"tick": 0}, "learner": {}}
+        current = {"world": {"tick": 50, "ember": [0, 0, 0]}, "learner": {}, "observer_age": 1}
+        events = [{"tick": 10, "who": "Ember", "kind": "cupboard item", "content": "Took Apple from a barrel."},
+                  {"tick": 20, "who": "Ember", "kind": "cupboard item", "content": "Put Apple in a barrel."},
+                  {"tick": 30, "who": "Mara", "kind": "cupboard item", "content": "Took Bread from a cupboard."}]
+        result = review(previous, current, events, [])
+        self.assertEqual(result["shared_objects"]["ember_cupboard_takes"], 1)
+        self.assertEqual(result["food"]["ember_meals"], [])
 
     def test_review_does_not_count_an_invitation_to_look_as_a_presentation(self):
         previous = {"world": {"tick": 0}, "learner": {}}

@@ -50,6 +50,7 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
+import net.minecraft.world.LightType;
 import net.minecraft.world.RaycastContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -87,6 +88,7 @@ public final class HearthMod implements ModInitializer {
     private final Map<String, Goal> goals = new HashMap<>();
     private final Map<String, Physiology> bodies = new HashMap<>();
     private final Map<String, Dialogue> dialogues = new HashMap<>();
+    private final Map<String, Long> speakingUntil = new HashMap<>();
     private final ArrayDeque<Event> events = new ArrayDeque<>();
     private final ArrayDeque<VillagerEntity> legacyResidents = new ArrayDeque<>();
     private Path home;
@@ -297,9 +299,15 @@ public final class HearthMod implements ModInitializer {
                 observeComparisonReach(ember, hit.getBlockPos());
                 var slots = world.getEntitiesByClass(DisplayEntity.ItemDisplayEntity.class, new Box(hit.getBlockPos()),
                     item -> isServingSurface(item) && item.getBlockPos().equals(hit.getBlockPos()));
-                if (slots.isEmpty()) return reachForWindfall(ember, hit.getBlockPos()) ? ActionResult.SUCCESS : ActionResult.PASS;
-                useServingSlot(ember, slots.getFirst());
-                return ActionResult.SUCCESS;
+                if (!slots.isEmpty()) {
+                    useServingSlot(ember, slots.getFirst());
+                    return ActionResult.SUCCESS;
+                }
+                if (hearthBody(ember) && world.getBlockEntity(hit.getBlockPos()) instanceof BarrelBlockEntity barrel) {
+                    if (ember.squaredDistanceTo(Vec3d.ofCenter(hit.getBlockPos())) <= 16) useBarrel(ember, barrel);
+                    return ActionResult.SUCCESS;
+                }
+                if (reachForWindfall(ember, hit.getBlockPos())) return ActionResult.SUCCESS;
             }
             return ActionResult.PASS;
         });
@@ -663,6 +671,9 @@ public final class HearthMod implements ModInitializer {
             } else if (turn.leaveAfter() == 0 && (canHear(speaker, ember)
                     || (turn.preparation() != null && turn.preparation().guide
                         && ember != null && ember.getVehicle() == speaker))) {
+                if (isSpeaking(name, now)) continue;
+                if ((turn.preparation() != null || turn.handReference() != null)
+                        && !unobstructedView(ember)) continue;
                 if (turn.preparation() != null && now < turn.preparation().listenUntil) continue;
                 DisplayPair pair = turn.comparison();
                 boolean market = marketView(turn.referent());
@@ -719,7 +730,7 @@ public final class HearthMod implements ModInitializer {
                     point(world, speaker, turn.referent(), ember);
                     event(world, speaker, "counter view", marketViewRecord(world, turn.referent()));
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
-                event(world, speaker, "speech", turn.line(), turn.audio());
+                speak(world, speaker, turn.line(), turn.audio(), turn.speechTicks());
                 long afterSpeech = now + turn.speechTicks() + 20;
                 if (turn.prop() != null) speaker.showHeldObject(afterSpeech);
                 if (turn.offerProp()) {
@@ -773,7 +784,7 @@ public final class HearthMod implements ModInitializer {
             speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, target);
             speaker.swingHand(Hand.MAIN_HAND);
             event(world, speaker, "look invitation", preparation.invitation);
-            event(world, speaker, "speech", preparation.invitation, preparation.audio);
+            speak(world, speaker, preparation.invitation, preparation.audio, preparation.speechTicks);
         }
     }
 
@@ -911,7 +922,7 @@ public final class HearthMod implements ModInitializer {
             comparisonChoice = null;
             return;
         }
-        if (choice.gazeReported || !canHear(choice.speaker, ember)) return;
+        if (choice.gazeReported || !canHear(choice.speaker, ember) || !unobstructedView(ember)) return;
         Vec3d eye = ember.getEyePos();
         Vec3d facing = ember.getRotationVec(1);
         var left = choice.displays.first();
@@ -1097,7 +1108,7 @@ public final class HearthMod implements ModInitializer {
             return;
         }
         HearthResident mara = residents(world).get("Mara");
-        if (mara == null || !canHear(mara, ember) || !ember.canSee(moment.item())) return;
+        if (mara == null || !canHear(mara, ember) || !ember.canSee(moment.item()) || !unobstructedView(ember)) return;
         boolean facing = faces(ember, moment.item().getPos());
         boolean closer = ember.getVehicle() == null && ember.distanceTo(moment.item()) <= moment.distance() - 0.7;
         if (!facing || (moment.alreadyFacing() && !closer)) return;
@@ -1110,6 +1121,10 @@ public final class HearthMod implements ModInitializer {
 
     private static boolean canHear(HearthResident person, ServerPlayerEntity listener) {
         return listener != null && person.squaredDistanceTo(listener) <= 49 && person.canSee(listener);
+    }
+
+    private static boolean unobstructedView(ServerPlayerEntity viewer) {
+        return viewer.currentScreenHandler == viewer.playerScreenHandler;
     }
 
     private static boolean canSeeEmber(HearthResident resident, ServerPlayerEntity ember) {
@@ -1645,10 +1660,10 @@ public final class HearthMod implements ModInitializer {
             boolean visualTurn = comparison != null || marketView(order.lookAt()) || display != null || !prop.isEmpty();
             ViewPreparation preparation = visualTurn
                 ? new ViewPreparation(mara && order.guide_comparison(), shortText(order.comparison_invitation(), 45),
-                    order.invitation_audio(), Math.max(0, Math.min(100, order.invitation_ticks()))) : null;
+                    order.invitation_audio(), speechDuration(order.invitation_ticks())) : null;
             dialogues.put(order.resident(), new Dialogue(spoken, place, now + (prop.isEmpty() && display == null ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
-                handReference.isEmpty() ? null : handReference, comparison, Math.max(0, Math.min(120, order.speech_ticks())),
+                handReference.isEmpty() ? null : handReference, comparison, speechDuration(order.speech_ticks()),
                 preparation, display, withEmber, offerProp));
             if (comparison != null) {
                 resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES,
@@ -1677,8 +1692,8 @@ public final class HearthMod implements ModInitializer {
                     }
                 }
             }
-        } else if (!spoken.isEmpty()) {
-            event(world, resident, "speech", spoken, order.audio());
+        } else if (!spoken.isEmpty() && !isSpeaking(order.resident(), now)) {
+            speak(world, resident, spoken, order.audio(), speechDuration(order.speech_ticks()));
             for (ServerPlayerEntity listener : world.getPlayers()) {
                 if (!publicName(listener).equals("Ember") && resident.squaredDistanceTo(listener) <= 49
                         && resident.canSee(listener)) {
@@ -1835,6 +1850,28 @@ public final class HearthMod implements ModInitializer {
         } else return;
         keep(new Event(ember.getWorld().getTime(), "Ember", counter ? "counter item" : "tray item", action,
             position(ember.getEyePos()), learnerWitnesses(ember), null, null));
+    }
+
+    private void useBarrel(ServerPlayerEntity ember, BarrelBlockEntity barrel) {
+        ItemStack hand = ember.getMainHandStack();
+        for (int slot = 0; slot < barrel.size(); slot++) {
+            ItemStack stock = barrel.getStack(slot);
+            String action;
+            if (hand.isEmpty() && !stock.isEmpty()) {
+                ItemStack item = barrel.removeStack(slot, 1);
+                ember.setStackInHand(Hand.MAIN_HAND, item);
+                action = "Took " + item.getName().getString() + " from a barrel.";
+            } else if (!hand.isEmpty() && stock.isEmpty()) {
+                ItemStack item = hand.split(1);
+                barrel.setStack(slot, item);
+                if (hand.isEmpty()) ember.setStackInHand(Hand.MAIN_HAND, ItemStack.EMPTY);
+                action = "Put " + item.getName().getString() + " in a barrel.";
+            } else continue;
+            barrel.markDirty();
+            keep(new Event(ember.getWorld().getTime(), "Ember", "cupboard item", action,
+                position(ember.getEyePos()), learnerWitnesses(ember), null, null));
+            return;
+        }
     }
 
     private String[] learnerWitnesses(ServerPlayerEntity ember) {
@@ -2180,6 +2217,19 @@ public final class HearthMod implements ModInitializer {
         event(world, source, kind, content, null);
     }
 
+    private static int speechDuration(int ticks) {
+        return Math.max(20, Math.min(600, ticks));
+    }
+
+    private boolean isSpeaking(String name, long tick) {
+        return tick < speakingUntil.getOrDefault(name, 0L);
+    }
+
+    private void speak(ServerWorld world, HearthResident source, String words, String audio, int duration) {
+        speakingUntil.put(source.getName().getString(), world.getTime() + duration);
+        event(world, source, "speech", words, audio);
+    }
+
     private void event(ServerWorld world, HearthResident source, String kind, String content, String audio) {
         var players = world.getPlayers().stream().filter(listener -> source.squaredDistanceTo(listener) <= 49
             && source.canSee(listener)).map(this::publicName);
@@ -2290,6 +2340,7 @@ public final class HearthMod implements ModInitializer {
         if (ember != null) {
             state.add("ember", JSON.toJsonTree(position(ember.getPos())));
             state.add("ember_resources", resources(ember));
+            state.addProperty("ember_block_light", world.getLightLevel(LightType.BLOCK, BlockPos.ofFloored(ember.getEyePos())));
         }
         JsonArray cast = new JsonArray();
         JsonObject agendas = atlas.getAsJsonObject("agenda");
@@ -2479,7 +2530,7 @@ public final class HearthMod implements ModInitializer {
             if (ongoing != null && ongoing.display() != null) {
                 person.addProperty("presenting_display", ongoing.display().getItemStack().getName().getString());
             }
-            if (ongoing != null && ongoing.leaveAfter() > tick) person.addProperty("speaking", true);
+            if (isSpeaking(name, tick) || (ongoing != null && ongoing.leaveAfter() > tick)) person.addProperty("speaking", true);
             if (ongoing != null && ongoing.leaveAfter() == 0 && marketView(ongoing.referent())) {
                 person.addProperty("presenting_counter", ongoing.referent());
             }

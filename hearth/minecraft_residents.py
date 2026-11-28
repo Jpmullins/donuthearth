@@ -400,6 +400,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "You have lived in Hearth and know the public landmarks. Your agenda is a suggestion about your day. "
         "Keep commitments when you can. Change plans when another person asks for something or an event merits it. "
         "Remember what you personally saw and distinguish it from what someone told you. "
+        "Describe things using the properties you actually observed. If you're unsure about texture, taste, or how "
+        "ripe something is, say what you can see and ask the person who handled or tasted it. Mark imagined examples as stories. "
         "If you've spent several turns alone on the same task, find company. If the midday table is on the calendar, "
         "go to the Square when free and bring a real object, question, or account to share. Attend to people who arrive. "
         "An empty visit means stay or keep walking toward your present destination. If you're already at the place "

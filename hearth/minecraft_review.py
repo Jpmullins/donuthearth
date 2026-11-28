@@ -120,6 +120,8 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     meals_eaten = sum(event.get("kind") == "food" and event.get("content", "").startswith("Ate ") for event in events)
     ember_servings = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "tray item"
                       and event.get("content", "").startswith("Took ")]
+    ember_cupboard_takes = sum(event.get("who") == "Ember" and event.get("kind") == "cupboard item"
+                              and event.get("content", "").startswith("Took ") for event in events)
     ember_meals = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "self meal"]
     windfalls = [event for event in events if event.get("who") == "Ember" and event.get("kind") == "windfall pickup"]
     stalled_paths = Counter(event.get("who") for event in events if event.get("kind") == "walk"
@@ -172,6 +174,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "reassurance": warmth, "exchanges": exchanges[-4:]},
             "shared_objects": {"offers_heard": dict(Counter(name for name, _ in offered)),
                                "objects_ember_took": kinds["Ember", "received object"],
+                               "ember_cupboard_takes": ember_cupboard_takes,
                                "object_variety": len(presentations_by_object),
                                "presentations_by_object": dict(presentations_by_object.most_common(6)),
                                "seen_with_multiple_speakers": shared_objects},

@@ -207,6 +207,33 @@ def surroundings(width, depth):
     return commands
 
 
+def town_lighting(places):
+    """Hang lamps over lived-in rooms, with lantern posts on the unlit east lanes."""
+    for place in places:
+        if not place["rooms"] or place["name"] == HOME:
+            continue
+        x0, z0, x1, z1 = place["bounds"]
+        xs = range(x0 + 4, x1 - 1, 8)
+        zs = range(z0 + 4, z1 - 1, 8)
+        y = FLOOR + 4
+        for x in xs:
+            for z in zs:
+                yield (f"execute positioned {x+.5} {y} {z+.5} if block {x} {y} {z} minecraft:air "
+                       f"if block {x} {y+1} {z} #minecraft:slabs "
+                       "unless entity @a[distance=..1] "
+                       f"run {setblock(x, y, z, 'minecraft:lantern[hanging=true]')}")
+    for x, z in ((187, 3), (207, -5), (214, 5), (225, -11), (233, -4), (241, 5)):
+        y = FLOOR + 1
+        yield (f"execute positioned {x+.5} {y} {z+.5} if block {x} {y} {z} minecraft:air "
+               "unless entity @a[distance=..1] unless entity @e[type=hearth:resident,distance=..1] "
+               f"run {setblock(x, y, z, 'minecraft:spruce_fence')}")
+        yield (f"execute if block {x} {y} {z} minecraft:spruce_fence if block {x} {y+1} {z} minecraft:air "
+               f"run {setblock(x, y+1, z, 'minecraft:lantern')}")
+    for x in (217, 220):
+        yield (f"execute if block {x} 67 -8 minecraft:air if block {x} 68 -8 minecraft:spruce_slab "
+               f"run {setblock(x, 67, -8, 'minecraft:lantern[hanging=true]')}")
+
+
 def paths(width,height):
     commands = []
     for x0,z0,x1,z1 in ((0,18,width-1,21),(29,0,32,height-1),(0,59,width-1,62),
@@ -543,6 +570,7 @@ def export(root):
     (functions / "community_pantries.mcfunction").write_text("\n".join(community_pantries())+"\n")
     (functions / "pantry_deliveries.mcfunction").write_text("\n".join(pantry_deliveries())+"\n")
     (functions / "east_shelter.mcfunction").write_text("\n".join(east_shelter())+"\n")
+    (functions / "lighting.mcfunction").write_text("\n".join(town_lighting(overview["places"]))+"\n")
     (functions / "comparison_displays.mcfunction").write_text("\n".join(comparison_displays())+"\n")
     (functions / "reading_desks.mcfunction").write_text("\n".join(reading_desks())+"\n")
     (functions / "play_court.mcfunction").write_text("\n".join(play_court())+"\n")
@@ -558,7 +586,7 @@ def export(root):
              *(f"function hearth:{key(location.name)}" for location, _, _ in legacy + next_districts),
              "function hearth:square", "function hearth:market_counter", "function hearth:maras_home",
              *orchard_and_water(), "function hearth:community_pantries", "function hearth:comparison_displays",
-             "function hearth:reading_desks", "function hearth:pantry_deliveries",
+             "function hearth:reading_desks", "function hearth:pantry_deliveries", "function hearth:lighting",
              "kill @e[tag=hearth_resident]"]
     for name,(x,z) in RESIDENTS.items():
         pockets = ",HearthStock:[" + ",".join(display_stack(KINDS[toy]) for toy in MARA_TOYS) + "]" if name == "Mara" else ""

@@ -570,6 +570,9 @@ function showReview(panel, review) {
       measure(panel,`${name} held out an object and spoke`,count.toLocaleString());
     }
     measure(panel,"Ember reached for and took an offered object",review.shared_objects.objects_ember_took.toLocaleString());
+    if (review.shared_objects.ember_cupboard_takes != null) {
+      measure(panel,"Items Ember took from barrels",review.shared_objects.ember_cupboard_takes.toLocaleString());
+    }
     for (const [name, speakers] of Object.entries(review.shared_objects.seen_with_multiple_speakers)) {
       measure(panel,`${name} shown with speech by multiple residents`,speakers.join(", "));
     }
@@ -1001,6 +1004,7 @@ function showResources(panel, state, senses, stamina) {
   if (sensations?.length >= 9) measure(readings,"Felt fatigue",`${Math.round(100*sensations[8])}%`);
   if (body.can_walk === false) measure(readings,"Movement", "Too hungry to walk");
   measure(readings,"Time of day",state.phase);
+  if (state.ember_block_light != null) measure(readings,"Block light at Ember’s eyes",`${state.ember_block_light} / 15`);
   measure(readings,"Hearth date", `Year ${state.year} · Month ${state.month} · Day ${state.day} · ${state.season}`);
   panel.append(meters,readings,text("h4","Inventory"));
   if (!body.inventory.length) panel.append(text("p","Empty"));
