@@ -664,6 +664,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     hosting = weather.get("community_host") == actor.name
     invited = weather.get("community_guest") == actor.name
     gathering_site = east_site if eastern_visit else public_site if hosting or invited else None
+    shared_east_table = gathering_site in EAST_VISIT_TABLES and gathering_site == weather.get("community_table")
     gathering = next((place for place in town["places"] if place["name"] == gathering_site), {})
     at_gathering = bool(gathering_site and (current.get("place") == gathering_site or (
         position and gathering.get("door") and math.dist(position, gathering["door"]) <= 7)))
@@ -699,7 +700,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             another_stop = False
     if (gathering_site in known and not (actor.caregiver or at_gathering or meal or requests
                                         or can_greet_ember or "Ember" in nearby)
-            and (eastern_visit or not nearby)
+            and (eastern_visit or shared_east_table or not nearby)
             and hunger < 0.72 and current.get("can_walk", True)
             and current.get("destination_on_foot") != gathering_site):
         properties["visit"]["enum"] = [gathering_site]
@@ -1703,7 +1704,7 @@ def notices_for(state):
     activity = {"public_events": public}
     if day_in_round < 5:
         host = hosts[rounds % len(hosts)]
-        site = EAST_VISIT_TABLES[int(date["phase"] in ("Midday", "Evening"))]
+        site = EAST_VISIT_TABLES[(rounds + int(day_in_round >= 3)) % len(EAST_VISIT_TABLES)]
         activity.update(east_visit_host=host, east_visit_site=site)
         public.append(f"{host} is tending the {site} on the eastern rounds. The table is open to neighbors.")
     turn, day = divmod(date["dayIndex"], 3)
@@ -1714,7 +1715,7 @@ def notices_for(state):
     host_index = (turn + turn // len(sites)) % len(neighbors)
     host = neighbors[host_index]
     guest = neighbors[(host_index + 1 + turn % (len(neighbors) - 1)) % len(neighbors)]
-    table = sites[turn % len(sites)]
+    table = activity["east_visit_site"] if day == 1 and "east_visit_site" in activity else sites[turn % len(sites)]
     public.append(f"{host} is hosting at {table} with {guest}. Stop to share a portion or compare what's on the table.")
     return {**activity, "community_host": host, "community_guest": guest, "community_table": table}
 

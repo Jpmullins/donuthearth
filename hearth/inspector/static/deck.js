@@ -676,6 +676,10 @@ function showReview(panel, review) {
   if (review.outings) {
     measure(panel,"Ember came closer on foot during an outing",review.outings.approaches.toLocaleString());
     measure(panel,"Mara acknowledged an approach with a touch",review.outings.approach_touches.toLocaleString());
+    if (review.outings.arrivals != null) {
+      measure(panel,"Mara and Ember reached an outing destination together",review.outings.arrivals.toLocaleString());
+      measure(panel,"Ember pushed down out of a carry",review.outings.got_down.toLocaleString());
+    }
   }
   if (review.shared_objects) {
     if (review.shared_objects.object_variety != null) {

@@ -2,6 +2,6 @@
   "required": true,
   "package": "hearth.minecraft.mixins",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["PlayerEatingMixin", "WindfallPickupMixin"],
+  "mixins": ["PlayerEatingMixin", "PlayerCarryingMixin", "WindfallPickupMixin"],
   "injectors": {"defaultRequire": 1}
 }

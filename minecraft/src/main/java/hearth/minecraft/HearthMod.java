@@ -1076,9 +1076,12 @@ public final class HearthMod implements ModInitializer {
             var path = navigation.findPathTo(pos, 0);
             if (path == null || !path.reachesTarget()) continue;
             if (!navigation.startMovingAlong(path, 0.58)) continue;
-            if (ember.getVehicle() != speaker && !ember.startRiding(speaker, true)) {
-                navigation.stop();
-                return null;
+            if (ember.getVehicle() != speaker) {
+                if (!ember.startRiding(speaker, true)) {
+                    navigation.stop();
+                    return null;
+                }
+                ember.setSneaking(false);
             }
             journeys.remove(speaker.getName().getString());
             maraSearchingUntil = 0;
@@ -1815,6 +1818,7 @@ public final class HearthMod implements ModInitializer {
         if (ember == null || !ember.isAlive()) return false;
         if (ember.getVehicle() == mara) return true;
         if (ember.hasVehicle() || !withinFeedingReach(mara, ember) || !ember.startRiding(mara, true)) return false;
+        ember.setSneaking(false);
         event(world, mara, "carry", "Mara picked Ember up.");
         return true;
     }
@@ -2401,10 +2405,21 @@ public final class HearthMod implements ModInitializer {
             .map(person -> person.getName().getString()).toArray(String[]::new);
     }
 
-    public static void observeEating(ServerPlayerEntity player, ItemStack food) {
+    public static boolean isLearner(ServerPlayerEntity player) {
+        return active != null && active.atlas != null && player.getWorld().getRegistryKey().equals(World.OVERWORLD)
+            && active.learner.equalsIgnoreCase(player.getName().getString());
+    }
+
+    public static void observeGettingDown(ServerPlayerEntity player, HearthResident carrier) {
         var mod = active;
-        if (mod == null || mod.atlas == null || !player.getWorld().getRegistryKey().equals(World.OVERWORLD)
-                || !mod.learner.equalsIgnoreCase(player.getName().getString())) return;
+        mod.keep(new Event(player.getWorld().getTime(), "Ember", "got down",
+            "Pushed down out of " + carrier.getName().getString() + "’s arms.", position(player.getEyePos()),
+            mod.learnerWitnesses(player), null, null));
+    }
+
+    public static void observeEating(ServerPlayerEntity player, ItemStack food) {
+        if (!isLearner(player)) return;
+        var mod = active;
         var witnesses = mod.learnerWitnesses(player);
         long tick = player.getWorld().getTime();
         if (java.util.Arrays.asList(witnesses).contains("Mara")) mod.maraLastSawEmberEat = tick;

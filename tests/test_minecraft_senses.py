@@ -1042,14 +1042,16 @@ class MinecraftSensesTest(TestCase):
             delivery = (Path(folder) / "world/datapacks/hearth/data/hearth/function/pantry_deliveries.mcfunction").read_text()
             self.assertIn("setblock 247 65 54 minecraft:smooth_stone_slab", delivery)
             self.assertNotIn("setblock 245 65 54 minecraft:smooth_stone_slab", delivery)
-        state = {"day_index": 4, "day": 5, "season": "Spring", "phase": "Morning"}
+        state = {"day_index": 1, "day": 2, "season": "Spring", "phase": "Morning"}
         notices = notices_for(state)
         self.assertNotIn(notices["east_visit_host"], (notices["community_host"], notices["community_guest"]))
         self.assertNotIn("east_visit_host", notices_for({**state, "day_index": 5}))
         self.assertNotEqual(notices["east_visit_host"], notices_for({**state, "day_index": 6})["east_visit_host"])
         midday = notices_for({**state, "phase": "Midday"})
         self.assertEqual(midday["east_visit_host"], notices["east_visit_host"])
-        self.assertEqual(midday["east_visit_site"], EAST_PATH_TABLE)
+        self.assertEqual(midday["east_visit_site"], HALL_LAWN_TABLE)
+        self.assertEqual(notices_for({**state, "day_index": 3})["east_visit_site"], EAST_PATH_TABLE)
+        self.assertEqual(notices["community_table"], notices["east_visit_site"])
 
         class ResidentModel:
             def respond(self, instruction, evidence, schema):
@@ -1059,6 +1061,10 @@ class MinecraftSensesTest(TestCase):
         current = {"plan": {}, "position": [200, 65, 50], "nearby_people": ["Mara"]}
         result = decision(ResidentModel(), actor, current, {"places": [lawn]}, (), (), notices)
         self.assertEqual(result["visit"], [HALL_LAWN_TABLE])
+        for name in (notices["community_host"], notices["community_guest"]):
+            neighbor = next(person for person in PEOPLE if person.name == name)
+            self.assertEqual(decision(ResidentModel(), neighbor, current, {"places": [lawn]}, (), (), notices)["visit"],
+                             [HALL_LAWN_TABLE])
         visiting = {**current, "place": HALL_LAWN_TABLE, "position": lawn["door"], "ember_in_view": True}
         optional = decision(ResidentModel(), actor, visiting, {"places": [lawn]}, (), (), {})
         self.assertEqual(optional["seek"], [False, True])

@@ -256,7 +256,11 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                                "placements": [{"who": event["who"], "content": event["content"]}
                                               for event in serving_placements[-3:]],
                                "missed": sum(count for (_, kind), count in kinds.items() if kind == "servings missed")},
-            "outings": {"approaches": kinds["Ember", "approach"], "approach_touches": approach_touches},
+            "outings": {"approaches": kinds["Ember", "approach"], "approach_touches": approach_touches,
+                        "got_down": kinds["Ember", "got down"],
+                        "arrivals": sum(event["who"] == "Mara" and event["kind"] == "walk"
+                                        and event["content"].startswith("Arrived at ")
+                                        and event["content"].endswith(" with Ember.") for event in events)},
             "ember_attempts": {kind: kinds["Ember", kind] for kind in
                                ("attention", "held attention", "gesture", "vocal", "comparison reach", "comparison gaze")}}
 
