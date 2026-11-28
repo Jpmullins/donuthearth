@@ -80,6 +80,9 @@ public final class HearthMod implements ModInitializer {
     private static final String LABEL_PREFIX = "Tray label: ";
     private static final String SERVINGS_PREFIX = "Servings at ";
     private static final double REFERENCE_REACH_SQUARED = 20.25;
+    private static final double CLOSE_SHOW_DISTANCE_SQUARED = 3.24;
+    private static final int PROP_PRESENTATION_TICKS = 220;
+    private static final int CLOSE_SHOW_TICKS = 70;
     public static final String WINDFALL = "hearth_windfall";
     private static final String MARKET_COUNTER = "Market counter";
     private static final String MARKET_CHECK = "Market tally and counter";
@@ -812,7 +815,9 @@ public final class HearthMod implements ModInitializer {
                 }
                 if (turn.prop() != null) {
                     if (name.equals("Mara")) maraSearchingUntil = 0;
-                    if (!presentInView(world, speaker, ember, turn.prop())) {
+                    boolean tryClose = !ember.hasVehicle()
+                        && now < turn.deadline() - PROP_PRESENTATION_TICKS + CLOSE_SHOW_TICKS;
+                    if (!presentInView(world, speaker, ember, turn.prop(), tryClose)) {
                         inviteToView(world, speaker, ember, turn.preparation(), ember.getEyePos());
                         continue;
                     }
@@ -1203,12 +1208,14 @@ public final class HearthMod implements ModInitializer {
         return ray.getType() == HitResult.Type.MISS ? heldName(ember) : "";
     }
 
-    private boolean presentInView(ServerWorld world, HearthResident actor, ServerPlayerEntity ember, String prop) {
+    private boolean presentInView(ServerWorld world, HearthResident actor, ServerPlayerEntity ember, String prop,
+                                  boolean tryClose) {
         if (!heldName(actor).equals(prop)) return false;
         Vec3d toward = ember.getEyePos().subtract(actor.getEyePos()).multiply(1, 0, 1).normalize();
         Vec3d hand = raisedHandPosition(actor, toward);
         Vec3d eye = ember.getEyePos();
-        if (actor.squaredDistanceTo(ember) <= 6.25 && visibleFrom(world, ember, eye, hand)) {
+        double distanceLimit = tryClose ? CLOSE_SHOW_DISTANCE_SQUARED : 6.25;
+        if (actor.squaredDistanceTo(ember) <= distanceLimit && visibleFrom(world, ember, eye, hand)) {
             actor.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
             actor.setBodyYaw(actor.getYaw());
             boolean handUp = actor.showHeldObject(world.getTime() + 20);
@@ -1224,12 +1231,12 @@ public final class HearthMod implements ModInitializer {
         Vec3d sideways = new Vec3d(-ahead.z, 0, ahead.x);
         var route = actor.getNavigation();
         for (int side : new int[]{0, -1, 1}) {
-            Vec3d place = ember.getPos().add(ahead.multiply(1.8)).add(sideways.multiply(side));
+            Vec3d place = ember.getPos().add(ahead.multiply(tryClose ? 1.35 : 1.8)).add(sideways.multiply(side * 0.8));
             if (!inCameraFrame(world, ember, eye, ember.getRotationVec(1), place.add(0, 1.0, 0))) continue;
             var path = route.findPathTo(BlockPos.ofFloored(place), 0);
             if (path != null && path.reachesTarget() && route.startMovingAlong(path, 0.55)) return false;
         }
-        if (actor.squaredDistanceTo(ember) > 6.25) approachPosition(actor, ember.getPos(), 0.55);
+        if (actor.squaredDistanceTo(ember) > distanceLimit) approachPosition(actor, ember.getPos(), 0.55);
         return false;
     }
 
@@ -1566,8 +1573,10 @@ public final class HearthMod implements ModInitializer {
         var navigation = actor.getNavigation();
         while (!errand.options.isEmpty()) {
             Pantry pantry = errand.options.removeFirst();
-            if (withinCupboardReach(world, actor, pantry.cupboard())
-                    && takeFood(world, actor, pantry.cupboard(), pantry.place())) return;
+            if (withinCupboardReach(world, actor, pantry.cupboard())) {
+                if (takeFood(world, actor, pantry.cupboard(), pantry.place())) return;
+                continue;
+            }
             var path = navigation.findPathToAny(Direction.Type.HORIZONTAL.stream().map(pantry.cupboard()::offset), 0);
             Place site = places.get(pantry.place());
             boolean direct = path != null && path.reachesTarget() && navigation.startMovingAlong(path, 0.75);
@@ -1867,7 +1876,7 @@ public final class HearthMod implements ModInitializer {
         }
         if (!seeking && place != null && !addressed) walk(world, resident, place, withEmber);
         if (!onErrand) useFood(world, resident, ember, order.food());
-        String prop = shortText(order.prop(), 65);
+        String prop = resident.isUsingItem() ? "" : shortText(order.prop(), 65);
         String handReference = shortText(order.reference_hand(), 65);
         String otherDisplay = shortText(order.compare_with(), 65);
         String displayName = shortText(order.show_display(), 65);
@@ -1994,7 +2003,7 @@ public final class HearthMod implements ModInitializer {
                 ? new ViewPreparation(mara && order.guide_comparison(), invitation,
                     order.invitation_audio(), speechDuration(order.invitation_ticks()), requested, receivedReply) : null;
             dialogues.put(order.resident(), new Dialogue(spoken, place,
-                now + (prop.isEmpty() && display == null && label == null ? 500 : 220), 0,
+                now + (prop.isEmpty() && display == null && label == null ? 500 : PROP_PRESENTATION_TICKS), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
                 handReference.isEmpty() ? null : handReference, comparison, speechDuration(order.speech_ticks()),
                 preparation, display, withEmber, offerProp, label));

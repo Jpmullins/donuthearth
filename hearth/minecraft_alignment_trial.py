@@ -133,23 +133,31 @@ def grounded_pairs(named: list[tuple[int, dict, str]]) -> list[tuple[int, int]]:
     return pairs
 
 
-def transfer_pairs(named: list[tuple[int, dict, str]], pairs: list[tuple[int, int]]) -> list[tuple[tuple[int, int], tuple[int, int]]]:
-    """Swap in another recording of each name from the same speaker."""
+def transfer_pairs(named: list[tuple[int, dict, str]], pairs: list[tuple[int, int]], *,
+                   cross_speaker: bool = False) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+    """Swap in separate clips, keeping both alternatives in the same voice."""
     labels = {index: (event, name) for index, event, name in named}
     result = []
     for left, right in pairs:
         anchors = (labels[left][0]["tick"], labels[right][0]["tick"])
-        audio = []
+        choices = []
         for scene in (left, right):
             heard_here, target = labels[scene]
-            candidates = [(index, heard) for index, heard, name in named
-                          if name == target and heard["who"] == heard_here["who"]
-                          and all(abs(heard["tick"] - anchor) >= 240 for anchor in anchors)]
-            if candidates:
-                sound, _ = min(candidates, key=lambda candidate: abs(candidate[1]["tick"] - heard_here["tick"]))
-                audio.append(sound)
-        if len(audio) == 2:
-            result.append(((left, right), (audio[0], audio[1])))
+            nearest = {}
+            for index, heard, name in named:
+                speaker = heard["who"]
+                if (name != target or (speaker != heard_here["who"]) != cross_speaker
+                        or any(abs(heard["tick"] - anchor) < 240 for anchor in anchors)):
+                    continue
+                candidate = (abs(heard["tick"] - heard_here["tick"]), index)
+                if speaker not in nearest or candidate < nearest[speaker]:
+                    nearest[speaker] = candidate
+            choices.append(nearest)
+        first, second = choices
+        common = first.keys() & second.keys()
+        if common:
+            speaker = min(common, key=lambda voice: (first[voice][0] + second[voice][0], voice))
+            result.append(((left, right), (first[speaker][1], second[speaker][1])))
     return result
 
 
@@ -222,13 +230,13 @@ def sensory_transfer(episodes, features, transfers, neutral):
 
 
 @torch.no_grad()
-def evaluate(model, groups, pairs, transfers, features, neutral):
+def evaluate(model, groups, pairs, transfers, cross_speaker, features, neutral):
     model.eval()
     metrics = [match_scores(model(*(column[indexes] for column in features)), neutral[indexes[:, None], indexes])
                for indexes in groups]
     totals = {key: sum(group[key] for group in metrics)
               for key in ("held", "scene_to_sound", "sound_to_scene", "chance_hits")}
-    margins, transfer_margins = [], []
+    margins = []
     for pair in pairs:
         left, right = pair
         if neutral[left, right]:
@@ -236,17 +244,18 @@ def evaluate(model, groups, pairs, transfers, features, neutral):
         indexes = torch.tensor(pair, device=features[0].device)
         scores = model(*(column[indexes] for column in features))
         margins.append(float(scores.diag().mean() - scores.flip(1).diag().mean()))
-    for scenes, voices in transfers:
-        sight = torch.tensor(scenes, device=features[0].device)
-        heard = torch.tensor(voices, device=features[0].device)
-        if neutral[heard[0], heard[1]]:
-            continue
-        regions, sounds, audible, visible = features
-        scores = model(regions[sight], sounds[heard], audible[heard], visible[sight])
-        transfer_margins.append(float(scores.diag().mean() - scores.flip(1).diag().mean()))
-    result = {"retrieval": totals}
-    for label, differences in (("spoken_object_pairs", margins), ("spoken_object_transfer", transfer_margins)):
-        result[label] = decision_totals(differences)
+    result = {"retrieval": totals, "spoken_object_pairs": decision_totals(margins)}
+    regions, sounds, audible, visible = features
+    for label, rehearsals in (("spoken_object_transfer", transfers), ("spoken_object_cross_speaker", cross_speaker)):
+        transfer_margins = []
+        for scenes, voices in rehearsals:
+            sight = torch.tensor(scenes, device=regions.device)
+            heard = torch.tensor(voices, device=regions.device)
+            if neutral[heard[0], heard[1]]:
+                continue
+            scores = model(regions[sight], sounds[heard], audible[heard], visible[sight])
+            transfer_margins.append(float(scores.diag().mean() - scores.flip(1).diag().mean()))
+        result[label] = decision_totals(transfer_margins)
     return result
 
 
@@ -290,9 +299,11 @@ def main():
     named = observed_names(args.events, episodes, held, durations)
     pairs = grounded_pairs(named)
     transfers = transfer_pairs(named, pairs)
+    cross_speaker = transfer_pairs(named, pairs, cross_speaker=True)
     coverage = {"recordings": len(episodes), "cutoff": cutoff, "training_recordings": len(past),
                 "held_recordings": len(held), "name_examples": len(named),
-                "isolated_complete_names": durations is not None, "comparable_pairs": len(transfers)}
+                "isolated_complete_names": durations is not None, "comparable_pairs": len(transfers),
+                "cross_speaker_pairs": len(cross_speaker)}
     if args.coverage_only:
         if args.output:
             args.output.write_text(json.dumps(coverage, indent=2) + "\n")
@@ -316,7 +327,9 @@ def main():
               if len(order[start:start + 16]) >= 4]
     result = {**coverage, "encoder_history": encoder_history, "steps_per_run": args.steps,
               "training_recurrences": len(candidates) if candidates is not None else None,
-              "sensory_transfer": sensory_transfer(episodes, features, transfers, neutral), "runs": []}
+              "sensory_transfer": sensory_transfer(episodes, features, transfers, neutral),
+              "cross_speaker_sensory_transfer": sensory_transfer(episodes, features, cross_speaker, neutral),
+              "runs": []}
     for seed in args.seed:
         rng = np.random.default_rng(seed)
         samples = np.stack([rng.choice(past, 16, replace=False) for _ in range(args.steps)])
@@ -339,7 +352,8 @@ def main():
                                                (variant_name, variant, variant_samples, features)):
             train(model, torch.as_tensor(batches, device=device), inputs, neutral,
                   repeated if label == "recurring_sound" else None)
-            measured = {"seed": seed, "model": label, **evaluate(model, groups, pairs, transfers, inputs, neutral)}
+            measured = {"seed": seed, "model": label,
+                        **evaluate(model, groups, pairs, transfers, cross_speaker, inputs, neutral)}
             result["runs"].append(measured)
             print(json.dumps(measured), flush=True)
     if args.output:

@@ -523,11 +523,15 @@ function showLearner(panel, learner, recognition) {
     measure(panel,"Held-out recordings of an isolated name that passed the audio check",recognition.name_examples.toLocaleString());
     if (!acoustic?.tested) measure(panel,"Independent name comparisons",
       recognition.comparable_pairs?.toLocaleString() ?? "Waiting for comparable recordings");
+    if (recognition.cross_speaker_pairs != null) {
+      measure(panel,"Independent name comparisons using a different voice",recognition.cross_speaker_pairs.toLocaleString());
+    }
   }
   if (acoustic?.tested) {
     if (!recognition.isolated_complete_names) panel.append(text("h4","Offline name-matching test"));
     measure(panel,"Repeated names matched by sound alone",`${acoustic.correct} / ${acoustic.tested}`);
     for (const [model, label] of [["utterance_mean", "New recording matched to its scene"],
+                                 ["visual_detail", "New recording matched to its scene with finer visual features"],
                                  ["recurring_sound", "New recording matched to its scene after practice with repeated sounds"]]) {
       const scores = recognition.runs.filter(run => run.model === model).map(run => run.spoken_object_transfer);
       if (!scores.length || !scores[0].tested) continue;

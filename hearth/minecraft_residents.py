@@ -549,14 +549,20 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                         if (place.get("door") and math.dist(position, place["door"]) <= 28)
                         or any(words_in(place["name"], line) for line in requests)}
         properties["visit"]["enum"] = ["", *(name for name in known if name in local_visits)]
-    host_site = weather.get("community_table") if weather.get("community_host") == actor.name else None
+    public_site = weather.get("community_table")
+    hosting = weather.get("community_host") == actor.name
+    invited = weather.get("community_guest") == actor.name
+    gathering_site = public_site if hosting or invited else None
+    gathering = next((place for place in town["places"] if place["name"] == gathering_site), {})
+    at_gathering = bool(gathering_site and (current.get("place") == gathering_site or (
+        position and gathering.get("door") and math.dist(position, gathering["door"]) <= 7)))
     familiar_talk = len(prior) >= 4 and all(
         not any(turn.get(action) for action in ("visit", "prop", "food", "show_display", "compare_with", "note"))
         for turn in prior[-4:]
     )
     another_stop = (not actor.caregiver and position and "Ember" not in nearby and familiar_talk
                     and not meal and hunger < 0.72 and current.get("can_walk", True)
-                    and not current.get("destination_on_foot") and host_site != current.get("place"))
+                    and not current.get("destination_on_foot") and not at_gathering)
     if another_stop:
         bounds = next((place.get("bounds") for place in town["places"] if place["name"] == current.get("place")), None)
         destinations = []
@@ -569,12 +575,16 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             destinations.append((math.dist(position, door), place["name"]))
         destinations.sort()
         next_places = [site for distance, site in destinations if distance >= 9][:4]
-        if host_site in known and host_site not in next_places:
-            next_places.insert(0, host_site)
+        if gathering_site in known and gathering_site not in next_places:
+            next_places.insert(0, gathering_site)
         if next_places:
             properties["visit"]["enum"] = next_places
         else:
             another_stop = False
+    if (gathering_site in known and not (actor.caregiver or at_gathering or nearby or meal or requests)
+            and hunger < 0.72 and current.get("can_walk", True)
+            and current.get("destination_on_foot") != gathering_site):
+        properties["visit"]["enum"] = [gathering_site]
     instruction = (
         f"You are {actor.name}, a resident of Hearth. {actor.personality} Your long-term aim is {actor.aim} "
         "You have lived in Hearth and know the public landmarks. Your agenda is a suggestion about your day. "
@@ -582,8 +592,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "Remember what you personally saw and distinguish it from what someone told you. "
         "Describe things using the properties you actually observed. If you're unsure about texture, taste, or how "
         "ripe something is, say what you can see and ask the person who handled or tasted it. Mark imagined examples as stories. "
-        "If you've spent several turns alone on the same task, find company. If the midday table is on the calendar, "
-        "go to the Square when free and bring a real object, question, or account to share. Attend to people who arrive. "
+        "If you've spent several turns alone on the same task, find company. If you are hosting or invited to a "
+        "public table, bring a real object, question, or account to share. Attend to people who arrive. "
         "An empty visit means stay or keep walking toward your present destination. If you're already at the place "
         "you meant to visit, do something there instead of requesting the same visit again. "
         "If your last route failed, do something where you are or choose another destination. "
@@ -607,15 +617,18 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " cupboard_objects lists real things you can reach inside a nearby shared cupboard. "
             "Choose a name in prop to take one and carry it. You can show it to someone beside you or keep it for later."
         )
-    if host_site in known:
+    if gathering_site in known:
         instruction += (
-            f" You're hosting at {host_site}. Go there when free and welcome whoever comes. "
+            f" You are {'hosting' if hosting else 'the invited guest'} at {gathering_site}. Go there when free. "
+            "If your walk is underway, leave visit empty and let it finish. Attend to whoever arrives. "
             "Offer a portion or something to hold, compare what is actually there, or read some visible writing together. "
             "If you make a claim about what is here now, use what you actually see. "
-            "If Ember tries to handle something, give her time and speak about that thing."
+            "If Ember tries to handle something, give her time. You can name the thing too if she saw someone else using it."
         )
-        if host_site == EAST_SHELTER["name"]:
+        if gathering_site == EAST_SHELTER["name"]:
             instruction += " You can also ask someone to check the servings against the opening count in the Shelter Ledger."
+    elif actor.caregiver and public_site in known:
+        instruction += f" If you and Ember are near the public gathering at {public_site} and she's interested, stop together."
     if another_stop:
         instruction += (
             " You've had several turns of conversation here without trying anything new. Choose one of the "
@@ -972,6 +985,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         if meal_action:
             properties["food"]["enum"] = [meal_action]
             properties["visit"]["enum"] = [""]
+            properties["prop"]["enum"] = [""]
+            properties["offer_prop"]["enum"] = [False]
             properties["outing"]["enum"] = ["stop" if shared_outing else ""]
             properties["seek"]["enum"] = [False]
             properties["carry"]["enum"] = ["set down" if current.get("ember_in_arms") else ""]
@@ -1002,6 +1017,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "recent_route_failure": recent_route_failure,
                 "recent_meal_search_came_back_empty": failed_meal,
                 "nearby_people": nearby, "nearby_objects": objects, "nearby_print": books, "nearby_labels": labels,
+                "at_your_public_gathering": at_gathering,
                 "label_ember_appears_to_be_looking_at": seen_label,
                 "heard_here": list(heard),
                 "what_ember_is_holding_in_view": ember_hand, "what_you_saw_ember_pick_up": pickup,
@@ -1056,7 +1072,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     # Reserve short, hands-on turns when there is actually something to share.
     # Mara still chooses which thing to use, how to present it, and what to say.
-    if (actor.caregiver and current.get("ember_in_view") and "Ember" in nearby and not meal and not requests
+    focused_play = current.get("ember_in_view") if actor.caregiver else ember_visible and (at_gathering or "Mara" in nearby)
+    if (focused_play and "Ember" in nearby and not meal and not requests
             and not current.get("ember_in_arms") and hunger < 0.72 and not waiting_for_choice and not shared_meal_due
             and not (offering and not recent_response)):
         choices = {}
@@ -1082,6 +1099,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 if can_offer and not (prop == repeated and activity.get("already_offered")):
                     choices[f"offer {prop} for Ember to take"] = {"prop": prop, "offer_prop": True}
             if not offering:
+                if (actor.caregiver and ember_reachable and current.get("can_walk", True) and public_site in known
+                        and not shared_outing and position):
+                    public_table = next(place for place in town["places"] if place["name"] == public_site)
+                    if public_table.get("door") and 5 <= math.dist(position, public_table["door"]) <= 40:
+                        choices[f"carry Ember to the gathering at {public_site}"] = {
+                            "visit": public_site, "outing": "together", "carry": "pick up",
+                        }
                 if "put on serving tray" in reachable_props:
                     choices[f"set {prop_in_hand} on an empty tray"] = {"prop": "put on serving tray"}
                 elif ("put down" in reachable_props and activity and activity["object"] == prop_in_hand
@@ -1099,7 +1123,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                         continue
                     choices[f"point to {display} on its stand"] = {"show_display": display}
                 if repeated and not choices:
-                    if position and ember_reachable and current.get("can_walk", True):
+                    if actor.caregiver and position and ember_reachable and current.get("can_walk", True):
                         for place in evidence.get("nearby_places_to_do_something_together", ()):
                             destination = place["place"]
                             if 5 <= place["blocks_away"] <= 28 and destination != current.get("place"):
@@ -1118,7 +1142,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             choices = {f"read the {seen_label} tray label aloud": {"lookAt": looked_at}}
         if choices:
             prompt = (
-                f"You are {actor.name}, Ember's caregiver in Hearth. {actor.personality} "
+                f"You are {actor.name} in Hearth. {actor.personality} "
                 "You are together. Give Ember something she can try. Prefer holding out a thing she has just "
                 "seen over naming the same thing again. If Ember is handling something, name that thing. "
                 "When what_you_saw_ember_pick_up describes her own action, say something brief about what she did, "
@@ -1127,6 +1151,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "Let her turn away from an offer. A sound or reach alone does not mean she knows a word. "
                 "When there is nothing more to do with the same object, choose a fresh thing, a close place to go "
                 "together, or a quiet turn. For a trip, tell her where you are taking her. "
+                "A gathering is a chance for Ember to see what another person does with the same things. "
                 "When showing or offering something, you may say a separate short invitation, such as "
                 "'Look over here.' or 'Want to take it?' Keep the invitation within 28 characters. "
                 "For an offer, add a short response in when_taken, including the object's name. You will only say "
@@ -1189,8 +1214,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "resident": actor.name, "goal": turn["action"], "visit": "",
                 "outing": "stop" if properties["outing"]["enum"] == ["stop"] else "", "say": line,
                 "address": "Ember", "seek": False, "lookAt": "", "note": "", "carry": "", "food": "",
-                "encourage": recent_response and "reference_hand" in actions,
-                "welcome": bool(target) and target not in PROP_PLACEMENTS, "prop": "", "offer_prop": False,
+                "encourage": actor.caregiver and recent_response and "reference_hand" in actions,
+                "welcome": actor.caregiver and bool(target) and target not in PROP_PLACEMENTS, "prop": "", "offer_prop": False,
                 "show_display": "", "tally_item": "", "tally_count": -1, "reference_hand": "", "compare_with": "", "ask_for": "",
                 "guide_comparison": False,
                 "comparison_invitation": invitation,
@@ -1198,6 +1223,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 **actions,
             }
     reply = giver.respond(instruction, json.dumps(evidence, ensure_ascii=False), schema)
+    if reply.get("food") == "eat":
+        reply["prop"] = ""
     if reply.get("lookAt") in labels and reply.get("address") == "Ember":
         reply["say"] = f"{labels[reply['lookAt']]}."
     if reply.get("ask_for"):
@@ -1434,7 +1461,7 @@ def main():
                                                           "waiting_for_comparison_response")):
                     continue
                 heard_here = local_hearing(heard[name], tick, caregiver=caregiver)
-                if (caregiver and (offered := resident.get("offering_object"))
+                if ((offered := resident.get("offering_object"))
                         and resident["felt"]["hunger"] < 0.9
                         and not possible_requests(heard_here, (*place_names, offered))):
                     continue
@@ -1481,10 +1508,13 @@ def notices_for(state):
     if day == 2:
         return {"public_events": public}
     sites = ("Bakery lane table", "Music Room table", EAST_SHELTER["name"], "Orchard table", HALL_TABLE, "Kitchen lane table")
-    host = ("Idris", "Nell", "Iona")[(turn + turn // len(sites)) % 3]
+    neighbors = ("Idris", "Nell", "Iona")
+    host_index = (turn + turn // len(sites)) % len(neighbors)
+    host = neighbors[host_index]
+    guest = neighbors[(host_index + 1 + turn % 2) % len(neighbors)]
     table = sites[turn % len(sites)]
-    public.append(f"{host} is hosting at {table}. Stop to share a portion or compare what's on the table.")
-    return {"public_events": public, "community_host": host, "community_table": table}
+    public.append(f"{host} is hosting at {table} with {guest}. Stop to share a portion or compare what's on the table.")
+    return {"public_events": public, "community_host": host, "community_guest": guest, "community_table": table}
 
 
 if __name__ == "__main__":

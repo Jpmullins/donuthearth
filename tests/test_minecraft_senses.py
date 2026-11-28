@@ -12,7 +12,7 @@ import torch
 
 from hearth.english.model import BEGIN, END, PAD
 from hearth.english.voice import pcm
-from hearth.minecraft_alignment_trial import observed_names
+from hearth.minecraft_alignment_trial import observed_names, transfer_pairs
 from hearth.minecraft_ember import (HEARING_DELAY, Ears, Moment, action_examples, append_channels, contact_checks, effort,
                                    expand_action_tensor, experiences, heard_then_felt_starts)
 from hearth.minecraft_grounding import (
@@ -30,7 +30,7 @@ from hearth.minecraft_residents import (
 from hearth.minecraft_review import most_recent_meal, review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, LISTENING_LIMIT, LISTENING_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     listening_pressure, save, voice_effort)
-from hearth.minecraft_world import EAST_SHELTER, HALL_CUPBOARD, HALL_NORTH_TRAYS, HALL_TABLE, export
+from hearth.minecraft_world import EAST_SHELTER, HALL_CUPBOARD, HALL_NORTH_TRAYS, HALL_TABLE, SCHOOL_SNACK_CUPBOARD, export
 from hearth.town_people import PEOPLE
 
 
@@ -70,6 +70,8 @@ class MinecraftSensesTest(TestCase):
             self.assertIn("function hearth:hall_table", delivery)
             self.assertIn("The Hall Ledger", hall)
             self.assertIn("cloth ball", delivery)
+            self.assertIn(list(SCHOOL_SNACK_CUPBOARD), tables["School"]["containers"])
+            self.assertIn("run item replace block 60 65 50 container.0 with minecraft:bread", delivery)
 
     def test_shared_count_uses_a_visible_row_and_keeps_the_residents_own_words(self):
         class ResidentModel:
@@ -268,6 +270,17 @@ class MinecraftSensesTest(TestCase):
             clip.setparams((2, 2, 16000, 0, "NONE", "not compressed"))
             clip.writeframes(samples.tobytes())
         self.assertEqual(audible_speech_ticks(output.getvalue()), (1, 2))
+
+    def test_new_voice_name_comparison_keeps_both_alternatives_in_the_same_voice(self):
+        named = [(i, {"who": who, "tick": tick}, item) for i, (who, tick, item) in enumerate((
+            ("Mara", 100, "apple"), ("Mara", 200, "bread"),
+            ("Iona", 270, "apple"), ("Mara", 510, "apple"), ("Mara", 560, "bread"),
+            ("Nell", 605, "bread"), ("Iona", 655, "apple"),
+        ))]
+        self.assertEqual(transfer_pairs(named, [(0, 1)]), [((0, 1), (3, 4))])
+        self.assertEqual(transfer_pairs(named, [(0, 1)], cross_speaker=True), [])
+        named.append((7, {"who": "Iona", "tick": 800}, "bread"))
+        self.assertEqual(transfer_pairs(named, [(0, 1)], cross_speaker=True), [((0, 1), (6, 7))])
 
     def test_a_resident_remembers_an_earlier_count_only_when_they_see_a_change(self):
         before, changes = {}, {}
@@ -826,7 +839,30 @@ class MinecraftSensesTest(TestCase):
         second = notices_for({**state, "day_index": 3})
         self.assertNotEqual(first["community_table"], second["community_table"])
         self.assertNotEqual(first["community_host"], second["community_host"])
+        self.assertNotEqual(first["community_host"], first["community_guest"])
         self.assertNotIn("community_table", notices_for({**state, "day_index": 2}))
+
+    def test_invited_resident_walks_to_the_table_and_can_offer_a_real_object_to_ember(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                properties = schema["properties"]
+                if "action" in properties:
+                    offer = next(action for action in properties["action"]["enum"] if action.startswith("offer "))
+                    return {"action": offer, "say": "Apple.", "when_taken": "You took the apple!"}
+                return {"visit": properties["visit"]["enum"]}
+
+        model = ResidentModel()
+        nell = next(person for person in PEOPLE if person.name == "Nell")
+        town = {"places": [{"name": HALL_TABLE, "door": [225, 65, 50]}]}
+        gathering = {"community_host": "Iona", "community_guest": "Nell", "community_table": HALL_TABLE}
+        elsewhere = {"plan": {}, "position": [180, 65, 50]}
+        self.assertEqual(decision(model, nell, elsewhere, town, (), (), gathering)["visit"], [HALL_TABLE])
+        walking = {**elsewhere, "destination_on_foot": HALL_TABLE}
+        self.assertIn("", decision(model, nell, walking, town, (), (), gathering)["visit"])
+        arrived = {**elsewhere, "position": [224, 65, 50], "nearby_people": ["Ember"], "object_in_hand": "Apple"}
+        turn = decision(model, nell, arrived, town, (), (), gathering)
+        self.assertEqual((turn["address"], turn["prop"], turn["offer_prop"], turn["say"]), ("Ember", "Apple", True, "Apple."))
+        self.assertFalse(turn["welcome"])
 
     def test_resident_can_choose_a_new_stop_after_repeating_the_same_conversation(self):
         class ResidentModel:
@@ -865,14 +901,18 @@ class MinecraftSensesTest(TestCase):
         class ResidentModel:
             def respond(self, instruction, evidence, schema):
                 self.food = schema["properties"]["food"]["enum"]
-                return {"food": self.food[-1]}
+                self.props = schema["properties"]["prop"]["enum"]
+                return {"food": self.food[-1], "prop": "put on serving tray" if self.food == ["eat"] else ""}
 
         iona = next(person for person in PEOPLE if person.name == "Iona")
         current = {"plan": {}, "felt": {"hunger": 0.8}, "food_on_table": True}
         result = decision(ResidentModel(), iona, current, {"places": []}, (), (), {})
         self.assertEqual(result["food"], "take food")
-        result = decision(ResidentModel(), iona, {**current, "carrying_food": "Apple"}, {"places": []}, (), (), {})
+        model = ResidentModel()
+        result = decision(model, iona, {**current, "carrying_food": "Apple", "object_in_hand": "Apple",
+                                        "serving_space_within_reach": True}, {"places": []}, (), (), {})
         self.assertEqual(result["food"], "eat")
+        self.assertEqual((model.props, result["prop"]), ([""], ""))
 
     def test_held_attention_and_the_reassuring_touch_are_visible_to_review(self):
         previous = {"world": {"tick": 0}, "learner": {}}

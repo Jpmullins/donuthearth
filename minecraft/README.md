@@ -108,6 +108,8 @@ Sight and sound training pairs are drawn from Ember's camera and ears. Recording
 
 The same trial accepts `--detail` to include earlier visual features that preserve small image details. Mara can also give Ember a reassuring touch when she keeps looking at a held object after hearing Mara speak. The Deck counts those looks and touches as observable actions during a lesson.
 
+Pass `--resident-log runs/minecraft-world/residents-home.log` to require a complete isolated name in Ember's recording. The trial also counts comparisons between voices. It takes two scenes from one resident's presentations and uses later or earlier recordings of both names by the same other resident. The two audio choices share a voice, so matching the resident's voice alone cannot solve the comparison.
+
 The mixed stereo recordings and their vocal checkpoints are stored under `voice-mixed` in the learner's output directory. Upgrading an existing life starts the vocal components from fresh weights and resumes the main model from its existing checkpoint.
 
 Residents can use the local `hearth-audio-runtime` recognizer to listen to Ember’s emitted waveforms. Only residents within earshot receive a tentative hearing, once the sound finishes. The learner hears the residents’ spoken responses through its ordinary audio stream.

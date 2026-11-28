@@ -47,6 +47,7 @@ EAST_CUPBOARD = tuple(EAST_SHELTER["containers"][0])
 HALL_TABLE = "Town Hall table"
 HALL_NORTH_TRAYS = "Town Hall north trays"
 HALL_CUPBOARD = (229, 65, 52)
+SCHOOL_SNACK_CUPBOARD = (60, 65, 50)
 COMMUNITY_PANTRIES = {
     "Workshop": (3, 65, 0), "Market": (42, 65, 12), "Kitchen": (37, 65, 27), "Library": (23, 65, 28),
     "School": (52, 65, 63), "Garden": (26, 65, 58), POTTERY_PANTRY["name"]: tuple(POTTERY_PANTRY["containers"][0]),
@@ -456,6 +457,11 @@ def pantry_deliveries():
     yield from comparison_displays(((POTTERY_PANTRY["name"], 151, 12, ("carrot", "mixing bowl")),))
     yield "function hearth:east_shelter"
     yield "function hearth:hall_table"
+    x, y, z = SCHOOL_SNACK_CUPBOARD
+    label = snbt_text("School snack cupboard")
+    yield (f"execute positioned {x+.5} {y} {z+.5} if block {x} {y} {z} minecraft:air "
+           "unless entity @a[distance=..0.85] unless entity @e[type=hearth:resident,distance=..0.85] "
+           f"run {setblock(x, y, z, f'minecraft:barrel[facing=up]{{CustomName:{label}}}')}")
     yield from serving_trays()
     for x, z in ORCHARD_LANE_TREES:
         root = f"{x} {FLOOR+1} {z}"
@@ -470,7 +476,7 @@ def pantry_deliveries():
                f"if block {x+1} {FLOOR+1} {z-1} minecraft:air unless entity @e[type=minecraft:item,tag={tag}] "
                f'run summon minecraft:item {x+1.5} {FLOOR+2} {z-.5} '
                f'{{Tags:["hearth_windfall","{tag}"],PickupDelay:12s,Item:{{id:"minecraft:apple",count:1}}}}')
-    cupboards = (*COMMUNITY_PANTRIES.values(), EAST_CUPBOARD,
+    cupboards = (*COMMUNITY_PANTRIES.values(), EAST_CUPBOARD, SCHOOL_SNACK_CUPBOARD,
                  (24, 65, 6), (28, 65, 20), (45, 65, 4), (5, 65, 24))
     for x, y, z in cupboards:
         at = f"{x} {y} {z}"
@@ -573,6 +579,8 @@ def export(root):
         commands,entry = household(location,boundary,families,enclosed,index)
         if location.name in COMMUNITY_PANTRIES:
             entry["containers"].append(list(COMMUNITY_PANTRIES[location.name]))
+        if location.name == "School":
+            entry["containers"].append(list(SCHOOL_SNACK_CUPBOARD))
         (functions / f"{key(location.name)}.mcfunction").write_text("\n".join(commands)+"\n")
         overview["places"].append(entry)
     overview["places"].append({"name":"Square","bounds":[27,14,39,23],"door":[30,65,18],
@@ -635,7 +643,8 @@ def export(root):
     (functions / "construct.mcfunction").write_text("\n".join(build)+"\n")
     containers = sum(len(place["containers"]) for place in overview["places"] if place["name"] not in ("Square", HOME))
     shelter_stock = 3 + len(PORTABLE_SUPPLIES[EAST_CUPBOARD])
-    overview["storage_items"] = (containers - len(COMMUNITY_PANTRIES) - 1) * 27 + len(COMMUNITY_PANTRIES) * 24 + 40 + shelter_stock
+    full_cupboards = containers - len(COMMUNITY_PANTRIES) - 2
+    overview["storage_items"] = full_cupboards * 27 + len(COMMUNITY_PANTRIES) * 24 + 40 + shelter_stock + 3
     (atlas_dir / "atlas.json").write_text(json.dumps(overview,indent=2,ensure_ascii=False)+"\n")
     return overview
 
