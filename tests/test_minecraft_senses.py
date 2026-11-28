@@ -26,7 +26,7 @@ from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, HAN
                                   PRINT_BYTES, SHORT_PRINT_BYTES, Senses, VISION_SIZE, hand_policy, native_resolution,
                                   policy_choices, policy_statistics)
 from hearth.minecraft_residents import (
-    audible_speech_ticks, decision, interpretation, last_meal, local_hearing, mara_reply_due, named_encounters,
+    audible_speech_ticks, count_portions, decision, interpretation, last_meal, local_hearing, mara_reply_due, named_encounters,
     notice_mara_bid, notices_for, prepare_turn, remember_servings, reply_to_ember, shared_activity, spatial_audio,
     witnessed_name, witnessed_pickup,
 )
@@ -113,10 +113,18 @@ class MinecraftSensesTest(TestCase):
                    "other_east_table_counts": earlier}
         turn = decision(model, mara, current, {"places": []}, (), (), {})
         self.assertEqual((turn["lookAt"], turn["say"], turn["address"]), (row, "One apple, two apples. See?", "Ember"))
+        self.assertEqual(turn["observed_servings"], {"Apple": 2, "Bread": 1})
         self.assertEqual(model.counts[row]["Apple"], 2)
         self.assertEqual(model.earlier_counts, earlier)
         decision(model, mara, {**current, "nearby_people": []}, {"places": []}, (), (), {})
         self.assertNotIn(row, model.targets)
+
+    def test_counting_turn_checks_that_the_line_actually_counts_the_chosen_food(self):
+        self.assertEqual(count_portions("You took the bread!", "Apple", 2), "Two apples.")
+        self.assertEqual(count_portions("Three apples.", "Apple", 2), "Two apples.")
+        self.assertEqual(count_portions("Two apples?", "Apple", 2), "Two apples.")
+        self.assertEqual(count_portions("One, two apples. Look!", "Apple", 2), "One, two apples. Look!")
+        self.assertEqual(count_portions("Let's look at the bread.", "Bread", 1), "One piece of bread.")
 
     def test_town_lighting_is_part_of_construction_and_preserves_occupied_blocks(self):
         with TemporaryDirectory() as directory:

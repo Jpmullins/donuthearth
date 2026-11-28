@@ -165,7 +165,8 @@ public final class HearthMod implements ModInitializer {
                  String prop, String reference_hand, String compare_with, int speech_ticks, boolean guide_comparison,
                  String comparison_invitation, String show_display, String tally_item, int tally_count, String outing,
                  boolean offer_prop, String invitation_audio, int invitation_ticks, String ask_for,
-                 String received_say, String received_audio, int received_ticks, Long reply_to, String reply_kind) {}
+                 String received_say, String received_audio, int received_ticks, Long reply_to, String reply_kind,
+                 Map<String, Integer> observed_servings) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
                     boolean welcome, String audio, String prop, String handReference, DisplayPair comparison, int speechTicks,
                     ViewPreparation preparation, DisplayEntity.ItemDisplayEntity display, boolean withEmber,
@@ -226,6 +227,7 @@ public final class HearthMod implements ModInitializer {
         final int speechTicks;
         final String requested;
         final VoiceLine receivedReply;
+        final Map<String, Integer> observedServings;
         BlockPos destination;
         boolean attempted;
         boolean invited;
@@ -233,13 +235,14 @@ public final class HearthMod implements ModInitializer {
         long propVisibleAt = -1;
 
         ViewPreparation(boolean guide, String invitation, String audio, int speechTicks, String requested,
-                        VoiceLine receivedReply) {
+                        VoiceLine receivedReply, Map<String, Integer> observedServings) {
             this.guide = guide;
             this.invitation = invitation;
             this.audio = audio;
             this.speechTicks = speechTicks;
             this.requested = requested;
             this.receivedReply = receivedReply;
+            this.observedServings = observedServings;
         }
     }
     static final class ComparisonChoice {
@@ -459,7 +462,7 @@ public final class HearthMod implements ModInitializer {
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
                                 "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
                                 false, false, null, null, null, null, 0, false, "", "", "", -1, "", false, null, 0, "",
-                                "", null, 0, null, null)) ? 1 : 0))))));
+                                "", null, 0, null, null, null)) ? 1 : 0))))));
     }
 
     private boolean hearthBody(LivingEntity entity) {
@@ -893,6 +896,12 @@ public final class HearthMod implements ModInitializer {
                 var trayRow = table == null ? java.util.List.<DisplayEntity.ItemDisplayEntity>of() : servingSlots(world, table);
                 if (table != null && (!counterVisible(world, speaker, trayRow) || !prepareViewing(world, speaker, ember,
                         trayRow.stream().map(slot -> slot.getPos()).toList(), 36, true, turn.preparation()))) continue;
+                var observedServings = table == null ? null : turn.preparation().observedServings;
+                if (observedServings != null && !observedServings.equals(marketCounts(trayRow))) {
+                    event(world, speaker, "servings changed", table.name());
+                    dialogues.remove(name);
+                    continue;
+                }
                 if (pair != null && comparisonChoice != null) continue;
                 if (pair != null && !prepareViewing(world, speaker, ember,
                     java.util.List.of(pair.first().getPos(), pair.second().getPos()),
@@ -957,7 +966,8 @@ public final class HearthMod implements ModInitializer {
                     Vec3d center = trayRow.getFirst().getPos().lerp(trayRow.getLast().getPos(), 0.5);
                     speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, center);
                     speaker.swingHand(Hand.MAIN_HAND);
-                    event(world, speaker, "servings view", table.name() + " " + marketCounts(trayRow));
+                    event(world, speaker, observedServings == null ? "servings view" : "counted portions",
+                        table.name() + " " + marketCounts(trayRow));
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 speak(world, speaker, turn.line(), turn.audio(), turn.speechTicks());
                 // Keep the raised prop visible while the buffered speech actually reaches Ember.
@@ -2111,7 +2121,8 @@ public final class HearthMod implements ModInitializer {
                 ? new VoiceLine(reply, order.received_audio(), speechDuration(order.received_ticks())) : null;
             ViewPreparation preparation = visualTurn
                 ? new ViewPreparation(mara && order.guide_comparison(), invitation,
-                    order.invitation_audio(), speechDuration(order.invitation_ticks()), requested, receivedReply) : null;
+                    order.invitation_audio(), speechDuration(order.invitation_ticks()), requested, receivedReply,
+                    order.observed_servings()) : null;
             dialogues.put(order.resident(), new Dialogue(spoken, place,
                 now + (prop.isEmpty() && display == null && label == null ? 500 : PROP_PRESENTATION_TICKS), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
@@ -3215,7 +3226,7 @@ public final class HearthMod implements ModInitializer {
                 long age = tick - occurrence.tick();
                 if (age > 900) break;
                 if (!name.equals(occurrence.who())) continue;
-                if (age < 400 && (occurrence.kind().equals("servings view") || occurrence.kind().equals("servings missed"))) {
+                if (age < 400 && java.util.List.of("servings view", "counted portions", "servings missed").contains(occurrence.kind())) {
                     person.addProperty("recent_servings_view", true);
                 }
                 if (!person.has("recent_route_failure") && occurrence.kind().equals("walk")

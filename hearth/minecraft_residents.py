@@ -37,6 +37,7 @@ PROP_PLACEMENTS = {"put down", "put on market counter", "put on serving tray"}
 MARA_BID_PRIORITY = {"vocal": 3, "held attention": 2, "gesture": 1}
 MARA_REPLY_WINDOW = 180
 MARA_REPLY_SPACING = 150
+COUNT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 
 
 def recognize_vocalization(path: Path, program: Path, model: Path) -> str:
@@ -451,6 +452,20 @@ def remember_servings(sightings, changes, visible, tick):
         sightings[table] = now
     return {table: earlier for table, (when, earlier) in changes.items()
             if table in visible and tick - when <= DAY_TICKS and earlier != visible[table]}
+
+
+def count_portions(line, name, amount):
+    """Keep an accurate short count or use the plain count of the same visible item."""
+    unit = "piece of bread" if name.casefold() == "bread" else name.casefold()
+    plural = "pieces of bread" if unit == "piece of bread" else unit + "s"
+    number = COUNT_WORDS[amount] if amount < len(COUNT_WORDS) else str(amount)
+    numbers = "|".join(COUNT_WORDS)
+    spoken = list(re.finditer(rf"\b({numbers}|\d+)\s+(?:{re.escape(plural)}|{re.escape(unit)})\b", line, re.IGNORECASE))
+    values = [int(match[1]) if match[1].isdigit() else COUNT_WORDS.index(match[1].casefold()) for match in spoken]
+    if (spoken and values in ([amount], list(range(1, amount + 1)))
+            and line[spoken[-1].end():].lstrip().startswith((".", "!", ","))):
+        return line
+    return f"{number.capitalize()} {unit if amount == 1 else plural}."
 
 
 def possible_requests(heard, local_names):
@@ -1184,6 +1199,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             and not current.get("ember_in_arms") and hunger < 0.72 and not waiting_for_choice and not shared_meal_due
             and not (offering and not recent_response)):
         choices = {}
+        counts_to_say = {}
         if ember_hand and not named_her_hand:
             action = (f"respond to Ember picking up {ember_hand}" if pickup
                       else f"name what Ember is holding ({ember_hand})")
@@ -1219,10 +1235,13 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                       and activity.get("already_offered") and not activity.get("set_down")):
                     choices[f"set {prop_in_hand} down within Ember's reach"] = {"prop": "put down"}
                 if not current.get("recent_servings_view"):
-                    for key in serving_counts:
-                        choices[f"count the portions together at {key.removeprefix('Servings at ')}"] = {
-                            "lookAt": key, "guide_comparison": True,
-                        }
+                    for key, counts in serving_counts.items():
+                        for item, number in counts.items():
+                            action = f"count {item} portions together at {key.removeprefix('Servings at ')}"
+                            counts_to_say[action] = (item, number)
+                            choices[action] = {
+                                "lookAt": key, "guide_comparison": True, "observed_servings": counts,
+                            }
                 for key, label in labels.items():
                     choices[f"read the {label} tray label aloud"] = {"lookAt": key}
                 for display in named_displays:
@@ -1284,11 +1303,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 )
             if serving_counts:
                 prompt += (
-                    " For a count, use the counts you can see in visible_serving_counts. Say a short example "
-                    "such as 'One, two apples.' or ask a simple question and let Ember check the real row. "
-                    "If earlier_serving_counts shows a change you noticed, you can tell Ember what you saw before "
-                    "and invite her to check what is here now. If you counted at the other east table, talk about "
-                    "that observation in the past tense. Ask whether the row you are showing now has more or fewer."
+                    " For a count turn, say the current count of the item in the action, such as 'One apple, two apples.' "
+                    "Use visible_serving_counts and give her time to look at this row. Leave discussion of previous "
+                    "counts for another turn."
                 )
             if "put on serving tray" in reachable_props:
                 prompt += " You can put something down on the tray and let Ember look or reach."
@@ -1302,7 +1319,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             target = next((actions[key] for key in ("ask_for", "reference_hand", "prop", "show_display", "lookAt")
                            if key in actions), "")
             line = turn["say"].strip() if actions else ""
-            if "ask_for" in actions:
+            if turn["action"] in counts_to_say:
+                line = count_portions(line, *counts_to_say[turn["action"]])
+            elif "ask_for" in actions:
                 noun = re.escape(target.casefold())
                 if not re.fullmatch(rf"(?:can|could|would) you touch the {noun}[?.]?", line.strip().casefold()):
                     line = f"Could you touch the {target.casefold()}?"

@@ -89,7 +89,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     counter_views = {(event["who"], event["tick"]) for event in events if event.get("kind") == "counter view"}
     heard_market = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
                     and event.get("ear") is not None} & counter_views
-    serving_views = {(event["who"], event["tick"]) for event in events if event.get("kind") == "servings view"}
+    counted_portions = {(event["who"], event["tick"]) for event in events if event.get("kind") == "counted portions"}
+    serving_views = counted_portions | {(event["who"], event["tick"])
+                                        for event in events if event.get("kind") == "servings view"}
     heard_servings = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
                       and event.get("ear") is not None} & serving_views
     referred_to_hand = {event["tick"] for event in events
@@ -119,7 +121,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
         and outside_diagnostics({"tick": event["careReply"]["bidTick"]}, diagnostics)
     ]
     cues = {(event["who"], event["tick"]): event for event in teaching_history
-            if event.get("kind") in object_cues | {"compared", "counter view", "servings view", "read label"} or (event.get("who") == "Mara"
+            if event.get("kind") in object_cues | {"compared", "counter view", "servings view", "counted portions", "read label"} or (event.get("who") == "Mara"
                and event.get("kind") in ("point", "put down"))}
     exchanges = [{"tick": event["tick"], "speaker": event["who"], "said": event.get("content", ""),
                   "cue": cues[key]["kind"], "object": cues[key]["content"]}
@@ -240,6 +242,10 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
             "market_checks": {"heard": len(heard_market),
                               "missed": sum(count for (_, kind), count in kinds.items() if kind == "counter missed")},
             "serving_checks": {"heard": len(heard_servings),
+                               "heard_counts": sum((event["who"], event["tick"]) in counted_portions
+                                                   for event in events if event["kind"] == "speech"
+                                                   and event.get("voice") in (delivered_speech or ())),
+                               "changed": sum(count for (_, kind), count in kinds.items() if kind == "servings changed"),
                                "placements": [{"who": event["who"], "content": event["content"]}
                                               for event in serving_placements[-3:]],
                                "missed": sum(count for (_, kind), count in kinds.items() if kind == "servings missed")},
