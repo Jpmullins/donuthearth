@@ -537,6 +537,8 @@ class Learner:
                  "attention_heads": attention_heads(self.mind.width)}
         state["voice"] = {"updates": self.voice.steps, "attempts": self.voice.attempts,
                           "opportunities": self.voice.opportunities, "recalls": self.voice.recalls,
+                          "imitations": self.voice.imitations, "babbles": self.voice.babbles,
+                          "ear_feedback": self.voice.ear_feedback,
                           "perceived": self.audible.mixed,
                           "grounding": {"pairs": self.grounding.count, "updates": self.grounding.steps,
                                         **self.grounding.metrics,
@@ -606,6 +608,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             publish(effort_path, effort(pending.drive, sequence))
             audible = learner.audible
             audible.hear(ears.span, tick, tick <= learner.voice.own_sound_until)
+            learner.voice.hear_attempt(audible.after_vocal_effort)
             recall = None
             if audible.arrivals or audible.completed or tick - learner.voice.last_heard > 100:
                 glimpses = [moment.senses["light"] for moment in list(learner.recent)[-LOOKS:]]
@@ -614,7 +617,8 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
                 if tick - learner.voice.last_heard > 100 and not audible.completed:
                     recall = learner.grounding.speak(view)
             utterance = learner.voice.decide(tick, context, audible.other, float(sense["body"][HUNGER]),
-                                             float(sense["body"][COMFORT]), recall)
+                                             float(sense["body"][COMFORT]), recall,
+                                             listening=audible.path is not None and not audible.after_effort)
             if utterance is not None:
                 publish(client / "voice.json", utterance)
     except KeyboardInterrupt:

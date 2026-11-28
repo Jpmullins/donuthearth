@@ -420,6 +420,16 @@ function showLearner(panel, learner) {
       measure(panel,"Sound events detected in Ember’s hearing",learner.voice.perceived.toLocaleString());
     }
     measure(panel,"Own sounds heard",learner.heard_self.toLocaleString());
+    if (learner.voice.imitations != null) {
+      measure(panel,"Imitation attempts",learner.voice.imitations.toLocaleString());
+      measure(panel,"Free vocal attempts",learner.voice.babbles.toLocaleString());
+    }
+    const feedback = learner.voice.ear_feedback?.latest;
+    if (feedback) {
+      measure(panel,"Imitations checked from her hearing",learner.voice.ear_feedback.imitations.toLocaleString());
+      measure(panel,feedback.imitation ? "Latest imitation match" : "Latest free vocal match",feedback.heard_match.toFixed(3));
+      measure(panel,"Same comparison with the sound reversed",feedback.reversed_match.toFixed(3));
+    }
     if (learner.voice.grounding) {
       measure(panel,"View and sound pairs",learner.voice.grounding.pairs.toLocaleString());
       measure(panel,"Vocal recalls",learner.voice.recalls.toLocaleString());
@@ -550,10 +560,10 @@ const mindLayers = ({width, depth, context, heads, motorGroups, motorScores, bod
   },
   voice: {
     title:"Voice", shape:"36-feature steps → 257 pressure bands",
-    description:"An exploratory gate uses the latest shared encounter. A separate acoustic model learns from sounds heard in Hearth and generates pressure commands when the gate opens.",
-    pipeline:[["Heard sound","257 spectral bands"],["Convolutions compress time","36 features per step · 4× shorter"],["Causal prediction × 3","32 steps · 4 heads · width 96"],["Pressure commands","257 bands × 96 slices"]],
+    description:"The vocal policy chooses whether to speak and whether to try repeating a recently heard sound. Its acoustic motor learns from recordings made through Ember’s ears.",
+    pipeline:[["Heard sound","257 spectral bands"],["Convolutions compress time","36 features per step · 4× shorter"],["Causal prediction × 3","Up to 120 steps · 4 heads · width 96"],["Pressure commands","257 bands × up to 480 slices"]],
     details:[["Two learned routes", `The linear gate reads ${width} encounter features and samples whether to make a sound. Its training signal includes whether another sound follows and changes in discomfort. The separate acoustic model learns reconstruction and next-step prediction from waveforms.`],
-             ["Feedback through Hearth","Generated steps are expanded and passed through three convolutions to get pressure commands. Hearth renders them into sound, which can reach Ember’s ears and nearby residents."],
+             ["Feedback through Hearth","Hearth renders the pressure commands into sound. A return heard shortly after a vocal effort is compared with the effort and the earlier sound. This gives the imitation policy acoustic feedback alongside social responses."],
              ["Sounds recalled from a scene","A separate head pairs the view at a sound’s onset with its completed waveform. Scene-to-voice recall becomes an option once the head outperforms shuffled views and a generic sound on held-out encounters."]],
   },
   forecast: {

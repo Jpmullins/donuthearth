@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from base64 import b64encode
+from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 from time import time_ns
@@ -40,12 +41,14 @@ class AudibleEvents:
         self.after_effort = False
         self.arrivals: list[Path] = []
         self.completed: list[Path] = []
+        self.after_vocal_effort: list[Path] = []
         self.other: Path | None = None
         self.mixed = len(list(directory.glob("*.wav")))
 
     def hear(self, span: np.ndarray, tick: int, recent_effort: bool) -> None:
         self.arrivals.clear()
         self.completed.clear()
+        self.after_vocal_effort.clear()
         for block in span.reshape(-1, EAR_BLOCK, 2):
             active = np.square(block).mean() >= 0.004 ** 2
             if not self.blocks:
@@ -74,7 +77,9 @@ class AudibleEvents:
                 recording.writeframes(samples.tobytes())
             stage.replace(path)
             self.mixed += 1
-            if not self.after_effort:
+            if self.after_effort:
+                self.after_vocal_effort.append(path)
+            else:
                 self.completed.append(path)
                 self.other = path
         elif not self.after_effort:
@@ -109,6 +114,16 @@ def normalize_length(track: Tensor, maximum: int = PHRASE_STEPS) -> Tensor:
     length = min(track.size(-1), maximum)
     aligned = length + (-length) % STRIDE
     return F.pad(track[:, :length], (0, max(MIN_MOTOR_STEPS, aligned) - length))
+
+
+def contour_match(reference: Tensor, heard: Tensor) -> float:
+    """Compare changing bands, allowing different amplitude and small differences in duration."""
+    def shape(track):
+        pooled = F.adaptive_avg_pool2d(track[None, None], (64, 32))[0, 0]
+        return F.normalize((pooled - pooled.mean(dim=-1, keepdim=True)).flatten(), dim=0)
+
+    durations = (reference.size(-1), heard.size(-1))
+    return float(shape(reference).dot(shape(heard))) * min(durations) / max(durations)
 
 
 class Mouth(nn.Module):
@@ -275,6 +290,16 @@ def save(model: Mouth, optimizer: torch.optim.Optimizer, out: Path, steps: int, 
     stage.replace(destination)
 
 
+@dataclass
+class VocalTrial:
+    tick: int
+    drive: Tensor
+    heard_before: Tensor | None
+    imitation: bool = False
+    judged: bool = False
+    match_margin: float = 0.0
+
+
 class VocalPractice:
     """Link the shared event state to exploratory vocal action and its consequences."""
 
@@ -306,6 +331,10 @@ class VocalPractice:
         self.rng = np.random.default_rng(558)
         self.attempts = self.opportunities = 0
         self.recalls = 0
+        self.imitations = 0
+        self.babbles = 0
+        self.trial: VocalTrial | None = None
+        self.ear_feedback = {"imitations": 0, "babbles": 0}
         self.steps = saved.get("steps", 0)
         self.trained = set(saved.get("trained", []))
         self.experiences = []
@@ -329,6 +358,38 @@ class VocalPractice:
                 self.echo_optimizer.load_state_dict(state["echo_optimizer"])
             self.attempts, self.opportunities, self.expected = state["attempts"], state["opportunities"], state["expected"]
             self.recalls = state.get("recalls", 0)
+            self.imitations = state.get("imitations", 0)
+            self.babbles = state.get("babbles", 0)
+            self.ear_feedback = state.get("ear_feedback", self.ear_feedback)
+
+    def echo_chance(self, event: Tensor) -> Tensor:
+        # Keep both choices available while their actual acoustic consequences are being learned.
+        return 0.15 + 0.7 * self.echo(event).sigmoid()
+
+    def hear_attempt(self, clips: list[Path]) -> None:
+        trial = self.trial
+        if trial is None or trial.judged or trial.heard_before is None:
+            return
+        for clip in clips:
+            onset = int(clip.name.split("-", 1)[0])
+            if not 0 <= onset - trial.tick <= 30:
+                continue
+            try:
+                felt = heard_bands(clip)[:, :PHRASE_STEPS]
+            except (OSError, ValueError, wave.Error):
+                continue
+            expected = contour_match(trial.drive, felt)
+            if expected < 0.25 or expected <= contour_match(trial.drive.flip(-1), felt) + 0.05:
+                continue
+            match = contour_match(trial.heard_before, felt)
+            foil = contour_match(trial.heard_before.flip(-1), felt)
+            trial.match_margin = match - foil
+            trial.judged = True
+            route = "imitations" if trial.imitation else "babbles"
+            self.ear_feedback[route] += 1
+            self.ear_feedback["latest"] = {"tick": onset, "imitation": trial.imitation, "heard_match": match,
+                                           "reversed_match": foil, "effort_match": expected}
+            break
 
     def listen(self, other: Path | None) -> None:
         if other is None or other == self.recent_clip:
@@ -349,7 +410,7 @@ class VocalPractice:
             self.steps += 8
 
     def decide(self, tick: int, event: Tensor, other: Path | None, hunger: float, comfort: float,
-               recall: Tensor | None = None) -> dict | None:
+               recall: Tensor | None = None, *, listening: bool = False) -> dict | None:
         fresh = other is not None and other != self.recent_clip
         if fresh:
             self.last_heard = tick
@@ -359,11 +420,12 @@ class VocalPractice:
         if self.pending is not None:
             began, context, acted, copied, before, opening, warmth, peak, invitation = self.pending
             peak = max(peak, comfort - warmth)
-            if tick < self.busy_until or (tick - began < 110 and (peak < 0.15 or tick - began < 18) and (acted or not fresh)):
+            new_turn = other is not None and other != before
+            if tick < self.busy_until or (tick - began < 110 and (peak < 0.15 or tick - began < 18) and not new_turn):
                 self.pending = (began, context, acted, copied, before, opening, warmth, peak, invitation)
                 return None
             if 18 <= tick - began < 160:
-                response = 0.06 * float(other is not None and other != before) + 0.7 * peak + max(0, opening - hunger)
+                response = 0.06 * float(new_turn) + 0.7 * peak + max(0, opening - hunger)
                 reward = response - 0.009 * acted
                 chance = self.gate(context).view(()) + invitation
                 action = chance.new_tensor(acted)
@@ -372,8 +434,10 @@ class VocalPractice:
                 loss.backward()
                 self.social.step()
                 if copied is not None:
-                    echo = self.echo(context).view(())
-                    loss = F.binary_cross_entropy_with_logits(echo, echo.new_tensor(copied)) * (reward - self.expected)
+                    chance = self.echo_chance(context).view(())
+                    quality = self.trial.match_margin if self.trial is not None and self.trial.tick == began else 0.0
+                    advantage = reward - self.expected + 0.35 * quality
+                    loss = F.binary_cross_entropy(chance, chance.new_tensor(copied)) * advantage
                     self.echo_optimizer.zero_grad(set_to_none=True)
                     loss.backward()
                     self.echo_optimizer.step()
@@ -382,22 +446,29 @@ class VocalPractice:
                 if self.experiences:
                     fit(self.mouth, self.optimizer, self.experiences, self.rng, 2)
                     self.steps += 2
+            self.pending = None
+        if listening:
+            return None
         context = event.detach().clone()
         available = self.condition is not None and tick - self.last_heard <= 100
         invitation = 2.1 if available else 0.0
         with torch.inference_mode():
             voiced = float(torch.bernoulli((self.gate(context) + invitation).sigmoid()).item())
-            copied = float(torch.bernoulli(self.echo(context).sigmoid()).item()) if voiced and (available or recall is not None) else None
+            copied = float(torch.bernoulli(self.echo_chance(context)).item()) if voiced and (available or recall is not None) else None
         self.pending = tick, context, voiced, copied, other, hunger, comfort, 0.0, invitation
         if not voiced:
             return None
         if copied and available:
             commands = self.mouth.imitate(self.condition)[0]
+            self.imitations += 1
         elif copied and recall is not None:
             commands = recall
             self.recalls += 1
         else:
             commands = self.mouth.continue_sound(None)[0]
+            self.babbles += 1
+        reference = self.condition[0].detach().cpu() if available else None
+        self.trial = VocalTrial(tick, commands.detach().cpu(), reference, bool(copied and available))
         sounding_ticks = (4 * commands.size(-1) + 24) // 25
         self.busy_until = tick + max(30, sounding_ticks + 10)
         self.own_sound_until = self.busy_until + 6
@@ -410,7 +481,8 @@ class VocalPractice:
         torch.save({"gate": self.gate.state_dict(), "optimizer": self.social.state_dict(),
                     "attempts": self.attempts, "opportunities": self.opportunities, "expected": self.expected,
                     "echo": self.echo.state_dict(), "echo_optimizer": self.echo_optimizer.state_dict(),
-                    "recalls": self.recalls}, stage)
+                    "recalls": self.recalls, "imitations": self.imitations, "babbles": self.babbles,
+                    "ear_feedback": self.ear_feedback}, stage)
         stage.replace(self.checkpoint)
 
 

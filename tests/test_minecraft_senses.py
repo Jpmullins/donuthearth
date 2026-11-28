@@ -17,7 +17,7 @@ from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, ActionConsequ
                                   SHORT_PRINT_BYTES, Senses, VISION_SIZE, native_resolution)
 from hearth.minecraft_residents import decision, shared_activity, spatial_audio
 from hearth.minecraft_review import review
-from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, heard_bands, normalize_length, render_effort,
+from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
                                     save, voice_effort)
 from hearth.town_people import PEOPLE
 
@@ -201,6 +201,35 @@ class MinecraftSensesTest(TestCase):
             self.assertEqual(heard.mixed, 1)
             self.assertFalse(heard.completed)
             self.assertIsNone(heard.other)
+            self.assertEqual(len(heard.after_vocal_effort), 1)
+
+    def test_vocal_feedback_checks_an_audible_return_against_the_heard_example(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            repeat = directory / "000000000113-000001.wav"
+            samples = np.arange(16_000) / 16_000
+            repeat.write_bytes(pcm(0.16 * np.sin(2 * np.pi * np.where(samples < 0.5, 200, 510) * samples)))
+            bands = heard_bands(repeat)
+            voice = VocalPractice(directory, torch.device("cpu"), 8)
+            voice.trial = VocalTrial(100, bands, bands, imitation=True)
+            voice.hear_attempt([repeat])
+            self.assertEqual(voice.ear_feedback["imitations"], 1)
+            self.assertGreater(voice.trial.match_margin, 0.5)
+            voice.hear_attempt([repeat])
+            self.assertEqual(voice.ear_feedback["imitations"], 1)
+
+    def test_a_new_heard_turn_can_end_the_previous_vocal_wait(self):
+        with TemporaryDirectory() as folder:
+            voice = VocalPractice(Path(folder), torch.device("cpu"), 8)
+            context = torch.zeros((1, 8))
+            turn = Path(folder) / "heard-during-cooldown.wav"
+            voice.steps = 1
+            voice.recent_clip = turn
+            voice.busy_until = 130
+            voice.pending = (100, context, 1., None, None, 0.5, 0., 0., 0.)
+            self.assertIsNone(voice.decide(131, context, turn, 0.5, 0., listening=True))
+            self.assertIsNone(voice.pending)
+            self.assertEqual(voice.opportunities, 1)
 
     def test_vocal_imitation_preserves_the_duration_and_order_of_long_heard_sound(self):
         with TemporaryDirectory() as folder:
