@@ -399,6 +399,10 @@ function showReview(panel, review) {
   measure(panel,"New learning transitions",review.learner.frames.toLocaleString());
   measure(panel,"Mara’s speech Ember could hear",review.mara.heard_by_ember.toLocaleString());
   measure(panel,"Mara pointed and spoke",review.mara.showed_and_spoke.toLocaleString());
+  if (review.mara.held_in_view != null) {
+    measure(panel,"Mara held an object in view and spoke",review.mara.held_in_view.toLocaleString());
+    measure(panel,"Presentations that missed Ember’s view",review.mara.missed_presentations.toLocaleString());
+  }
   measure(panel,"Reassuring touches",review.mara.reassurance.toLocaleString());
   const detected = review.flags.length ? review.flags : [review.paused ? "World paused." : "No stalls flagged in this window."];
   for (const finding of detected) panel.append(text("p",finding));

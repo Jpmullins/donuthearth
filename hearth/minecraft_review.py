@@ -62,6 +62,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict])
     audible = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "speech"
                and event.get("ear") is not None}
     pointed = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "point"}
+    presented = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "showed"}
     warmth = sum(event.get("who") == "Mara" and "reassuring touch" in event.get("content", "") for event in events)
     stalled_paths = Counter(event.get("who") for event in events if event.get("kind") == "walk"
                             and event.get("content", "").startswith("Route unavailable"))
@@ -86,7 +87,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict])
                 flags.append("No new acknowledged learning transitions were saved.")
             if not audible:
                 flags.append("Mara’s speech did not reach Ember in this window.")
-            elif not pointed & audible:
+            elif not (pointed | presented) & audible:
                 flags.append("No audible Mara turn also showed or pointed to an object.")
             for name, actor in residents.items():
                 if actor["can_walk"] is False:
@@ -97,7 +98,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict])
                     flags.append(f"No new decision from {name} was recorded.")
     return {"at": datetime.now(timezone.utc).isoformat(), "from_tick": prior_tick, "tick": tick,
             "paused": world.get("paused"), "learner": delta, "residents": residents, "flags": flags,
-            "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible), "reassurance": warmth},
+            "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible),
+                     "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
+                     "reassurance": warmth},
             "ember_attempts": {kind: kinds["Ember", kind] for kind in ("attention", "gesture", "vocal")}}
 
 

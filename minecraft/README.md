@@ -28,6 +28,8 @@ To add the grounded meadow and stone boundary to an existing town, regenerate th
 
 New lives begin beside Mara inside their home, just north of the Square. Their house has beds, a stocked pantry, and familiar objects with short signs nearby. The Square play court remains available for later outings. Residents can open and close wooden doors as they follow paths they choose. After updating an older save's data pack, `function hearth:maras_home` and `function hearth:play_court` build those locations.
 
+Mara can take a reachable object off its display or from the floor, carry it in her hand, and set it down where Ember can reach. A spoken presentation waits until the object in her hand is in front of Ember with a clear line of sight. The observer counts these presentations separately from pointing. Residents can also count the visible exhibits near them, including several items with the same name. Ember gets the ensuing first-person scene and localized speech through her senses.
+
 ## Observe and connect a learner
 
 Open the Hearth Observation Deck. When it finds the Minecraft server’s observer state, it uses Minecraft for the world view. Play, Pause, Step, and Speed operate on Minecraft’s own clock.
