@@ -163,6 +163,14 @@ def handler(services, access, runs):
                         self.content(b64decode(wave, validate=True),"audio/wav")
                     except (OSError, ValueError, KeyError):
                         self.send_error(HTTPStatus.NOT_FOUND, "Ember has not received a speech recording")
+            elif self.path == "/api/minecraft/perceived":
+                if self.authorized():
+                    sounds = learner.parent / "voice-mixed/perceived"
+                    try:
+                        latest = max(sounds.glob("*.wav"))
+                        self.content(latest.read_bytes(), "audio/wav")
+                    except (OSError, ValueError):
+                        self.send_error(HTTPStatus.NOT_FOUND, "Waiting for a sound recorded by Ember")
             elif clip := re.fullmatch(r"/api/minecraft/hearing/([0-9]{1,9})", self.path):
                 if self.authorized():
                     try:

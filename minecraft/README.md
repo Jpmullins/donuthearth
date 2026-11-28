@@ -34,7 +34,7 @@ Mara can take a reachable object off its display or from the floor, carry it in 
 
 Open the Hearth Observation Deck. When it finds the Minecraft server’s observer state, it uses Minecraft for the world view. Play, Pause, Step, and Speed operate on Minecraft’s own clock.
 
-Use **Listen live** to hear incoming stereo clips in Ember’s vicinity. You can replay the latest clip or listen to Ember’s latest vocalization by itself. The resources panel below her camera shows the native food meter, reserve, health, inventory, and the Hearth calendar. **Pop out** opens a window with just those readings. The observer has the inventory and exact meter values, and Ember’s sensory exchange contains only the resulting bodily signals.
+Use **Listen live** to hear incoming stereo clips in Ember’s vicinity. **Replay Ember’s hearing** plays the most recent sound she collected from the mixed stereo signal. **Hear Ember’s voice** plays her latest vocalization by itself. The resources panel below her camera shows the native food meter, reserve, health, inventory, and the Hearth calendar. **Pop out** opens a window with just those readings. The observer has the inventory and exact meter values, and Ember’s sensory exchange contains only the resulting bodily signals.
 
 Ember's food level, saturation, and exhaustion follow Minecraft's normal rules. Her felt hunger lags behind changes in the food meter. At zero food she can still look, reach, and vocalize, and another character can carry her. Walking and jumping return when she gets food. Adult Hearth bodies use a separate reserve with the same mobility constraint.
 

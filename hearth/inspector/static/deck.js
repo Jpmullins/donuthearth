@@ -198,6 +198,7 @@ async function loadMinecraft() {
       }
     } else sensed.append(text("p","Waiting for the learner client."));
     $("minecraft-hearing").hidden = !(senses?.heard_sequence>=0);
+    $("minecraft-perceived").hidden = !(learner?.voice?.perceived > 0);
     $("minecraft-listen").disabled = !ember;
     $("minecraft-voice").hidden = !game.vocal;
     queueHeard(senses?.heard_sequence);
@@ -344,6 +345,7 @@ async function replaySound(url) {
 }
 
 $("minecraft-hearing").onclick=()=>replaySound("/api/minecraft/hearing");
+$("minecraft-perceived").onclick=()=>replaySound("/api/minecraft/perceived");
 $("minecraft-voice").onclick=()=>replaySound("/api/minecraft/voice");
 setInterval(loadMinecraft,650);
 
