@@ -528,6 +528,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if waiting_for_choice:
         instruction += " You have offered a comparison. Let any move finish and give Ember time to look before another question."
     if actor.caregiver:
+        stalled = current.get("outing_pauses", 0) >= 2 and current.get("waiting_for_ember")
         instruction += (
             " You live with Ember at Mara's Home. Help her join you in doing something she can see and try. "
             "She is just beginning to connect words with things. Use one real object and its ordinary short name. "
@@ -556,6 +557,14 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             instruction += (
                 " You have already given her time to walk. If she isn't going your way, stay and do something here, "
                 "or pick her up to get to a nearby place together. Don't keep calling her along the same route."
+            )
+        if stalled and not props and not ember_hand and not named_displays and not meal:
+            instruction += (
+                " This route has stalled more than once and there is nothing here to work with. Change the plan. "
+                "If you can't carry Ember, stop the outing and choose 'bring Ember a snack' to fetch something "
+                "real to share, or plan a short cupboard errand and return with an object. "
+                "If she told you she wants to go somewhere else, follow her request. "
+                "Avoid another invitation to continue the walk she already left."
             )
         if hunger >= 0.65 and not meal and not failed_meal:
             instruction += (
@@ -688,6 +697,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                         nearby_play_cupboards=cupboard_choices,
                         shared_outing=shared_outing, waiting_for_ember=current.get("waiting_for_ember", False),
                         waited_for_ember_seconds=current.get("waited_for_ember_seconds", 0),
+                        paused_on_this_walk=current.get("outing_pauses", 0),
                         ember_within_arm_reach=ember_reachable,
                         approaching_ember=current.get("approaching_ember", False),
                         remember_where_ember_was=current.get("remembers_where_ember_was", False),
@@ -952,6 +962,18 @@ def main():
                     response = tick - last_response <= 100 and last_response > answered.get(name, -1000)
                     activity = shared_activity(local_events, name, tick)
                     heard_here = local_hearing(heard[name], tick, caregiver=caregiver)
+                    if caregiver and (destination := resident.get("shared_outing")):
+                        walk_events = [event for event in local_events if event["who"] == name
+                                       and event["kind"] == "walk" and tick - event["tick"] <= 900]
+                        started = max((event["tick"] for event in walk_events
+                                       if event["content"] == f"Started an outing to {destination} with Ember."),
+                                      default=tick - 900)
+                        resident = {
+                            **resident, "outing_pauses": sum(
+                                event["tick"] >= started
+                                and event["content"] == f"Waited for Ember on the way to {destination}."
+                                for event in walk_events),
+                        }
                     pending[name] = pool.submit(resident_turn, roles[name], resident, heard_here,
                                                 tuple(prior[name]), dated, response, activity, last_meal(local_events, name, tick))
                     if response:
