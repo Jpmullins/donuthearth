@@ -70,6 +70,8 @@ The mouth learns from the mixed stereo waveform that reaches Ember. An energy de
 
 The mixed stereo recordings and their vocal checkpoints are stored under `voice-mixed` in the learner's output directory. Upgrading an existing life starts the vocal components from fresh weights and resumes the main model from its existing checkpoint.
 
+Residents can use the local `hearth-audio-runtime` recognizer to listen to Ember’s emitted waveforms. Only residents within earshot receive a tentative hearing, once the sound finishes. The learner hears the residents’ spoken responses through its ordinary audio stream.
+
 ## Accelerate data collection
 
 Set the Observation Deck to **4×** and enable **Training capture** to synchronize the local learner client with the 80 Hz server. The Deck holds its last preview frame while the learner’s 160×90 camera samples every five client ticks. Turn off Training capture to resume the live preview. The learner client can also read `config/hearth-agent/capture.json` with `senseStride` and `displayStride` in client ticks and `clockFollowsServer` for loopback operation. Keep the packet’s frame and tick fields as recording metadata. Use the pixels and bodily signals as learner inputs.

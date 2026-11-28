@@ -11,6 +11,8 @@ from io import BytesIO
 import json
 import math
 from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
 from time import sleep, time
 from uuid import uuid4
 import wave
@@ -26,6 +28,25 @@ from .minecraft_voice import render_effort
 from .resident_voice import ResidentVoice
 from .town_content import notices
 from .town_people import PEOPLE
+
+
+def recognize_vocalization(path: Path, program: Path, model: Path) -> str:
+    """Give residents a tentative hearing of an emitted sound."""
+    with TemporaryDirectory(prefix="hearth-ear-") as folder:
+        output = Path(folder) / "heard"
+        subprocess.run(
+            [program, "-m", model, "-t", "2", "-np", "-nt", "-ojf", "-of", output, "-f", path],
+            check=True, capture_output=True, timeout=12,
+        )
+        segments = read(output.with_suffix(".json"))["transcription"]
+    phrases = []
+    for segment in segments:
+        text = " ".join(segment["text"].split())
+        sounds = [token["p"] for token in segment["tokens"]
+                  if not token["text"].startswith("<|") and any(letter.isalpha() for letter in token["text"])]
+        if text and not text.startswith(("(", "[")) and sounds and min(sounds) >= 0.5 and sum(sounds) / len(sounds) >= 0.86:
+            phrases.append(text)
+    return " ".join(phrases)[:105]
 
 
 def read(path):
@@ -237,6 +258,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "When speaking to a person, name them in address. Keep each spoken turn short and finish its sentence. "
         "Use an empty string for actions you do not choose. "
         "A note goes on a public board if you are near one."
+        " A tentative hearing of Ember is fallible. Ask what she meant or respond to the situation if you are unsure."
         " You feel the effects of walking, weather, and eating. If you want to eat or share food, "
         "first get a portion from reachable stock, then eat it or set it down. "
         "Taking food only works near a container that actually has something to eat."
@@ -359,6 +381,7 @@ def main():
     parser.add_argument("--key", type=Path, required=True)
     parser.add_argument("--microphone", type=Path, help="Optional directory for the learner client's heard packets")
     parser.add_argument("--teacher-voice", help="Optional local synthesizer in place of the resident voice service")
+    parser.add_argument("--ear-runtime", type=Path, help="Directory containing whisper-cli and ggml-base.en.bin")
     parser.add_argument("--turns", type=int, help="Stop after this many submitted resident turns")
     args = parser.parse_args()
     home = args.server / "config/hearth"
@@ -373,6 +396,10 @@ def main():
     pending = {}
     urgent = set()
     responses = {}
+    runtime = (args.ear_runtime or args.server.parent / "hearth-audio-runtime").resolve()
+    ear_program, ear_model = runtime / "whisper-cli", runtime / "ggml-base.en.bin"
+    can_recognize = ear_program.is_file() and ear_model.is_file()
+    listening = []
     seen_hands = {}
     last_hand_prompt = {}
     visited_events = deque(maxlen=256)
@@ -388,8 +415,17 @@ def main():
         turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response)
         return prepare_turn(voice, prepared, turn)
 
+    def remember(event, content):
+        for listener in event["audience"]:
+            if listener in roles:
+                heard[listener].append((event["who"], content))
+                urgent.add(listener)
+                if event["who"] == "Ember" and event["kind"] in ("vocal", "gesture", "attention"):
+                    responses[listener] = max(responses.get(listener, -1), event["tick"])
+
     with (ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-resident") as pool,
-          ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-voice") as speakers):
+          ThreadPoolExecutor(max_workers=4, thread_name_prefix="minecraft-voice") as speakers,
+          ThreadPoolExecutor(max_workers=1, thread_name_prefix="minecraft-ear") as recognizer):
         air = HearthAir(home, args.microphone, voice, speakers)
         cleared = 0.0
         while args.turns is None or completed < args.turns:
@@ -414,12 +450,28 @@ def main():
                         visited_events.append(identity)
                         continue
                 visited_events.append(identity)
-                for listener in event["audience"]:
-                    if listener in roles:
-                        heard[listener].append((event["who"], event["content"]))
-                        urgent.add(listener)
-                        if event["who"] == "Ember" and event["kind"] in ("vocal", "gesture", "attention"):
-                            responses[listener] = event["tick"]
+                if event["kind"] == "vocal" and can_recognize and len(listening) < 4 and any(
+                        name in roles for name in event["audience"]):
+                    sample = (home / "voice" / f"{event['voice']}.wav").resolve()
+                    with wave.open(str(sample), "rb") as recording:
+                        end = event["tick"] + math.ceil(20 * recording.getnframes() / recording.getframerate())
+                    listening.append((event, end, recognizer.submit(recognize_vocalization, sample, ear_program, ear_model)))
+                else:
+                    remember(event, event["content"])
+            waiting = []
+            for event, end, job in listening:
+                if state["tick"] < end or not job.done():
+                    waiting.append((event, end, job))
+                    continue
+                try:
+                    words = job.result()
+                except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                    print(f"Resident hearing: {type(error).__name__}", flush=True)
+                    words = ""
+                if words:
+                    print(f"Tick {event['tick']}, tentative hearing by {', '.join(event['audience'])}: {words}", flush=True)
+                remember(event, f"May have said: {words}" if words else event["content"])
+            listening = waiting
             tick = state["tick"]
             now = time()
             if not state["paused"] and now - cleared >= 300:
