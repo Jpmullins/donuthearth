@@ -109,10 +109,10 @@ public final class HearthMod implements ModInitializer {
     record Order(String resident, String goal, String visit, String say, String carry, String lookAt, String note,
                  String food, String address, boolean seek, boolean encourage, boolean welcome, String audio,
                  String prop, String reference_hand, String compare_with, int speech_ticks, boolean guide_comparison,
-                 String comparison_invitation) {}
+                 String comparison_invitation, String show_display) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
                     boolean welcome, String audio, String prop, String handReference, DisplayPair comparison, int speechTicks,
-                    ComparisonPreparation preparation) {}
+                    ComparisonPreparation preparation, DisplayEntity.ItemDisplayEntity display) {}
     record SharedAttention(DisplayEntity.ItemDisplayEntity item, double distance, boolean alreadyFacing, long until) {}
     record DisplayPair(DisplayEntity.ItemDisplayEntity first, DisplayEntity.ItemDisplayEntity second) {
         boolean intact() {
@@ -283,7 +283,7 @@ public final class HearthMod implements ModInitializer {
                         .then(CommandManager.argument("place", StringArgumentType.greedyString()).executes(context ->
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
                                 "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
-                                false, false, null, null, null, null, 0, false, "")) ? 1 : 0))))));
+                                false, false, null, null, null, null, 0, false, "", "")) ? 1 : 0))))));
     }
 
     private boolean hearthBody(LivingEntity entity) {
@@ -517,14 +517,20 @@ public final class HearthMod implements ModInitializer {
             String name = incoming.getKey();
             Dialogue turn = incoming.getValue();
             HearthResident speaker = cast.get(name);
-            if (speaker == null || now >= turn.deadline()) {
+            if (speaker == null || (turn.leaveAfter() == 0 && now >= turn.deadline())) {
                 finishComparisonGuide(world, speaker, ember, turn.preparation());
                 if (speaker != null && turn.leaveAfter() == 0 && turn.prop() != null) {
                     event(world, speaker, "show missed", "Could not bring " + turn.prop() + " into view.");
                 }
+                if (speaker != null && turn.display() != null) {
+                    event(world, speaker, "show missed", "The display did not come into Ember’s view.");
+                }
                 if (speaker != null && turn.comparison() != null) {
                     event(world, speaker, "comparison missed", "Both objects did not come into Ember’s view.");
                 }
+                dialogues.remove(name);
+            } else if (turn.display() != null && (turn.display().isRemoved() || turn.display().getItemStack().isEmpty())) {
+                event(world, speaker, "show missed", "The display object was moved.");
                 dialogues.remove(name);
             } else if (turn.comparison() != null && !turn.comparison().intact()) {
                 finishComparisonGuide(world, speaker, ember, turn.preparation());
@@ -540,6 +546,9 @@ public final class HearthMod implements ModInitializer {
                 DisplayPair pair = turn.comparison();
                 if (pair != null && comparisonChoice != null && now < comparisonChoice.until) continue;
                 if (pair != null && !prepareComparison(world, speaker, ember, pair, turn.preparation())) continue;
+                var display = turn.display();
+                if (display != null && (ember.squaredDistanceTo(display) > 20.25
+                        || !speaker.canSee(display) || !inView(world, ember, display.getPos()))) continue;
                 if (turn.prop() != null) {
                     if (name.equals("Mara")) maraSearchingUntil = 0;
                     if (!presentInView(world, speaker, ember, turn.prop())) continue;
@@ -553,14 +562,23 @@ public final class HearthMod implements ModInitializer {
                 if (turn.handReference() != null) {
                     speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
                     event(world, speaker, "hand reference", turn.handReference());
+                } else if (display != null) {
+                    speaker.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, display.getPos());
+                    speaker.swingHand(Hand.MAIN_HAND);
+                    event(world, speaker, "showed display", display.getItemStack().getName().getString());
+                    if (name.equals("Mara")) {
+                        sharedAttention = new SharedAttention(display, ember.distanceTo(display),
+                            faces(ember, display.getPos()), now + turn.speechTicks() + 100);
+                    }
                 } else if (pair != null) {
                     long ready = now + Math.max(20, turn.speechTicks() + 12);
                     comparisonChoice = new ComparisonChoice(speaker, pair, ready);
                     event(world, speaker, "compared", pair.names());
                 } else if (turn.prop() == null) point(world, speaker, turn.referent(), ember);
                 event(world, speaker, "speech", turn.line(), turn.audio());
+                long afterSpeech = now + turn.speechTicks() + 20;
                 dialogues.put(name, new Dialogue(turn.line(), turn.next(), turn.deadline(),
-                    now + 20 + 2 * turn.line().length(), null, false, false, null, null, null, null, 0, null));
+                    afterSpeech, null, false, false, null, null, null, null, 0, null, null));
                 if (name.equals("Mara") && turn.next() != null) maraSearchingUntil = 0;
             } else if (turn.leaveAfter() != 0 && now >= turn.leaveAfter()) {
                 if (turn.next() != null && !errands.containsKey(name)) walk(world,speaker,turn.next());
@@ -1099,6 +1117,21 @@ public final class HearthMod implements ModInitializer {
         String prop = shortText(order.prop(), 65);
         String handReference = shortText(order.reference_hand(), 65);
         String otherDisplay = shortText(order.compare_with(), 65);
+        String displayName = shortText(order.show_display(), 65);
+        DisplayEntity.ItemDisplayEntity display = null;
+        if (!displayName.isEmpty()) {
+            if (addressed && !onErrand && prop.isEmpty() && handReference.isEmpty() && otherDisplay.isEmpty()) {
+                var viewer = canSeeEmber(resident, ember) ? ember : resident;
+                display = exhibits(world, resident).stream()
+                    .filter(item -> item.getItemStack().getName().getString().equals(displayName))
+                    .min(Comparator.comparingDouble(viewer::squaredDistanceTo)).orElse(null);
+            }
+            if (display == null) {
+                event(world, resident, "show missed", "The display of " + displayName + " was unavailable.");
+                return true;
+            }
+            place = null;
+        }
         DisplayPair comparison = null;
         if (!otherDisplay.isEmpty()) {
             if (addressed && !onErrand && prop.isEmpty() && handReference.isEmpty()) {
@@ -1117,10 +1150,15 @@ public final class HearthMod implements ModInitializer {
         }
         Dialogue previousTurn = dialogues.get(order.resident());
         if (previousTurn != null && previousTurn.leaveAfter() == 0 && previousTurn.prop() != null
-                && !onErrand && comparison == null && handReference.isEmpty()
+                && !onErrand && comparison == null && handReference.isEmpty() && display == null
                 && (prop.isEmpty() || previousTurn.prop().equals(prop))) return true;
+        if (previousTurn != null && previousTurn.display() != null) {
+            if (!onErrand && place == null && prop.isEmpty() && comparison == null && handReference.isEmpty()
+                    && (display == null || display == previousTurn.display()) && !order.seek()) return true;
+            event(world, resident, "show missed", "Set aside the display presentation.");
+        }
         if (previousTurn != null && previousTurn.comparison() != null && !onErrand && place == null
-                && prop.isEmpty() && handReference.isEmpty()
+                && prop.isEmpty() && handReference.isEmpty() && display == null
                 && (comparison == null || comparison.equals(previousTurn.comparison()))) return true;
         if (previousTurn != null) finishComparisonGuide(world, resident, ember, previousTurn.preparation());
         if (previousTurn != null && previousTurn.leaveAfter() == 0 && previousTurn.prop() != null) {
@@ -1140,17 +1178,24 @@ public final class HearthMod implements ModInitializer {
         if (addressed) {
             ComparisonPreparation preparation = comparison == null ? null
                 : new ComparisonPreparation(mara && order.guide_comparison(), shortText(order.comparison_invitation(), 45));
-            dialogues.put(order.resident(), new Dialogue(spoken, place, world.getTime() + (prop.isEmpty() ? 500 : 220), 0,
+            dialogues.put(order.resident(), new Dialogue(spoken, place, now + (prop.isEmpty() && display == null ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
                 handReference.isEmpty() ? null : handReference, comparison, Math.max(0, Math.min(120, order.speech_ticks())),
-                preparation));
+                preparation, display));
             if (comparison != null) {
                 resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES,
                     comparison.first().getPos().lerp(comparison.second().getPos(), 0.5));
                 resident.swingHand(Hand.MAIN_HAND);
             }
+            if (display != null) {
+                resident.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, display.getPos());
+                resident.swingHand(Hand.MAIN_HAND);
+                event(world, resident, "point", displayName);
+            }
             if (!seeking && !onErrand && canHear(resident, ember)) {
-                if (comparison != null || !prop.isEmpty() || !journeys.containsKey(order.resident())) resident.getNavigation().stop();
+                if (comparison != null || display != null || !prop.isEmpty() || !journeys.containsKey(order.resident())) {
+                    resident.getNavigation().stop();
+                }
             } else if (!seeking && !onErrand && !journeys.containsKey(order.resident())) {
                 var recalled = events.descendingIterator();
                 while (recalled.hasNext()) {
@@ -1592,6 +1637,10 @@ public final class HearthMod implements ModInitializer {
             if (ongoing != null && ongoing.leaveAfter() == 0 && ongoing.prop() != null) {
                 person.addProperty("presenting_object", ongoing.prop());
             }
+            if (ongoing != null && ongoing.display() != null) {
+                person.addProperty("presenting_display", ongoing.display().getItemStack().getName().getString());
+            }
+            if (ongoing != null && ongoing.leaveAfter() > tick) person.addProperty("speaking", true);
             if (ongoing != null && ongoing.comparison() != null) {
                 person.addProperty("presenting_comparison", ongoing.comparison().names());
                 if (ongoing.preparation().destination != null) person.addProperty("guiding_comparison", true);
@@ -1617,8 +1666,8 @@ public final class HearthMod implements ModInitializer {
                     person.addProperty("recent_comparison", occurrence.content());
                 }
                 if (age <= 450 && !person.has("recent_presentation") && (occurrence.kind().equals("showed")
-                        || occurrence.kind().equals("show missed"))) {
-                    person.addProperty("recent_presentation", occurrence.kind().equals("showed")
+                        || occurrence.kind().equals("showed display") || occurrence.kind().equals("show missed"))) {
+                    person.addProperty("recent_presentation", !occurrence.kind().equals("show missed")
                         ? "Brought " + occurrence.content() + " into Ember's view." : occurrence.content());
                 }
             }

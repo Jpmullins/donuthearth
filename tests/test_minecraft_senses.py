@@ -14,13 +14,28 @@ from hearth.minecraft_ember import Ears, append_channels, effort, experiences
 from hearth.minecraft_grounding import VocalGrounding
 from hearth.minecraft_mind import (BODY_CHANNELS, AcousticOutcome, Ember, MODALITIES, MOTOR_SIZES, PRINT_BYTES, VISION_SIZE,
                                   native_resolution)
-from hearth.minecraft_residents import spatial_audio
+from hearth.minecraft_residents import shared_activity, spatial_audio
 from hearth.minecraft_review import review
 from hearth.minecraft_voice import (AudibleEvents, Mouth, VocalPractice, heard_bands, normalize_length, render_effort,
                                     save, voice_effort)
 
 
 class MinecraftSensesTest(TestCase):
+    def test_mara_recalls_a_shared_object_and_responses_she_witnessed(self):
+        events = [
+            {"tick": 100, "who": "Ember", "kind": "vocal", "content": "Earlier sound", "audience": ["Mara"]},
+            {"tick": 110, "who": "Mara", "kind": "showed display", "content": "red apple"},
+            {"tick": 110, "who": "Mara", "kind": "speech", "content": "Apple.", "ear": [0, 0, 0, 0]},
+            {"tick": 120, "who": "Ember", "kind": "gesture", "content": "Reached toward Mara.", "audience": ["Mara"]},
+            {"tick": 130, "who": "Ember", "kind": "vocal", "content": "Private sound", "audience": []},
+            {"tick": 140, "who": "Mara", "kind": "point", "content": "carrot"},
+            {"tick": 140, "who": "Mara", "kind": "speech", "content": "Carrot.", "ear": [0, 0, 0, 0]},
+        ]
+        self.assertEqual(shared_activity(events, "Mara", 150), {
+            "object": "red apple", "you_said": "Apple.", "seconds_ago": 2, "ember_then_did": ["Reached toward Mara."],
+        })
+        self.assertIsNone(shared_activity(events, "Mara", 411))
+
     def test_old_body_observations_remain_usable_without_replaying_their_control_credit(self):
         with TemporaryDirectory() as folder:
             path = Path(folder)

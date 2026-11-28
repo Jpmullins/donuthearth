@@ -70,14 +70,14 @@ def submit(home, message, prefix="turn"):
 def prepare_turn(teacher, folder, turn):
     line = turn["say"].strip()
     if not line:
-        return {**turn, "reference_hand": "", "compare_with": ""}
+        return {**turn, "reference_hand": "", "compare_with": "", "show_display": ""}
     try:
         spoken = teacher(turn["resident"], line)
         with wave.open(BytesIO(spoken), "rb") as recording:
             speech_ticks = math.ceil(20 * recording.getnframes() / recording.getframerate())
     except (OSError, RuntimeError, ValueError, WebSocketException, wave.Error) as failure:
         print(f"Resident voice {turn['resident']}: {type(failure).__name__}", flush=True)
-        return {**turn, "say": "", "reference_hand": "", "compare_with": ""}
+        return {**turn, "say": "", "reference_hand": "", "compare_with": "", "show_display": ""}
     ticket = uuid4().hex
     (folder / f"{ticket}.wav").write_bytes(spoken)
     return {**turn, "say": line, "audio": ticket, "speech_ticks": speech_ticks}
@@ -204,7 +204,24 @@ class HearthAir:
             expired.with_suffix(".self").unlink(missing_ok=True)
 
 
-def decision(giver, actor, current, town, heard, prior, weather, recent_response=False):
+def shared_activity(events, name, tick):
+    """Recall a resident's enacted demonstration and the responses they were present for."""
+    cues = {event["tick"]: event["content"] for event in events
+            if event["who"] == name and event["kind"] in ("showed", "showed display", "hand reference")}
+    for event in reversed(events):
+        when = event["tick"]
+        if tick - when > 300:
+            break
+        if event["who"] != name or event["kind"] != "speech" or not event.get("ear") or when not in cues:
+            continue
+        replies = [reply["content"] for reply in events if reply["tick"] > when and reply["who"] == "Ember"
+                   and reply["kind"] in ("attention", "gesture", "vocal") and name in reply["audience"]]
+        return {"object": cues[when], "you_said": event["content"], "seconds_ago": (tick - when) // 20,
+                "ember_then_did": replies[-4:]}
+    return None
+
+
+def decision(giver, actor, current, town, heard, prior, weather, recent_response=False, activity=None):
     recent_route_failure = current.get("recent_route_failure", "")
     blocked_visit = recent_route_failure.removeprefix("Route unavailable to ")
     known = sorted({place["name"] for place in town["places"]} - {blocked_visit})
@@ -222,6 +239,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     held = current.get("carrying_food")
     prop_in_hand = current.get("object_in_hand", "")
     ember_hand = current.get("ember_visible_object", "")
+    named_displays = objects.copy() if "Ember" in nearby and not meal else []
     if ember_hand:
         audience.add("Ember")
     reachable_props = set(current.get("reachable_objects", [])[:18])
@@ -253,6 +271,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "encourage": {"type": "boolean", "enum": [False, True] if actor.caregiver and recent_response else [False]},
         "welcome": {"type": "boolean", "enum": [False, True] if actor.caregiver and ember_visible else [False]},
         "prop": {"type": "string", "enum": ["", *sorted(props)] if not meal else [""]},
+        "show_display": {"type": "string", "enum": ["", *named_displays]},
         "reference_hand": {"type": "string", "enum": ["", ember_hand] if ember_hand else [""]},
         "compare_with": {"type": "string", "enum": ["", *comparison_names]},
         "guide_comparison": {"type": "boolean", "enum": [False, True] if actor.caregiver and comparison_names else [False]},
@@ -280,6 +299,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         "If you can see what Ember is holding, you can address her and use reference_hand to name it very briefly. "
         "Leave prop empty for this, since Ember is the one holding the thing."
     )
+    if named_displays:
+        instruction += (
+            " To name a single object on a stand, choose its name in show_display and address Ember. "
+            "You'll point at it and speak when she can see it. Leave prop, lookAt, compare_with, reference_hand "
+            "and visit empty. This also works for things fixed to stands that you cannot pick up."
+        )
     if failed_meal and not meal:
         instruction += (
             " Your last meal search came back empty. Try a different route or ask someone who is here. "
@@ -287,14 +312,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         )
     if comparison_names:
         instruction += (
-            " There are several real objects on nearby stands. Help Ember notice what's different when "
-            "two things are in front of her. Name one object in a short question and ask her to look at it or touch "
-            "its stand. Then wait for a response. "
+            " A two-object choice is optional and only useful once you've named the things and she is taking part. "
+            "Use concrete words she has heard here. Ask her to find or touch one familiar object by its name. "
             "Choose a pair from comparison_pairs. Set lookAt and compare_with to the two items, address Ember, "
-            "and leave prop, reference_hand, and visit empty. Either object can be mentioned first. "
+            "and leave show_display, prop, reference_hand, and visit empty. "
             "The question waits for both to come into view. Notice which object she looked at or reached toward, "
-            "and help her look again if she chose another. If no comparison has happened recently, try a short one "
-            "while you are together. If she is looking elsewhere, write a brief invitation in comparison_invitation "
+            "and help her look again if she chose another. If she is looking elsewhere, put a short invitation in comparison_invitation "
             "to draw her attention before the question. You can also count items on the stands together."
         )
         if actor.caregiver:
@@ -308,7 +331,12 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     if actor.caregiver:
         instruction += (
             " You and Ember live together at Mara's Home. She can make only very short efforts and needs you nearby. "
-            " Your main work together is hands-on. Help her do or see something while you talk about it. "
+            " Your main work together is hands-on. Ember is just beginning to connect sounds with what happens. "
+            "Show one thing, say its ordinary name, and wait for her to look, reach or make a sound. "
+            "Demonstrate again if she's still engaged. Then give her a chance to handle it or try the same action. "
+            "Several turns can be about the very same object. When she looks away and moves on, follow her interest. "
+            "Early on, demonstrations are more useful than questions. Vague requests like 'Which looks different?' "
+            "leave her guessing what any of the words are about. Teach the names before asking her to choose. "
             "Stay together there for much of her early practice. Share your own meals and everyday activities with her. "
             "Bring her when you have an outing, carry her when she cannot keep up, and put her down near something she can try. "
             "When she asks to go somewhere or play, weigh her request before settling on an agenda item. "
@@ -326,8 +354,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "Repeat the word on later encounters with the same kind of thing. Use different objects and actions across the day. "
             "Talk normally with other adults and lengthen exchanges with Ember when her own responses become more definite. "
             "A little sound does not end the activity. You can acknowledge it with your face or a touch and continue "
-            "with the thing you were looking at together. If you already reassured her, avoid reassuring her again "
-            "on your next turn. Show her something, name it, help her try, or give her a quiet moment. "
+            "with the thing you were looking at together. Choose a real action or a quiet pause after reassurance. "
+            "If a tentative phrase sounds like something you just said, treat it as possible imitation. "
             "When she turns, approaches or reaches in response, acknowledge her. Choose encourage with a short reply "
             "when close enough to give her a gentle touch after a real attempt. When there is no response, pause or make it easier. "
             "Her tone, pace, and gestures can tell you something, and you can ask a brief question if uncertain."
@@ -358,20 +386,20 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 )
             elif waiting_for_choice:
                 instruction += " Stay close and let Ember finish looking or reaching. A short pause is an action you can take."
-            elif comparison_names and not current.get("recent_comparison"):
+            elif "Ember" in nearby and activity:
                 instruction += (
-                    " You are with Ember beside an available pair of displays. If you both have time, invite her "
-                    "to look at one of the objects now. Use lookAt and compare_with so she can see what you mean."
+                    " Use last_shared_activity to pick up where you left off. If she is still participating, "
+                    "follow her action with another demonstration of that thing, or put it down so she can try it. "
+                    "If she moved on, start with what she notices now."
                 )
-            elif "Ember" in nearby and (ember_hand or props):
+            elif "Ember" in nearby and (ember_hand or props or named_displays):
                 instruction += (
-                    " Ember is close enough to hear you now and you have something real to share. "
-                    "Use reference_hand if you follow what she is holding. Otherwise show a real object with prop, "
+                    " Ember is close enough to hear you now. Start with one real thing. "
+                    "Use reference_hand if you follow what she is holding. You can also use show_display to name an item "
+                    "on a stand, show a moveable object with prop, "
                     "or put down what you already showed so she can try it. Give a pending presentation time to finish. "
                     "Treat little sounds during the activity as participation. Respond naturally to an actual request."
                 )
-            elif comparison_names:
-                instruction += " Stay beside the displays for a moment and respond to what Ember actually tries."
             elif "Ember" in nearby:
                 instruction += (
                     " Ember is close enough to hear you, and there is nothing on hand to show here. "
@@ -402,6 +430,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "visible_object_counts": current.get("visible_object_counts", {}), "reachable_props": sorted(reachable_props),
                 "object_in_hand": prop_in_hand, "pocketed_objects": sorted(pocketed),
                 "presenting_object": current.get("presenting_object"),
+                "presenting_display": current.get("presenting_display"),
                 "presenting_comparison": current.get("presenting_comparison"),
                 "guiding_comparison": current.get("guiding_comparison", False),
                 "waiting_for_comparison_response": current.get("waiting_for_comparison_response", False),
@@ -414,6 +443,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
         last_meal = current.get("since_mara_fed_ember")
         declined = current.get("since_ember_declined_food")
         evidence.update(ember_visible=ember_visible, ember_in_your_arms=current.get("ember_in_arms", False),
+                        last_shared_activity=activity,
                         ember_within_arm_reach=ember_reachable,
                         approaching_ember=current.get("approaching_ember", False),
                         remember_where_ember_was=current.get("remembers_where_ember_was", False),
@@ -463,8 +493,8 @@ def main():
     else:
         voice = ResidentVoice(args.key)
 
-    def resident_turn(actor, resident, heard_here, remembered, dated, response):
-        turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response)
+    def resident_turn(actor, resident, heard_here, remembered, dated, response, activity):
+        turn = decision(giver, actor, resident, atlas, heard_here, remembered, dated, response, activity)
         return prepare_turn(voice, prepared, turn)
 
     def remember(event, content):
@@ -556,7 +586,7 @@ def main():
                         turn = pending[name].result()
                         submit(home, turn)
                         prior[name].append({key: turn[key] for key in ("goal", "visit", "say", "food", "prop",
-                                                                      "lookAt", "reference_hand", "compare_with")})
+                                                                      "lookAt", "reference_hand", "show_display", "compare_with")})
                         completed += 1
                         print(json.dumps({"tick":tick, **turn}, ensure_ascii=False), flush=True)
                     except (OSError, RuntimeError, KeyError, ValueError) as error:
@@ -567,12 +597,16 @@ def main():
                     continue
                 together = roles[name].caregiver and "Ember" in resident.get("nearby_people", [])
                 caregiver = roles[name].caregiver
+                if caregiver and (resident.get("speaking") or resident.get("presenting_object")
+                                  or resident.get("presenting_display")):
+                    continue
                 interval = 100 if together else 150 if caregiver else 350
                 since_turn = tick - recent.get(name, -1000)
                 if since_turn >= interval or (name in urgent and (not caregiver or since_turn >= 45)):
                     response = tick - responses.get(name, -1000) <= 100
+                    activity = shared_activity(state.get("events", []), name, tick) if caregiver else None
                     pending[name] = pool.submit(resident_turn, roles[name], resident, tuple(heard[name]),
-                                                tuple(prior[name]), dated, response)
+                                                tuple(prior[name]), dated, response, activity)
                     recent[name] = tick
                     urgent.discard(name)
             sleep(0.5)

@@ -79,6 +79,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                and event.get("ear") is not None}
     pointed = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "point"}
     presented = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "showed"}
+    shown_displays = {event["tick"] for event in events if event.get("who") == "Mara" and event.get("kind") == "showed display"}
     compared = {(event["who"], event["tick"]) for event in events if event.get("kind") == "compared"}
     heard_comparisons = {(event["who"], event["tick"]) for event in events if event.get("kind") == "speech"
                          and event.get("ear") is not None} & compared
@@ -87,7 +88,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     teaching_history = events if recent is None else recent
     cues = {(event["who"], event["tick"]): event for event in teaching_history
             if event.get("kind") == "compared" or (event.get("who") == "Mara"
-               and event.get("kind") in ("point", "showed", "hand reference", "put down"))}
+               and event.get("kind") in ("point", "showed", "showed display", "hand reference", "put down"))}
     exchanges = [{"tick": event["tick"], "speaker": event["who"], "said": event.get("content", ""),
                   "cue": cues[key]["kind"], "object": cues[key]["content"]}
                  for event in teaching_history if event.get("kind") == "speech" and event.get("ear") is not None
@@ -118,9 +119,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                 flags.append("No new acknowledged learning transitions were saved.")
             if not audible:
                 flags.append("Mara’s speech did not reach Ember in this window.")
-            elif not (pointed | presented | referred_to_hand) & audible and not any(
+            elif not (presented | shown_displays | referred_to_hand) & audible and not any(
                     who == "Mara" for who, _ in heard_comparisons):
-                flags.append("No audible Mara turn showed, pointed to, or responded to an object in Ember’s hand.")
+                flags.append("Mara spoke within earshot without a confirmed shared view of an object or a reference to Ember’s hand.")
             for name, actor in residents.items():
                 if actor["can_walk"] is False:
                     flags.append(f"{name} cannot walk and may need food.")
@@ -131,6 +132,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     return {"at": datetime.now(timezone.utc).isoformat(), "from_tick": prior_tick, "tick": tick,
             "paused": world.get("paused"), "learner": delta, "residents": residents, "flags": flags,
             "mara": {"heard_by_ember": len(audible), "showed_and_spoke": len(pointed & audible),
+                     "display_in_view": len(shown_displays & audible),
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
                      "referred_to_ember_hand": len(referred_to_hand & audible),
                      "missed_hand_references": kinds["Mara", "hand reference missed"],
