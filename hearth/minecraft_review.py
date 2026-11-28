@@ -91,9 +91,11 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                       and event.get("ear") is not None} & serving_views
     referred_to_hand = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "hand reference"}
+    named_handoffs = {event["tick"] for event in events
+                      if event.get("who") == "Mara" and event.get("kind") == "named handoff"} & audible
     read_labels = {event["tick"] for event in events
                    if event.get("who") == "Mara" and event.get("kind") == "read label"} & audible
-    mara_grounded = (presented | shown_displays | referred_to_hand
+    mara_grounded = (presented | shown_displays | referred_to_hand | named_handoffs
                      | {when for who, when in heard_comparisons | heard_market | heard_servings if who == "Mara"}) & audible
     mara_invitations = {event["tick"] for event in events
                         if event.get("who") == "Mara" and event.get("kind") == "look invitation"} & audible
@@ -124,6 +126,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
     trials = [{**event["referenceTrial"], "speaker": event["who"], "tick": event["tick"]}
               for event in teaching_history if event.get("kind") == "reference trial" and event.get("referenceTrial")
               and outside_diagnostics({"tick": event["referenceTrial"]["askedAt"]}, diagnostics)]
+    for trial in trials:
+        if trial.get("visibleChecks") == 0 and trial["outcome"] != "interrupted":
+            trial["outcome"] = "no shared view"
     trial_outcomes = Counter(trial["outcome"] for trial in trials)
     trials_by_side = {
         side: dict(Counter(trial["outcome"] for trial in trials if trial["targetSide"] == side))
@@ -171,6 +176,11 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                 flags.append("Mara’s speech did not reach Ember in this window.")
             elif not mara_grounded:
                 flags.append("Mara spoke within earshot without a confirmed shared view of an object or a reference to Ember’s hand.")
+            if kinds["Mara", "offer ended"] and not any(
+                event["who"] == "Ember" and event["kind"] == "received object" and "Mara" in event.get("audience", ())
+                for event in events
+            ):
+                flags.append("Mara lowered an offered object before Ember took it.")
             for item, count in mara_shows.items():
                 if count >= 3 and item not in mara_offers:
                     flags.append(f"Mara showed {item} {count} times without holding it out for Ember to take.")
@@ -198,6 +208,7 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
                      "display_in_view": len(shown_displays & audible),
                      "held_in_view": len(presented & audible), "missed_presentations": kinds["Mara", "show missed"],
                      "offers_ended": kinds["Mara", "offer ended"],
+                     "named_handoffs": len(named_handoffs),
                      "referred_to_ember_hand": len(referred_to_hand & audible),
                      "missed_hand_references": kinds["Mara", "hand reference missed"],
                      "reassurance": warmth, "exchanges": exchanges[-4:]},

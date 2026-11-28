@@ -153,7 +153,7 @@ public final class HearthMod implements ModInitializer {
                     boolean offerProp, ReadingLabel label) {}
     record VoiceLine(String line, String audio, int ticks) {}
     record DeferredSpeech(VoiceLine voice, long deadline) {}
-    record PropOffer(String name, long ready, long until, boolean received, VoiceLine reply) {}
+    record PropOffer(String name, long until, boolean received, VoiceLine reply) {}
     static final class Journey {
         final Place destination;
         final boolean withEmber;
@@ -867,8 +867,7 @@ public final class HearthMod implements ModInitializer {
                 if (turn.prop() != null) speaker.showHeldObject(afterSpeech);
                 if (turn.offerProp() && !ember.hasVehicle() && ember.getMainHandStack().isEmpty()) {
                     long until = afterSpeech + 340;
-                    propOffers.put(name, new PropOffer(turn.prop(), now + Math.min(25, turn.speechTicks()), until, false,
-                                                       turn.preparation().receivedReply));
+                    propOffers.put(name, new PropOffer(turn.prop(), until, false, turn.preparation().receivedReply));
                     speaker.showHeldObject(until);
                     event(world, speaker, "offered object", turn.prop());
                 }
@@ -1088,6 +1087,7 @@ public final class HearthMod implements ModInitializer {
 
     private void finishReferenceTrial(ServerWorld world, ComparisonChoice choice, String reachedFor, String outcome) {
         if (choice.requested.isEmpty()) return;
+        if (choice.visibleChecks == 0 && !outcome.equals("interrupted")) outcome = "no shared view";
         var trial = new ReferenceTrial(choice.askedAt, choice.requested, choice.targetSide,
             choice.firstName, choice.secondName, choice.lookedAt, reachedFor, outcome, choice.visibleChecks);
         keep(new Event(world.getTime(), choice.speaker.getName().getString(), "reference trial", outcome,
@@ -1105,6 +1105,8 @@ public final class HearthMod implements ModInitializer {
         for (var item : java.util.List.of(pair.first(), pair.second())) {
             if (!support.equals(item.getBlockPos()) || ember.squaredDistanceTo(item) > REFERENCE_REACH_SQUARED
                     || !inView(world, ember, item.getPos()) || !choice.speaker.canSee(item)) continue;
+            if (choice.visibleChecks == 0 && canReachInView(world, ember, pair.first())
+                    && canReachInView(world, ember, pair.second())) choice.visibleChecks++;
             comparisonResponse(world, ember, choice, item, "comparison reach", "Reached");
             String reached = itemName(item);
             finishReferenceTrial(world, choice, reached, reached.equals(choice.requested) ? "requested" : "other");
@@ -1266,13 +1268,13 @@ public final class HearthMod implements ModInitializer {
         String name = giver.getName().getString();
         var offer = propOffers.get(name);
         long tick = world.getTime();
-        if (offer == null || offer.received() || tick < offer.ready() || tick >= offer.until() || ember.hasVehicle()
+        if (offer == null || offer.received() || tick >= offer.until() || ember.hasVehicle()
                 || !withinFeedingReach(giver, ember) || !ember.getMainHandStack().isEmpty()
                 || !offer.name().equals(heldName(giver))) return false;
         ItemStack held = giver.getMainHandStack();
         ember.setStackInHand(Hand.MAIN_HAND, held.split(1));
         if (held.isEmpty()) giver.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
-        propOffers.put(name, new PropOffer(offer.name(), offer.ready(), tick + 140, true, offer.reply()));
+        propOffers.put(name, new PropOffer(offer.name(), tick + 140, true, offer.reply()));
         giver.lowerHand();
         lastReachTick = tick;
         keep(new Event(tick, "Ember", "received object", "Reached for and took " + offer.name() + " from " + name + ".",
@@ -1297,10 +1299,9 @@ public final class HearthMod implements ModInitializer {
             }
             if (!ended && offer.received() && offer.reply() != null && canTakeSpeechTurn(giver, ember, world.getTime())) {
                 VoiceLine reply = offer.reply();
-                String kind = offer.name().equals(visibleEmberHand(world, giver, ember)) ? "hand reference" : "named handoff";
-                event(world, giver, kind, offer.name());
+                event(world, giver, "named handoff", offer.name());
                 speak(world, giver, reply.line(), reply.audio(), reply.ticks());
-                entry.setValue(new PropOffer(offer.name(), offer.ready(), offer.until(), true, null));
+                entry.setValue(new PropOffer(offer.name(), offer.until(), true, null));
             }
             return ended;
         });
@@ -2908,7 +2909,9 @@ public final class HearthMod implements ModInitializer {
             person.add("remembered_neighbors", JSON.toJsonTree(remembered.keySet().stream().sorted().toList()));
             var cupboards = reachableCupboards(world, actor);
             if (portion < 0) {
-                person.addProperty("pantry_within_reach", !cupboards.isEmpty());
+                person.addProperty("pantry_within_reach", cupboards.stream().anyMatch(cupboard ->
+                    java.util.stream.IntStream.range(0, cupboard.size())
+                        .anyMatch(slot -> cupboard.getStack(slot).contains(DataComponentTypes.FOOD))));
                 person.addProperty("food_on_ground", floorProps(world, actor).stream()
                     .anyMatch(item -> item.getStack().contains(DataComponentTypes.FOOD)));
             }

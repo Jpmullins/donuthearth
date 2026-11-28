@@ -25,7 +25,7 @@ from hearth.minecraft_mind import (BODY_CHANNELS, HAND_ACTIVE, HAND_EFFORTS, SID
                                   VISION_SIZE, hand_policy, native_resolution, policy_choices, policy_statistics)
 from hearth.minecraft_residents import (
     audible_speech_ticks, decision, interpretation, last_meal, local_hearing, named_encounters, notices_for, prepare_turn,
-    remember_servings, shared_activity, spatial_audio,
+    remember_servings, shared_activity, spatial_audio, witnessed_pickup,
 )
 from hearth.minecraft_review import most_recent_meal, review
 from hearth.minecraft_voice import (EAR_BLOCK, EAR_PAUSE, LISTENING_LIMIT, LISTENING_PAUSE, AudibleEvents, Mouth, VocalPractice, VocalTrial, heard_bands, normalize_length, render_effort,
@@ -544,8 +544,9 @@ class MinecraftSensesTest(TestCase):
         self.assertFalse(turn["encourage"])
         events.extend({**event, "tick": 300} for event in (show, speech, {**show, "kind": "offered object"}))
         turn = decision(model, mara, current, town, heard, (), {}, False, shared_activity(events, "Mara", 655))
-        self.assertEqual(model.options, ["stay near Ember and give her a quiet turn"])
-        self.assertFalse(turn["say"] or turn["offer_prop"])
+        self.assertEqual(model.options, ["set Apple down within Ember's reach"])
+        self.assertEqual(turn["prop"], "put down")
+        self.assertFalse(turn["offer_prop"])
         holding = {**current, "object_in_hand": "", "ember_visible_object": "Apple"}
         turn = decision(model, mara, holding, town, (), (), {}, True, shared_activity(events, "Mara", 400))
         self.assertEqual((turn["reference_hand"], turn["say"]), ("Apple", "Apple."))
@@ -641,12 +642,15 @@ class MinecraftSensesTest(TestCase):
                    "showable_displays": ["Apple", "Carrot", "Bread"],
                    "comparison_pairs": [["Apple", "Carrot"], ["Apple", "Bread"]],
                    "names_you_shared": ["apple", "carrot"]}
+        decision(model, mara, current, {"places": []}, (), (), {}, recent_response=True)
+        self.assertFalse(any(action.startswith("ask Ember") for action in model.options))
+        current["comparison_pairs_in_view"] = [["Apple", "Carrot"]]
         result = decision(model, mara, current, {"places": []}, (), (), {}, recent_response=True)
         self.assertEqual([action for action in model.options if action.startswith("ask Ember")],
                          ["ask Ember to touch Apple beside Carrot", "ask Ember to touch Carrot beside Apple"])
         self.assertEqual((result["lookAt"], result["compare_with"], result["ask_for"]), ("Apple", "Carrot", "Apple"))
         self.assertEqual(result["say"], "Could you touch the apple?")
-        self.assertTrue(result["guide_comparison"])
+        self.assertFalse(result["guide_comparison"])
         self.assertFalse(result["seek"])
         ready = {**current, "names_you_shared": ["apple", "bread", "carrot"],
                  "comparison_pairs_in_view": [["Bread", "Apple"]]}
@@ -666,6 +670,28 @@ class MinecraftSensesTest(TestCase):
         request = (("Ember", "May have said: Can we play?"),)
         result = decision(GeneralDecision(), mara, current, {"places": []}, request, (), {})
         self.assertEqual(result["ask_for"], "")
+
+    def test_mara_can_follow_an_independent_witnessed_pickup(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.evidence = json.loads(evidence)
+                action, = schema["properties"]["action"]["enum"]
+                return {"action": action, "say": "You found an apple in the cupboard!"}
+
+        events = [{"tick": 100, "who": "Ember", "kind": "cupboard item",
+                   "content": "Took Apple from a barrel.", "audience": ["Mara"]}]
+        pickup = witnessed_pickup(events, "Mara", 130, "Apple")
+        self.assertEqual(pickup, events[0]["content"])
+        self.assertEqual(witnessed_pickup(events, "Nell", 130, "Apple"), "")
+        self.assertEqual(witnessed_pickup(events, "Mara", 130, "Bread"), "")
+        self.assertEqual(witnessed_pickup(events, "Mara", 250, "Apple"), "")
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True,
+                   "ember_visible_object": "Apple", "ember_pickup": pickup}
+        model = ResidentModel()
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        turn = decision(model, mara, current, {"places": []}, (), (), {})
+        self.assertEqual(model.evidence["what_you_saw_ember_pick_up"], pickup)
+        self.assertEqual((turn["reference_hand"], turn["say"]), ("Apple", "You found an apple in the cupboard!"))
 
     def test_mara_remembers_only_names_spoken_in_audible_shared_demonstrations(self):
         events = []
@@ -872,11 +898,14 @@ class MinecraftSensesTest(TestCase):
                                        "lookedAt": looked, "reachedFor": reached, "outcome": outcome}}
         events = [trial(40, 170, "left", "requested", reached="carrot"),
                   trial(100, 201, "right", "other", looked="carrot", reached="mixing bowl"),
-                  trial(220, 390, "left", "no reach", looked="carrot")]
+                  trial(220, 390, "left", "no reach", looked="carrot"),
+                  trial(400, 495, "right", "no reach")]
+        events[-1]["referenceTrial"]["visibleChecks"] = 0
         result = review(previous, current, events, [], recent=events)["comparisons"]["reference_trials"]
-        self.assertEqual(result["total"], 2)
-        self.assertEqual(result["outcomes"], {"other": 1, "no reach": 1})
-        self.assertEqual(result["by_side"], {"left": {"no reach": 1}, "right": {"other": 1}, "aligned": {}})
+        self.assertEqual(result["total"], 3)
+        self.assertEqual(result["outcomes"], {"other": 1, "no reach": 1, "no shared view": 1})
+        self.assertEqual(result["by_side"], {"left": {"no reach": 1},
+                                            "right": {"other": 1, "no shared view": 1}, "aligned": {}})
         self.assertEqual(result["recent"][0]["lookedAt"], "carrot")
         self.assertEqual(result["recent"][0]["reachedFor"], "mixing bowl")
 

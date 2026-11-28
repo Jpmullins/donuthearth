@@ -591,6 +591,9 @@ function showReview(panel, review) {
     measure(panel,"Mara spoke about what Ember held",review.mara.referred_to_ember_hand.toLocaleString());
     measure(panel,"References missed when Ember’s hand changed or went out of view",review.mara.missed_hand_references.toLocaleString());
   }
+  if (review.mara.named_handoffs != null) {
+    measure(panel,"Mara acknowledged a handoff after Ember took the object",review.mara.named_handoffs.toLocaleString());
+  }
   if (review.comparisons) {
     measure(panel,"Comparisons with both objects in view",review.comparisons.heard.toLocaleString());
     if (review.comparisons.missed != null) {
@@ -607,6 +610,9 @@ function showReview(panel, review) {
       if (total) {
         measure(panel,"Reached for the named object",`${outcomes.requested ?? 0} of ${reached} reaches`);
         measure(panel,"Trials with no reach or interrupted",`${outcomes["no reach"] ?? 0} · ${outcomes.interrupted ?? 0}`);
+        if (outcomes["no shared view"]) {
+          measure(panel,"Trials with no usable view after the question",outcomes["no shared view"].toLocaleString());
+        }
         for (const side of ["left", "right"]) {
           if (!Object.keys(by_side[side]).length) continue;
           const {requested = 0, other = 0} = by_side[side];
