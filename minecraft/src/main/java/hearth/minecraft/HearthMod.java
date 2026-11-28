@@ -80,6 +80,7 @@ public final class HearthMod implements ModInitializer {
     private static final String LABEL_PREFIX = "Tray label: ";
     private static final String SERVINGS_PREFIX = "Servings at ";
     private static final double REFERENCE_REACH_SQUARED = 20.25;
+    private static final double MIN_SHOW_DISTANCE_SQUARED = 1.69;
     private static final double CLOSE_SHOW_DISTANCE_SQUARED = 3.24;
     private static final int PROP_PRESENTATION_TICKS = 220;
     private static final int CLOSE_SHOW_TICKS = 70;
@@ -213,6 +214,7 @@ public final class HearthMod implements ModInitializer {
         boolean attempted;
         boolean invited;
         long listenUntil;
+        long propVisibleAt = -1;
 
         ViewPreparation(boolean guide, String invitation, String audio, int speechTicks, String requested,
                         VoiceLine receivedReply) {
@@ -817,8 +819,10 @@ public final class HearthMod implements ModInitializer {
                     if (name.equals("Mara")) maraSearchingUntil = 0;
                     boolean tryClose = !ember.hasVehicle()
                         && now < turn.deadline() - PROP_PRESENTATION_TICKS + CLOSE_SHOW_TICKS;
-                    if (!presentInView(world, speaker, ember, turn.prop(), tryClose)) {
-                        inviteToView(world, speaker, ember, turn.preparation(), ember.getEyePos());
+                    if (!presentInView(world, speaker, ember, turn.prop(), turn.preparation(), tryClose)) {
+                        if (turn.preparation().propVisibleAt != now) {
+                            inviteToView(world, speaker, ember, turn.preparation(), ember.getEyePos());
+                        }
                         continue;
                     }
                 }
@@ -1209,19 +1213,25 @@ public final class HearthMod implements ModInitializer {
     }
 
     private boolean presentInView(ServerWorld world, HearthResident actor, ServerPlayerEntity ember, String prop,
-                                  boolean tryClose) {
+                                  ViewPreparation preparation, boolean tryClose) {
         if (!heldName(actor).equals(prop)) return false;
         Vec3d toward = ember.getEyePos().subtract(actor.getEyePos()).multiply(1, 0, 1).normalize();
         Vec3d hand = raisedHandPosition(actor, toward);
         Vec3d eye = ember.getEyePos();
         double distanceLimit = tryClose ? CLOSE_SHOW_DISTANCE_SQUARED : 6.25;
-        if (actor.squaredDistanceTo(ember) <= distanceLimit && visibleFrom(world, ember, eye, hand)) {
+        double distance = actor.squaredDistanceTo(ember);
+        if (distance >= MIN_SHOW_DISTANCE_SQUARED && distance <= distanceLimit
+                && visibleFrom(world, ember, eye, hand)) {
             actor.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, ember.getEyePos());
             actor.setBodyYaw(actor.getYaw());
-            boolean handUp = actor.showHeldObject(world.getTime() + 20);
-            if (inCameraFrame(world, ember, eye, ember.getRotationVec(1), hand)) {
+            long now = world.getTime();
+            boolean handUp = actor.showHeldObject(now + 20);
+            if (inCameraFrame(world, ember, eye, ember.getRotationVec(1), hand)
+                    && ember.getRotationVec(1).dotProduct(hand.subtract(eye).normalize()) >= 0.90) {
                 actor.getNavigation().stop();
-                if (!handUp) return false;
+                boolean heldInView = preparation.propVisibleAt == now - 10;
+                preparation.propVisibleAt = now;
+                if (!handUp || !heldInView) return false;
                 event(world, actor, "showed", prop);
                 return true;
             }
@@ -1231,7 +1241,7 @@ public final class HearthMod implements ModInitializer {
         Vec3d sideways = new Vec3d(-ahead.z, 0, ahead.x);
         var route = actor.getNavigation();
         for (int side : new int[]{0, -1, 1}) {
-            Vec3d place = ember.getPos().add(ahead.multiply(tryClose ? 1.35 : 1.8)).add(sideways.multiply(side * 0.8));
+            Vec3d place = ember.getPos().add(ahead.multiply(tryClose ? 1.65 : 1.9)).add(sideways.multiply(side * 0.8));
             if (!inCameraFrame(world, ember, eye, ember.getRotationVec(1), place.add(0, 1.0, 0))) continue;
             var path = route.findPathTo(BlockPos.ofFloored(place), 0);
             if (path != null && path.reachesTarget() && route.startMovingAlong(path, 0.55)) return false;
