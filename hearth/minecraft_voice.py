@@ -41,16 +41,18 @@ class AudibleEvents:
         self.quiet = self.active = self.serial = 0
         self.after_effort = False
         self.arrivals: list[Path] = []
+        self.arrival_ticks: dict[Path, int] = {}
         self.completed: list[Path] = []
         self.after_vocal_effort: list[Path] = []
         self.other: Path | None = None
         self.mixed = len(list(directory.glob("*.wav")))
 
-    def hear(self, span: np.ndarray, tick: int, recent_effort: bool) -> None:
+    def hear(self, span: np.ndarray, tick: int, recent_effort: bool, clock: np.ndarray | None = None) -> None:
         self.arrivals.clear()
+        self.arrival_ticks.clear()
         self.completed.clear()
         self.after_vocal_effort.clear()
-        for block in span.reshape(-1, EAR_BLOCK, 2):
+        for index, block in enumerate(span.reshape(-1, EAR_BLOCK, 2)):
             active = np.square(block).mean() >= 0.004 ** 2
             if not self.blocks:
                 if not active:
@@ -60,6 +62,10 @@ class AudibleEvents:
                 self.after_effort = recent_effort
                 if not recent_effort:
                     self.arrivals.append(self.path)
+                    if clock is not None:
+                        block_clock = clock[index * EAR_BLOCK:(index + 1) * EAR_BLOCK]
+                        if block_clock[0] >= 0 and np.all(np.diff(block_clock) == 1):
+                            self.arrival_ticks[self.path] = int(block_clock[0]) // (RATE // 20)
             self.blocks.append(block)
             self.quiet = 0 if active else self.quiet + 1
             self.active += int(active)

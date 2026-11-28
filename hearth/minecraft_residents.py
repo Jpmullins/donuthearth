@@ -193,6 +193,7 @@ class HearthAir:
         clip = folder / f"{self.audio:09d}.wav"
         temporary = clip.with_suffix(".tmp")
         temporary.write_bytes(heard_wave)
+        clip.with_suffix(".tick").write_text(str(event["tick"]))
         if voice:
             clip.with_suffix(".self").touch()
         temporary.replace(clip)
@@ -202,6 +203,7 @@ class HearthAir:
             expired = folder / f"{self.audio - 40:09d}"
             expired.with_suffix(".wav").unlink(missing_ok=True)
             expired.with_suffix(".self").unlink(missing_ok=True)
+            expired.with_suffix(".tick").unlink(missing_ok=True)
 
 
 def shared_activity(events, name, tick):

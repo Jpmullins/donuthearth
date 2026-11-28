@@ -223,14 +223,16 @@ class MinecraftSensesTest(TestCase):
                 with wave.open(str(clip), "wb") as audio:
                     audio.setparams((2, 2, 16_000, 0, "NONE", "not compressed"))
                     audio.writeframes(np.tile(levels, (3200, 1)).astype("<i2").tobytes())
+                clip.with_suffix(".tick").write_text(str(index))
             clip.with_suffix(".self").touch()
             ears = Ears(body, 0)
             heard = AudibleEvents(body / "perceived")
             ears.receive(2, 5)
-            heard.hear(ears.span, 5, False)
+            heard.hear(ears.span, 5, False, ears.span_clock)
             recording, = heard.arrivals
             self.assertFalse(recording.exists())
             self.assertFalse(heard.completed)
+            self.assertEqual(heard.arrival_ticks, {})
             ears.receive(2, 5)
             heard.hear(ears.span, 10, False)
             self.assertEqual(heard.other, recording)
@@ -335,6 +337,36 @@ class MinecraftSensesTest(TestCase):
             self.assertEqual(grounding.count, 1)
             restored = VocalGrounding(directory, torch.nn.Identity(), Mouth(), 4, torch.device("cpu"))
             np.testing.assert_array_equal(restored.history[-1].full_sound, full)
+
+    def test_delayed_sound_uses_only_views_already_seen_at_its_physical_onset(self):
+        with TemporaryDirectory() as folder:
+            body = Path(folder)
+            (body / "hearing").mkdir()
+            clip = body / "hearing/000000001.wav"
+            levels = np.r_[np.zeros(1600), 1900 + np.sin(np.arange(2400)) * 200].astype("<i2")
+            with wave.open(str(clip), "wb") as audio:
+                audio.setparams((2, 2, 16_000, 0, "NONE", "not compressed"))
+                audio.writeframes(np.repeat(levels[:, None], 2, axis=1).tobytes())
+            clip.with_suffix(".tick").write_text("40")
+            ears = Ears(body, 0)
+            heard = AudibleEvents(body / "perceived")
+            grounding = VocalGrounding(body, torch.nn.Identity(), Mouth(), 4, torch.device("cpu"))
+            vision = [(tick, np.full((3, 45, 80), tick, dtype=np.uint8)) for tick in (30, 35, 40, 45, 55)]
+            late = np.stack([view for _, view in vision[-3:]])
+            ears.receive(1, 5)
+            heard.hear(ears.span, 55, False, ears.span_clock)
+            recording, = heard.arrivals
+            self.assertEqual(heard.arrival_ticks[recording], 42)
+            grounding.observe(55, late, heard.arrivals, heard.completed, clocks=heard.arrival_ticks, vision=vision)
+            ears.receive(1, 5)
+            heard.hear(ears.span, 60, False, ears.span_clock)
+            grounding.observe(60, late, heard.arrivals, heard.completed, clocks=heard.arrival_ticks, vision=vision)
+            self.assertEqual(grounding.timed_views, 1)
+            self.assertEqual(grounding.history[-1].onset, 55)
+            np.testing.assert_array_equal(grounding.history[-1].view[:, 0, 0, 0], [30, 35, 40])
+            with np.load(next((body / "scenes").glob("*.npz"))) as archived:
+                self.assertEqual(int(archived["physical_onset"]), 42)
+                self.assertEqual(int(archived["scene_tick"]), 40)
 
     def test_opposite_positions_change_stereo_without_exposing_position(self):
         voice = pcm(np.r_[np.zeros(100), 0.55, np.zeros(100)].astype(np.float32))

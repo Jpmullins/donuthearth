@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
@@ -22,6 +23,15 @@ LOOKS = 3
 RESERVED = 8
 ALIGNMENT_RESERVED = 32
 HISTORY = 256
+
+
+def scene_at(vision: Iterable[tuple[int, np.ndarray]], tick: int) -> tuple[int, np.ndarray] | None:
+    """Recover camera glimpses already seen when sound reached the simulated ears."""
+    glimpses = [(when, frame) for when, frame in vision if when <= tick][-LOOKS:]
+    if not glimpses or tick - glimpses[-1][0] > 10:
+        return None
+    frames = [frame for _, frame in glimpses]
+    return glimpses[-1][0], np.stack([frames[0]] * (LOOKS - len(frames)) + frames)
 
 
 @dataclass
@@ -92,8 +102,9 @@ class VocalGrounding:
         self.matches = {}
         self.rng = np.random.default_rng(14)
         self.history: deque[Encounter] = deque(maxlen=HISTORY)
-        self.opened: dict[Path, tuple[int, np.ndarray]] = {}
+        self.opened: dict[Path, tuple[int, np.ndarray, int | None, int | None]] = {}
         self.count = 0
+        self.timed_views = 0
         self.steps = 0
         self.metrics = {}
         saved = sorted(self.directory.glob("*.npz"))
@@ -112,6 +123,7 @@ class VocalGrounding:
             self.model.load_state_dict(checkpoint["model"])
             self.optimizer.load_state_dict(checkpoint["optimizer"])
             self.steps = checkpoint["steps"]
+            self.timed_views = checkpoint.get("timed_views", 0)
             self.metrics = checkpoint["metrics"]
             if "alignment" in checkpoint:
                 self.alignment.load_state_dict(checkpoint["alignment"])
@@ -120,9 +132,13 @@ class VocalGrounding:
                 self.matches = checkpoint["matches"]
         self.phrasing = GroundedPhrases(directory, eye, mouth, width, LOOKS, device)
 
-    def observe(self, tick: int, view: np.ndarray, arrivals: list[Path], completed: list[Path]) -> None:
+    def observe(self, tick: int, view: np.ndarray, arrivals: list[Path], completed: list[Path], *,
+                clocks: dict[Path, int] | None = None, vision: Iterable[tuple[int, np.ndarray]] = ()) -> None:
         for clip in arrivals:
-            self.opened[clip] = tick, view.copy()
+            heard_at = clocks.get(clip) if clocks else None
+            timed = scene_at(vision, heard_at) if heard_at is not None and heard_at <= tick else None
+            self.opened[clip] = ((tick, timed[1], timed[0], heard_at) if timed is not None
+                                 else (tick, view.copy(), None, None))
         for clip in completed:
             episode = self.opened.pop(clip, None)
             if episode is None:
@@ -131,7 +147,7 @@ class VocalGrounding:
                 full_sound = heard_bands(clip)[:, :PHRASE_STEPS]
             except (OSError, ValueError, wave.Error):
                 continue
-            onset, original_view = episode
+            onset, original_view, scene_tick, heard_at = episode
             heard = full_sound[:, -MOTOR_STEPS:]
             target = F.pad(heard, (0, MOTOR_STEPS - heard.size(-1))).numpy().astype(np.float16)
             full = full_sound.numpy().astype(np.float16)
@@ -140,10 +156,12 @@ class VocalGrounding:
                 continue
             stage = name.with_suffix(".tmp")
             with stage.open("wb") as stream:
-                np.savez_compressed(stream, view=original_view, sound=target, full_sound=full, finished=tick)
+                timing = {} if scene_tick is None else {"scene_tick": scene_tick, "physical_onset": heard_at}
+                np.savez_compressed(stream, view=original_view, sound=target, full_sound=full, finished=tick, **timing)
             stage.replace(name)
             self.history.append(Encounter(original_view, target, full, onset, tick))
             self.count += 1
+            self.timed_views += int(scene_tick is not None)
 
     @torch.no_grad()
     def eyes(self, view: np.ndarray) -> Tensor:
@@ -241,7 +259,7 @@ class VocalGrounding:
         self.phrasing.persist()
         stage = self.checkpoint.with_suffix(".tmp")
         torch.save({"model": self.model.state_dict(), "optimizer": self.optimizer.state_dict(),
-                    "steps": self.steps, "metrics": self.metrics,
+                    "steps": self.steps, "metrics": self.metrics, "timed_views": self.timed_views,
                     "alignment": self.alignment.state_dict(), "alignment_optimizer": self.alignment_optimizer.state_dict(),
                     "alignment_steps": self.alignment_steps, "matches": self.matches}, stage)
         stage.replace(self.checkpoint)

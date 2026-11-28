@@ -21,7 +21,7 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from .english.model import BEGIN, END, PAD
-from .minecraft_grounding import LOOKS, VocalGrounding
+from .minecraft_grounding import VocalGrounding, scene_at
 from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, FATIGUE, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
                              PRINT_BYTES, SUPPORTED, VISION_SIZE, AcousticOutcome, ActionConsequences, Ember, attention_heads,
                              native_resolution, policy_statistics)
@@ -32,6 +32,8 @@ HISTORY = 8192
 CHUNK = 128
 BODY_RATE = 16_000
 EAR_WINDOW = np.hanning(256).astype(np.float32)
+SILENT_SAMPLE = -1
+UNKNOWN_SAMPLE_TIME = -2
 
 
 def publish(path: Path, content: dict) -> None:
@@ -58,6 +60,8 @@ class Ears:
         self.clips = 0
         self.own_clips = 0
         self.span = self.wave
+        self.clock = np.empty(0, dtype=np.int64)
+        self.span_clock = self.clock
 
     def receive(self, sequence: int, ticks: int) -> np.ndarray:
         for index in range(max(self.heard + 1, sequence - 39, 0), sequence + 1):
@@ -70,7 +74,18 @@ class Ears:
             except FileNotFoundError:
                 continue
             if len(sound) > len(self.wave):
-                self.wave = np.pad(self.wave, ((0, len(sound) - len(self.wave)), (0, 0)))
+                extra = len(sound) - len(self.wave)
+                self.wave = np.pad(self.wave, ((0, extra), (0, 0)))
+                self.clock = np.pad(self.clock, (0, extra), constant_values=SILENT_SAMPLE)
+            try:
+                onset = int(source.with_suffix(".tick").read_text()) * (BODY_RATE // 20)
+            except (OSError, ValueError):
+                onset = UNKNOWN_SAMPLE_TIME
+            clock = self.clock[:len(sound)]
+            vacant = clock == SILENT_SAMPLE
+            clock.fill(UNKNOWN_SAMPLE_TIME)
+            if onset >= 0:
+                clock[vacant] = onset + np.flatnonzero(vacant)
             self.wave[:len(sound)] += sound.astype(np.float32) / 32768
             if source.with_suffix(".self").exists():
                 self.own_clips += 1
@@ -82,6 +97,9 @@ class Ears:
         copied = min(samples, len(self.wave))
         span[:copied] = self.wave[:copied]
         self.wave = self.wave[copied:]
+        self.span_clock = np.full(samples, SILENT_SAMPLE, dtype=np.int64)
+        self.span_clock[:copied] = self.clock[:copied]
+        self.clock = self.clock[copied:]
         self.span = span.clip(-1, 32767 / 32768)
         if not copied:
             return np.zeros((2, 24, 32), dtype=np.uint8)
@@ -544,6 +562,7 @@ class Learner:
                           "perceived": self.audible.mixed,
                           "grounding": {"pairs": self.grounding.count, "updates": self.grounding.steps,
                                         **self.grounding.metrics,
+                                        "timed_views": self.grounding.timed_views,
                                         "alignment": {"updates": self.grounding.alignment_steps,
                                                       **self.grounding.matches},
                                         "phrasing": {"updates": self.grounding.phrasing.steps,
@@ -578,6 +597,7 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
     previous_drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
     previous_ink = b""
     last_advance = monotonic()
+    vision = deque(maxlen=24)
     try:
         while limit is None or learner.frames - old_frames < limit:
             packet = json.loads(sense_path.read_text())
@@ -594,6 +614,9 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             last_packet = frame, tick
             last_advance = monotonic()
             sense, ink = observe(packet, ears, tick - previous_tick)
+            if not 0 < tick - previous_tick < 24:
+                vision.clear()
+            vision.append((tick, sense["light"]))
             learner.heard = heard_at_start + ears.clips
             learner.heard_self = self_at_start + ears.own_clips
             if pending is not None and packet["effort"] == sequence and 0 < tick - pending.tick < 24 and frame > previous_frame:
@@ -611,14 +634,14 @@ def live(client: Path, learner: Learner, limit: int | None) -> None:
             sequence += 1
             publish(effort_path, effort(pending.drive, sequence))
             audible = learner.audible
-            audible.hear(ears.span, tick, tick <= learner.voice.own_sound_until)
+            audible.hear(ears.span, tick, tick <= learner.voice.own_sound_until, ears.span_clock)
             learner.voice.hear_attempt(audible.after_vocal_effort)
             recall = None
             can_recall = tick - learner.voice.last_heard > 100 and learner.grounding.speech_available(tick)
             if audible.arrivals or audible.completed or can_recall:
-                glimpses = [moment.senses["light"] for moment in list(learner.recent)[-LOOKS:]]
-                view = np.stack([glimpses[0]] * (LOOKS - len(glimpses)) + glimpses)
-                learner.grounding.observe(tick, view, audible.arrivals, audible.completed)
+                _, view = scene_at(vision, tick)
+                learner.grounding.observe(tick, view, audible.arrivals, audible.completed,
+                                           clocks=audible.arrival_ticks, vision=vision)
                 if can_recall and not audible.completed:
                     recall = lambda: learner.grounding.speak(view, tick)
             utterance = learner.voice.decide(tick, context, audible.other, float(sense["body"][HUNGER]),

@@ -435,6 +435,9 @@ function showLearner(panel, learner) {
     }
     if (learner.voice.grounding) {
       measure(panel,"View and sound pairs",learner.voice.grounding.pairs.toLocaleString());
+      if (learner.voice.grounding.timed_views !== undefined) {
+        measure(panel,"Pairs aligned to sound onset",learner.voice.grounding.timed_views.toLocaleString());
+      }
       measure(panel,"Vocal recalls",learner.voice.recalls.toLocaleString());
       if (learner.voice.grounding.held) {
         const {hits,held} = learner.voice.grounding;
