@@ -122,13 +122,20 @@ public final class HearthMod implements ModInitializer {
     record Goal(String intent, String destination) {}
     record ReadingDesk(BlockPos pos, String title, String page) {}
     record Tally(String item, int count, String author, String date) {}
+    record ReferenceTrial(long askedAt, String requested, String targetSide, String first, String second,
+                          String lookedAt, String reachedFor, String outcome) {}
     record Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
-                 String voice) {}
+                 String voice, ReferenceTrial referenceTrial) {
+        Event(long tick, String who, String kind, String content, double[] origin, String[] audience, double[] ear,
+              String voice) {
+            this(tick, who, kind, content, origin, audience, ear, voice, null);
+        }
+    }
     record Order(String resident, String goal, String visit, String say, String carry, String lookAt, String note,
                  String food, String address, boolean seek, boolean encourage, boolean welcome, String audio,
                  String prop, String reference_hand, String compare_with, int speech_ticks, boolean guide_comparison,
                  String comparison_invitation, String show_display, String tally_item, int tally_count, String outing,
-                 boolean offer_prop, String invitation_audio, int invitation_ticks) {}
+                 boolean offer_prop, String invitation_audio, int invitation_ticks, String ask_for) {}
     record Dialogue(String line, Place next, long deadline, long leaveAfter, String referent, boolean encourage,
                     boolean welcome, String audio, String prop, String handReference, DisplayPair comparison, int speechTicks,
                     ViewPreparation preparation, DisplayEntity.ItemDisplayEntity display, boolean withEmber,
@@ -159,7 +166,7 @@ public final class HearthMod implements ModInitializer {
         }
 
         String names() {
-            return first.getItemStack().getName().getString() + " and " + second.getItemStack().getName().getString();
+            return itemName(first) + " and " + itemName(second);
         }
 
     }
@@ -168,16 +175,18 @@ public final class HearthMod implements ModInitializer {
         final String invitation;
         final String audio;
         final int speechTicks;
+        final String requested;
         BlockPos destination;
         boolean attempted;
         boolean invited;
         long listenUntil;
 
-        ViewPreparation(boolean guide, String invitation, String audio, int speechTicks) {
+        ViewPreparation(boolean guide, String invitation, String audio, int speechTicks, String requested) {
             this.guide = guide;
             this.invitation = invitation;
             this.audio = audio;
             this.speechTicks = speechTicks;
+            this.requested = requested;
         }
     }
     static final class ComparisonChoice {
@@ -185,16 +194,32 @@ public final class HearthMod implements ModInitializer {
         final DisplayPair displays;
         final long ready;
         final long until;
+        final long askedAt;
+        final String requested;
+        final String targetSide;
+        final String firstName;
+        final String secondName;
         DisplayEntity.ItemDisplayEntity baseline;
         DisplayEntity.ItemDisplayEntity watched;
         long watchingSince;
         boolean gazeReported;
+        String lookedAt;
 
-        ComparisonChoice(HearthResident speaker, DisplayPair displays, long ready) {
+        ComparisonChoice(HearthResident speaker, DisplayPair displays, long askedAt, long ready,
+                         String requested, String targetSide) {
             this.speaker = speaker;
             this.displays = displays;
             this.ready = ready;
+            this.askedAt = askedAt;
+            this.requested = requested;
+            this.targetSide = targetSide;
+            firstName = itemName(displays.first());
+            secondName = itemName(displays.second());
             until = ready + 160;
+        }
+
+        boolean intact() {
+            return displays.intact() && itemName(displays.first()).equals(firstName) && itemName(displays.second()).equals(secondName);
         }
     }
     record Clock(String operation, float rate) {}
@@ -347,7 +372,7 @@ public final class HearthMod implements ModInitializer {
                         .then(CommandManager.argument("place", StringArgumentType.greedyString()).executes(context ->
                             apply(context.getSource().getServer(), new Order(StringArgumentType.getString(context, "resident"),
                                 "Go on a visit", StringArgumentType.getString(context, "place"), "", "", "", "", "", "", false,
-                                false, false, null, null, null, null, 0, false, "", "", "", -1, "", false, null, 0)) ? 1 : 0))))));
+                                false, false, null, null, null, null, 0, false, "", "", "", -1, "", false, null, 0, "")) ? 1 : 0))))));
     }
 
     private boolean hearthBody(LivingEntity entity) {
@@ -680,7 +705,7 @@ public final class HearthMod implements ModInitializer {
                 boolean market = marketView(turn.referent());
                 if (market && !prepareViewing(world, speaker, ember, marketTargets(world, turn.referent()),
                                                36, true, turn.preparation())) continue;
-                if (pair != null && comparisonChoice != null && now < comparisonChoice.until) continue;
+                if (pair != null && comparisonChoice != null) continue;
                 if (pair != null && !prepareViewing(world, speaker, ember,
                     java.util.List.of(pair.first().getPos(), pair.second().getPos()), 49, false, turn.preparation())) continue;
                 var display = turn.display();
@@ -724,8 +749,11 @@ public final class HearthMod implements ModInitializer {
                             faces(ember, display.getPos()), now + turn.speechTicks() + 100);
                     }
                 } else if (pair != null) {
-                    long ready = now + Math.max(20, turn.speechTicks() + 12);
-                    comparisonChoice = new ComparisonChoice(speaker, pair, ready);
+                    String requested = turn.preparation().requested;
+                    // Ember hears through a 24-tick audio buffer and receives the next sample on her own clock.
+                    long ready = now + turn.speechTicks() + 30;
+                    comparisonChoice = new ComparisonChoice(speaker, pair, now, ready, requested,
+                        targetSide(ember, pair, requested));
                     event(world, speaker, "compared", pair.names());
                 } else if (market) {
                     point(world, speaker, turn.referent(), ember);
@@ -898,18 +926,60 @@ public final class HearthMod implements ModInitializer {
         return !first.getBlockPos().equals(second.getBlockPos()) && first.squaredDistanceTo(second) <= 9;
     }
 
+    private static String itemName(DisplayEntity.ItemDisplayEntity item) {
+        return item.getItemStack().getName().getString();
+    }
+
+    private static String words(String text) {
+        return text.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").strip();
+    }
+
+    private static String referenceTarget(DisplayPair pair, String requested, String line, String audio) {
+        if (pair == null || requested.isEmpty() || audio == null || audio.isBlank()) return "";
+        String first = " " + words(itemName(pair.first())) + " ";
+        String second = " " + words(itemName(pair.second())) + " ";
+        if ((first.contains(second) || second.contains(first))
+                || (!requested.equals(itemName(pair.first())) && !requested.equals(itemName(pair.second())))) return "";
+        String noun = java.util.regex.Pattern.quote(words(requested));
+        return words(line).matches("(?:(?:can|could|would) you )?(?:touch|reach for) (?:the |a )?" + noun
+            + "(?: please)?") ? requested : "";
+    }
+
+    private static String targetSide(ServerPlayerEntity ember, DisplayPair pair, String requested) {
+        if (requested.isEmpty()) return "";
+        Vec3d facing = ember.getRotationVec(1);
+        Vec3d right = new Vec3d(-facing.z, 0, facing.x).normalize();
+        Vec3d leftView = pair.first().getPos().subtract(ember.getEyePos());
+        Vec3d rightView = pair.second().getPos().subtract(ember.getEyePos());
+        double offset = right.dotProduct(leftView) / leftView.dotProduct(facing)
+            - right.dotProduct(rightView) / rightView.dotProduct(facing);
+        if (!itemName(pair.first()).equals(requested)) offset = -offset;
+        if (Math.abs(offset) < 0.035) return "aligned";
+        return offset > 0 ? "right" : "left";
+    }
+
+    private void finishReferenceTrial(ServerWorld world, ComparisonChoice choice, String reachedFor, String outcome) {
+        if (choice.requested.isEmpty()) return;
+        var trial = new ReferenceTrial(choice.askedAt, choice.requested, choice.targetSide,
+            choice.firstName, choice.secondName, choice.lookedAt, reachedFor, outcome);
+        keep(new Event(world.getTime(), choice.speaker.getName().getString(), "reference trial", outcome,
+            position(choice.speaker.getPos()), new String[0], null, null, trial));
+    }
+
     private void observeComparisonReach(ServerPlayerEntity ember, BlockPos support) {
         ComparisonChoice choice = comparisonChoice;
         if (choice == null || ember.getVehicle() != null) return;
         ServerWorld world = ember.getServerWorld();
         long now = world.getTime();
         DisplayPair pair = choice.displays;
-        if (now < choice.ready || now >= choice.until || !pair.intact() || !choice.speaker.isAlive()
+        if (now < choice.ready || now >= choice.until || !choice.intact() || !choice.speaker.isAlive()
                 || choice.speaker.getWorld() != world || !canHear(choice.speaker, ember)) return;
         for (var item : java.util.List.of(pair.first(), pair.second())) {
             if (!support.equals(item.getBlockPos()) || ember.squaredDistanceTo(item) > 20.25
                     || !inView(world, ember, item.getPos()) || !choice.speaker.canSee(item)) continue;
             comparisonResponse(world, ember, choice, item, "comparison reach", "Reached");
+            String reached = itemName(item);
+            finishReferenceTrial(world, choice, reached, reached.equals(choice.requested) ? "requested" : "other");
             comparisonChoice = null;
             return;
         }
@@ -919,7 +989,18 @@ public final class HearthMod implements ModInitializer {
         ComparisonChoice choice = comparisonChoice;
         if (choice == null) return;
         long now = world.getTime();
-        if (ember == null || !ember.isAlive() || now >= choice.until || !choice.displays.intact() || !choice.speaker.isAlive()) {
+        if (ember == null || !ember.isAlive() || !choice.intact() || !choice.speaker.isAlive()) {
+            finishReferenceTrial(world, choice, null, "interrupted");
+            comparisonChoice = null;
+            return;
+        }
+        if (!choice.requested.isEmpty() && (!canHear(choice.speaker, ember) || !unobstructedView(ember))) {
+            finishReferenceTrial(world, choice, null, "interrupted");
+            comparisonChoice = null;
+            return;
+        }
+        if (now >= choice.until) {
+            finishReferenceTrial(world, choice, null, "no reach");
             comparisonChoice = null;
             return;
         }
@@ -942,6 +1023,7 @@ public final class HearthMod implements ModInitializer {
             choice.watchingSince = now;
         } else if (aimed != null && aimed != choice.baseline && now - choice.watchingSince >= 8) {
             comparisonResponse(world, ember, choice, aimed, "comparison gaze", "Looked");
+            choice.lookedAt = itemName(aimed);
             choice.gazeReported = true;
         }
     }
@@ -1660,9 +1742,10 @@ public final class HearthMod implements ModInitializer {
             boolean offerProp = order.offer_prop() && !prop.isEmpty() && !onErrand;
             if (offerProp) place = null;
             boolean visualTurn = comparison != null || marketView(order.lookAt()) || display != null || !prop.isEmpty();
+            String requested = referenceTarget(comparison, shortText(order.ask_for(), 65), spoken, order.audio());
             ViewPreparation preparation = visualTurn
                 ? new ViewPreparation(mara && order.guide_comparison(), shortText(order.comparison_invitation(), 45),
-                    order.invitation_audio(), speechDuration(order.invitation_ticks())) : null;
+                    order.invitation_audio(), speechDuration(order.invitation_ticks()), requested) : null;
             dialogues.put(order.resident(), new Dialogue(spoken, place, now + (prop.isEmpty() && display == null ? 500 : 220), 0,
                 order.lookAt(), order.encourage(), order.welcome(), order.audio(), prop.isEmpty() ? null : prop,
                 handReference.isEmpty() ? null : handReference, comparison, speechDuration(order.speech_ticks()),

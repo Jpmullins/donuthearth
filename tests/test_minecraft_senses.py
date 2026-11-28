@@ -417,9 +417,30 @@ class MinecraftSensesTest(TestCase):
             {"tick": 80, "who": "Mara", "kind": "speech", "content": "I am here.", "ear": [0, 0, 0, 0]},
         ]
         result = review(previous, current, events, [], recent=events)
-        self.assertEqual(result["comparisons"], {"heard": 1, "missed": 0, "looks": 0, "reaches": 0})
+        self.assertEqual({key: result["comparisons"][key] for key in ("heard", "missed", "looks", "reaches")},
+                         {"heard": 1, "missed": 0, "looks": 0, "reaches": 0})
+        self.assertEqual(result["comparisons"]["reference_trials"]["total"], 0)
         self.assertEqual(result["mara"]["exchanges"], [{"tick": 80, "speaker": "Iona", "cue": "compared",
                                                          "object": "carrot and rye loaf", "said": "Which is the carrot?"}])
+
+    def test_reference_trials_preserve_glances_and_no_reaches_for_both_target_sides(self):
+        previous = {"world": {"tick": 20}, "learner": {}}
+        current = {"world": {"tick": 500, "ember": [0, 0, 0]}, "learner": {}, "sense": {}, "observer_age": 1,
+                   "diagnostics": [[30, 70]]}
+        def trial(asked, finished, side, outcome, looked=None, reached=None):
+            return {"tick": finished, "who": "Idris", "kind": "reference trial",
+                    "referenceTrial": {"askedAt": asked, "requested": "carrot", "targetSide": side,
+                                       "first": "carrot", "second": "mixing bowl",
+                                       "lookedAt": looked, "reachedFor": reached, "outcome": outcome}}
+        events = [trial(40, 170, "left", "requested", reached="carrot"),
+                  trial(100, 201, "right", "other", looked="carrot", reached="mixing bowl"),
+                  trial(220, 390, "left", "no reach", looked="carrot")]
+        result = review(previous, current, events, [], recent=events)["comparisons"]["reference_trials"]
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["outcomes"], {"other": 1, "no reach": 1})
+        self.assertEqual(result["by_side"], {"left": {"no reach": 1}, "right": {"other": 1}, "aligned": {}})
+        self.assertEqual(result["recent"][0]["lookedAt"], "carrot")
+        self.assertEqual(result["recent"][0]["reachedFor"], "mixing bowl")
 
     def test_market_review_requires_both_the_view_and_heard_speech(self):
         previous = {"world": {"tick": 20}, "learner": {}}

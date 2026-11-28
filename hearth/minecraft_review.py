@@ -112,6 +112,14 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
             speakers_by_object[name].add(exchange["speaker"])
             presentations_by_object[name] += 1
     shared_objects = {name: sorted(speakers) for name, speakers in sorted(speakers_by_object.items()) if len(speakers) > 1}
+    trials = [{**event["referenceTrial"], "speaker": event["who"], "tick": event["tick"]}
+              for event in teaching_history if event.get("kind") == "reference trial" and event.get("referenceTrial")
+              and outside_diagnostics({"tick": event["referenceTrial"]["askedAt"]}, diagnostics)]
+    trial_outcomes = Counter(trial["outcome"] for trial in trials)
+    trials_by_side = {
+        side: dict(Counter(trial["outcome"] for trial in trials if trial["targetSide"] == side))
+        for side in ("left", "right", "aligned")
+    }
     warmth = sum(event.get("who") == "Mara" and "reassuring touch" in event.get("content", "") for event in events)
     approach_touches = sum(event.get("who") == "Mara" and event.get("kind") == "care"
                            and event.get("content") == "Gave Ember a reassuring touch after she walked closer."
@@ -181,7 +189,9 @@ def review(previous: dict, current: dict, events: list[dict], turns: list[dict],
             "comparisons": {"heard": len(heard_comparisons),
                             "missed": sum(count for (_, kind), count in kinds.items() if kind == "comparison missed"),
                             "looks": kinds["Ember", "comparison gaze"],
-                            "reaches": kinds["Ember", "comparison reach"]},
+                            "reaches": kinds["Ember", "comparison reach"],
+                            "reference_trials": {"total": len(trials), "outcomes": dict(trial_outcomes),
+                                                 "by_side": trials_by_side, "recent": trials[-3:]}},
             "market_checks": {"heard": len(heard_market),
                               "missed": sum(count for (_, kind), count in kinds.items() if kind == "counter missed")},
             "outings": {"approaches": kinds["Ember", "approach"], "approach_touches": approach_touches},

@@ -419,6 +419,7 @@ def pantry_deliveries():
     yield f"execute if block {x} {y} {z} minecraft:air run {sign(x, z, POTTERY_PANTRY['name'], 'Help yourself')}"
     x, y, z = POTTERY_PANTRY["containers"][0]
     yield f"execute if block {x} {y} {z} minecraft:air run {setblock(x, y, z, 'minecraft:barrel[facing=up]')}"
+    yield from comparison_displays(((POTTERY_PANTRY["name"], 151, 12, ("carrot", "mixing bowl")),))
     yield "function hearth:east_shelter"
     yield from serving_trays()
     for x, z in ORCHARD_LANE_TREES:

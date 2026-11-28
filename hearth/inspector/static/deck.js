@@ -555,6 +555,25 @@ function showReview(panel, review) {
       measure(panel,"Ember turned to look at one of the objects",review.comparisons.looks.toLocaleString());
     }
     measure(panel,"Ember reached toward one of the objects",review.comparisons.reaches.toLocaleString());
+    if (review.comparisons.reference_trials) {
+      const {total, outcomes, by_side, recent} = review.comparisons.reference_trials;
+      const reached = (outcomes.requested ?? 0) + (outcomes.other ?? 0);
+      measure(panel,"Recent spoken object-choice trials",total.toLocaleString());
+      if (total) {
+        measure(panel,"Reached for the named object",`${outcomes.requested ?? 0} of ${reached} reaches`);
+        measure(panel,"Trials with no reach or interrupted",`${outcomes["no reach"] ?? 0} · ${outcomes.interrupted ?? 0}`);
+        for (const side of ["left", "right"]) {
+          if (!Object.keys(by_side[side]).length) continue;
+          const {requested = 0, other = 0} = by_side[side];
+          measure(panel,`Named object on Ember’s ${side}`,`${requested} of ${requested + other} reaches`);
+        }
+        for (const trial of [...recent].reverse()) {
+          const reach = trial.reachedFor ? `Reached for ${trial.reachedFor}` : trial.outcome === "interrupted" ? "Interrupted" : "No reach";
+          measure(panel,`Tick ${trial.askedAt.toLocaleString()} · ${trial.speaker} asked for ${trial.requested}`,
+            trial.lookedAt ? `${reach} · Looked at ${trial.lookedAt}` : reach);
+        }
+      }
+    }
   }
   if (review.market_checks) {
     measure(panel,"Market explanations in view and within earshot",review.market_checks.heard.toLocaleString());

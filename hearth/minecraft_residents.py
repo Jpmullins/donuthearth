@@ -389,6 +389,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                         else {"type": "integer", "enum": [-1]}),
         "reference_hand": {"type": "string", "enum": ["", ember_hand] if ember_hand else [""]},
         "compare_with": {"type": "string", "enum": ["", *comparison_names]},
+        "ask_for": {"type": "string", "enum": ["", *comparison_names]},
         "guide_comparison": {"type": "boolean", "enum": [False, True] if actor.caregiver and can_share_view else [False]},
         "comparison_invitation": ({"type": "string", "maxLength": 45} if (
             can_share_view or (actor.caregiver and "Ember" in nearby and not meal
@@ -552,7 +553,9 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             "and leave show_display, prop, reference_hand, and visit empty. "
             "The question waits for both to come into view. Notice which object she looked at or reached toward, "
             "and help her look again if she chose another. If she is looking elsewhere, put a short invitation in comparison_invitation "
-            "to draw her attention before the question. You can also count items on the stands together."
+            "to draw her attention before the question. For a direct touch request, put the name of the requested object "
+            "in ask_for and use a line like 'Could you touch the red apple?' with the actual name. Leave ask_for empty for "
+            "an open question or when you count the objects together."
         )
         if actor.caregiver:
             instruction += (
@@ -803,7 +806,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
                 "outing": "stop" if properties["outing"]["enum"] == ["stop"] else "", "say": turn["say"],
                 "address": "Ember", "seek": False, "lookAt": "", "note": "", "carry": "", "food": "",
                 "encourage": recent_response, "welcome": True, "prop": "", "offer_prop": False,
-                "show_display": "", "tally_item": "", "tally_count": -1, "reference_hand": "", "compare_with": "",
+                "show_display": "", "tally_item": "", "tally_count": -1, "reference_hand": "", "compare_with": "", "ask_for": "",
                 "guide_comparison": False,
                 "comparison_invitation": turn.get("invite", "") if "reference_hand" not in actions else "",
                 **actions,
@@ -988,7 +991,7 @@ def main():
                         submit(home, turn)
                         recent[name] = tick
                         prior[name].append({key: turn[key] for key in ("goal", "visit", "outing", "say", "address", "seek", "carry", "food", "prop",
-                                                                      "lookAt", "reference_hand", "show_display", "compare_with", "offer_prop",
+                                                                      "lookAt", "reference_hand", "show_display", "compare_with", "ask_for", "offer_prop",
                                                                       "tally_item", "tally_count")})
                         completed += 1
                         print(json.dumps({"tick":tick, **turn}, ensure_ascii=False), flush=True)
