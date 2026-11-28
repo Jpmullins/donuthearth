@@ -22,9 +22,10 @@ from torch.nn import functional as F
 
 from .english.model import BEGIN, END, PAD
 from .minecraft_grounding import VocalGrounding, scene_at
-from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, CUE_SAMPLES, FATIGUE, HAND_EFFORTS, HORIZONS, HUNGER, MODALITIES, MOTOR_SIZES,
-                             PRINT_BYTES, SIDE_CONTACT, SUPPORTED, VISION_SIZE, AcousticOutcome, ActionConsequences, Ember, attention_heads,
-                             hand_policy, native_resolution, policy_choices, policy_statistics)
+from .minecraft_mind import (BODY_CHANNELS, COMFORT, CONTEXT, CUE_SAMPLES, FATIGUE, HAND_EFFORTS, HEARING_DELAY, HORIZONS,
+                             HUNGER, MODALITIES, MOTOR_SIZES, PRINT_BYTES, SIDE_CONTACT, SUPPORTED, VISION_SIZE,
+                             AcousticOutcome, ActionConsequences, Ember, attention_heads, hand_policy, native_resolution,
+                             policy_choices, policy_statistics)
 from .minecraft_voice import EAR_BLOCK, LISTENING_LIMIT, LISTENING_PAUSE, AudibleEvents, VocalPractice, listening_pressure
 
 
@@ -32,8 +33,6 @@ HISTORY = 8192
 CHUNK = 128
 BODY_RATE = 16_000
 SAMPLES_PER_TICK = BODY_RATE // 20
-# Allow the server snapshot, spatial mixer, and client poll to deliver each sound.
-HEARING_DELAY = 24
 VISION_MEMORY_TICKS = HEARING_DELAY + (LISTENING_LIMIT + LISTENING_PAUSE) * EAR_BLOCK // SAMPLES_PER_TICK + 20
 EAR_WINDOW = np.hanning(256).astype(np.float32)
 
@@ -212,7 +211,8 @@ def action_examples(batch: dict[str, Tensor], view: Tensor) -> tuple[Tensor, ...
             body[:, 1:][valid], view.diff(dim=1)[valid])
 
 
-def heard_then_felt_starts(recent: list[Moment], starts: list[int], audibility: np.ndarray, span: int) -> list[int]:
+def heard_then_felt_starts(recent: list[Moment], starts: list[int], audibility: np.ndarray, span: int, *,
+                           delay_ticks: int = 0) -> list[int]:
     """Keep a heard stretch and its later felt change inside one acknowledged experience."""
     horizon = min(32, span - 1)
     if span - horizon <= CUE_SAMPLES:
@@ -228,12 +228,17 @@ def heard_then_felt_starts(recent: list[Moment], starts: list[int], audibility: 
         if before.reward < 0.035 or not before.consequence:
             continue
         first = max(lead, after - horizon)
-        for cue in range(after - CUE_SAMPLES, first - 1, -1):
+        latest = after - 1
+        cue_cutoff = response.tick + delay_ticks - 5
+        while (latest + 1 < len(recent) and recent[latest + 1].segment == response.segment
+               and recent[latest + 1].tick <= cue_cutoff):
+            latest += 1
+        for cue in range(latest - CUE_SAMPLES + 1, first - 1, -1):
             last_heard = recent[cue + CUE_SAMPLES - 1]
-            gap = response.tick - last_heard.tick
+            gap = response.tick - last_heard.tick + delay_ticks
             if gap > 80:
                 break
-            start = cue - lead
+            start = min(cue, after) - lead
             end = cue + horizon
             if (gap < 5 or start not in valid_starts or end >= start + span
                     or breaks[end] != breaks[start]
@@ -408,15 +413,17 @@ class Learner:
         seen = self.mind.senses(*data)
         memory = self.mind.remember(self.mind.events(seen, batch["previous"], batch["printed"]))
         sight = self.target.light(batch["light"][0].float() / 255).unsqueeze(0)
-        errors = self.acoustic.errors(memory, seen[:, :, 2], sight, batch["air"].flatten(2).any(-1), batch["tick"])
-        if errors is None:
-            return
-        heard, swapped, silent = errors.mean(0).tolist()
-        self.sound_checks = {
-            "checks": self.sound_checks["checks"] + 1,
-            "pairs": self.sound_checks["pairs"] + len(errors),
-            "latest": {"tick": edge[-1].tick, "pairs": len(errors), "heard": heard, "swapped": swapped, "silent": silent},
-        }
+        audible = batch["air"].flatten(2).any(-1)
+        for delay, key in ((0, "latest"), (HEARING_DELAY, "latest_at_sound_time")):
+            errors = self.acoustic.errors(memory, seen[:, :, 2], sight, audible, batch["tick"], delay_ticks=delay)
+            if errors is None:
+                continue
+            heard, swapped, silent = errors.mean(0).tolist()
+            self.sound_checks[key] = {"tick": edge[-1].tick, "pairs": len(errors), "heard": heard,
+                                      "swapped": swapped, "silent": silent, "camera_delay_ticks": delay}
+            if delay == 0:
+                self.sound_checks["checks"] += 1
+                self.sound_checks["pairs"] += len(errors)
 
     @staticmethod
     def action_loss(network: ActionConsequences, examples: tuple[Tensor, ...]) -> Tensor:
@@ -508,7 +515,7 @@ class Learner:
         if reading:
             indexes.extend(self.rng.choice(reading, size=min(4, len(reading)), replace=False).tolist())
         audible = np.r_[0, np.cumsum([moment.senses["air"].any() for moment in entries])]
-        linked = heard_then_felt_starts(entries, starts, audible, span)
+        linked = heard_then_felt_starts(entries, starts, audible, span, delay_ticks=HEARING_DELAY)
         available = [index for index in linked if index not in indexes]
         linked_count = min(2, len(available))
         if linked_count:
@@ -544,10 +551,7 @@ class Learner:
             ink_loss = F.cross_entropy(letters.flatten(0, 1), wanted.flatten(), ignore_index=PAD)
         heard = self.acoustic.errors(memory, seen[:, :, 2], encoded[:, :, 0],
                                      batch["air"].flatten(2).any(-1), batch["tick"])
-        sound_loss = memory.sum() * 0
-        if heard is not None:
-            matched, swapped, silent = heard.unbind(-1)
-            sound_loss = matched.mean() + 0.35 * silent.mean() + 0.2 * F.relu(0.01 + matched - swapped).mean()
+        sound_loss = AcousticOutcome.loss(heard) if heard is not None else memory.sum() * 0
         loss = world_loss + 0.4 * ink_loss + 0.2 * policy + 0.1 * utility + 0.2 * sound_loss + action_loss
         self.optimizer.zero_grad(set_to_none=True)
         self.acoustic_optimizer.zero_grad(set_to_none=True)

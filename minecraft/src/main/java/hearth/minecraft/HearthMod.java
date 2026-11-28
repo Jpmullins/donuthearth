@@ -10,6 +10,7 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
@@ -34,7 +35,10 @@ import net.minecraft.entity.attribute.EntityAttributeModifier;
 import net.minecraft.entity.damage.DamageTypes;
 import net.minecraft.entity.decoration.DisplayEntity;
 import net.minecraft.entity.vehicle.BoatEntity;
+import net.minecraft.inventory.Inventory;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.registry.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -47,6 +51,7 @@ import net.minecraft.util.Identifier;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.ChunkPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
@@ -64,8 +69,10 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 public final class HearthMod implements ModInitializer {
     static final Gson JSON = new Gson();
@@ -92,6 +99,9 @@ public final class HearthMod implements ModInitializer {
     private static HearthMod active;
 
     private final Map<String, Place> places = new LinkedHashMap<>();
+    private final Map<String, PropMaterial> propMaterials = new HashMap<>();
+    private final Set<String> migratedProps = new HashSet<>();
+    private final Set<BlockPos> cupboardMaterialsPending = new HashSet<>();
     private final Map<String, Goal> goals = new HashMap<>();
     private final Map<String, Physiology> bodies = new HashMap<>();
     private final Map<String, Dialogue> dialogues = new HashMap<>();
@@ -133,6 +143,7 @@ public final class HearthMod implements ModInitializer {
     record Place(String name, int[] bounds, int[] door, int[] notice, boolean rooms, int[][] containers,
                  String[] original_stock) {}
     record Goal(String intent, String destination) {}
+    record PropMaterial(Item original, Item replacement) {}
     record ReadingDesk(BlockPos pos, String title, String page) {}
     record ReadingLabel(BlockPos pos, String text) {}
     record Tally(String item, int count, String author, String date) {}
@@ -312,8 +323,37 @@ public final class HearthMod implements ModInitializer {
         readAtlas();
         HearthResident.register();
         ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {
-            if (atlas != null && world.getRegistryKey().equals(World.OVERWORLD) && entity instanceof VillagerEntity villager) {
+            if (atlas == null || !world.getRegistryKey().equals(World.OVERWORLD)) return;
+            if (entity instanceof VillagerEntity villager) {
+                migrateProps(villager.getInventory());
                 legacyResidents.addLast(villager);
+            } else if (entity instanceof HearthResident resident) {
+                migrateProps(resident.getInventory());
+                for (var slot : java.util.List.of(EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND)) {
+                    var first = resident.getEquippedStack(slot);
+                    var next = migrateProp(first);
+                    if (next != first) resident.equipStack(slot, next);
+                }
+            } else if (entity instanceof ServerPlayerEntity player && hearthBody(player)) {
+                migrateProps(player.getInventory());
+            } else if (entity instanceof DisplayEntity.ItemDisplayEntity display
+                    && display.getCommandTags().contains("hearth_display")) {
+                var first = display.getItemStack();
+                var next = migrateProp(first);
+                if (next != first) display.setItemStack(next);
+            } else if (entity instanceof ItemEntity dropped) {
+                var first = dropped.getStack();
+                var next = migrateProp(first);
+                if (next != first) dropped.setStack(next);
+            }
+        });
+        ServerChunkEvents.CHUNK_LOAD.register((world, chunk) -> {
+            if (propMaterials.isEmpty() || !world.getRegistryKey().equals(World.OVERWORLD)) return;
+            for (Place place : places.values()) {
+                for (int[] at : place.containers()) {
+                    BlockPos pos = new BlockPos(at[0], at[1], at[2]);
+                    if (new ChunkPos(pos).equals(chunk.getPos())) cupboardMaterialsPending.add(pos);
+                }
             }
         });
         PayloadTypeRegistry.playC2S().register(VocalPulse.ID, VocalPulse.CODEC);
@@ -423,6 +463,27 @@ public final class HearthMod implements ModInitializer {
                 && learner.equalsIgnoreCase(player.getName().getString()));
     }
 
+    private ItemStack migrateProp(ItemStack stack) {
+        var name = stack.get(DataComponentTypes.CUSTOM_NAME);
+        if (name == null) return stack;
+        String prop = name.getString();
+        var material = propMaterials.get(prop);
+        if (material == null || !stack.isOf(material.original())) return stack;
+        var replacement = stack.withItem(material.replacement());
+        if (migratedProps.add(prop)) {
+            LOGGER.info("Updated existing Hearth {} to {}", prop, Registries.ITEM.getId(replacement.getItem()));
+        }
+        return replacement;
+    }
+
+    private void migrateProps(Inventory inventory) {
+        for (int slot = 0; slot < inventory.size(); slot++) {
+            var first = inventory.getStack(slot);
+            var next = migrateProp(first);
+            if (next != first) inventory.setStack(slot, next);
+        }
+    }
+
     private void readAtlas() {
         Path file = home.resolve("atlas.json");
         if (!Files.isRegularFile(file)) return;
@@ -431,6 +492,16 @@ public final class HearthMod implements ModInitializer {
             for (JsonElement entry : atlas.getAsJsonArray("places")) {
                 Place place = JSON.fromJson(entry, Place.class);
                 places.put(place.name(), place);
+            }
+            if (atlas.has("prop_materials")) {
+                for (var entry : atlas.getAsJsonObject("prop_materials").entrySet()) {
+                    var materials = entry.getValue().getAsJsonArray();
+                    var original = Registries.ITEM.getOrEmpty(Identifier.of(materials.get(0).getAsString()));
+                    var replacement = Registries.ITEM.getOrEmpty(Identifier.of(materials.get(1).getAsString()));
+                    if (original.isPresent() && replacement.isPresent()) {
+                        propMaterials.put(entry.getKey(), new PropMaterial(original.get(), replacement.get()));
+                    }
+                }
             }
             if (atlas.has("serving_tables")) {
                 for (JsonElement entry : atlas.getAsJsonArray("serving_tables")) {
@@ -515,6 +586,18 @@ public final class HearthMod implements ModInitializer {
             }
             tickBodies(server);
             ServerWorld world = server.getOverworld();
+            if (!cupboardMaterialsPending.isEmpty()) {
+                // Saving a barrel during its chunk-load callback can wait on the same chunk.
+                var cupboards = java.util.List.copyOf(cupboardMaterialsPending);
+                cupboardMaterialsPending.clear();
+                for (BlockPos pos : cupboards) {
+                    ChunkPos where = new ChunkPos(pos);
+                    var chunk = world.getChunkManager().getWorldChunk(where.x, where.z);
+                    if (chunk != null && chunk.getBlockEntity(pos) instanceof BarrelBlockEntity barrel) {
+                        migrateProps(barrel);
+                    }
+                }
+            }
             updateCalendar(world);
             if (!server.getTickManager().isFrozen()) {
                 ServerPlayerEntity ember = server.getPlayerManager().getPlayer(learner);

@@ -73,6 +73,20 @@ class MinecraftSensesTest(TestCase):
             self.assertIn(list(SCHOOL_SNACK_CUPBOARD), tables["School"]["containers"])
             self.assertIn("run item replace block 60 65 50 container.0 with minecraft:bread", delivery)
 
+    def test_hall_props_have_distinct_native_shapes_and_upgrade_their_earlier_materials(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            atlas = export(root)
+            hall = root / "world/datapacks/hearth/data/hearth/function/town_hall.mcfunction"
+            furnishings = hall.read_text()
+            for name, original, replacement in (("blue counter", "clay_ball", "lapis_lazuli"),
+                                                ("wooden number tile", "clay_ball", "oak_pressure_plate"),
+                                                ("plank", "stick", "oak_planks"),
+                                                ("bark", "stick", "spruce_wood")):
+                self.assertEqual(atlas["prop_materials"][name], [f"minecraft:{original}", f"minecraft:{replacement}"])
+                self.assertIn(f'id:"minecraft:{replacement}",count:1,components:{{"minecraft:custom_name":'
+                              f'\'{{"text":"{name}"}}\'', furnishings)
+
     def test_shared_count_uses_a_visible_row_and_keeps_the_residents_own_words(self):
         class ResidentModel:
             def respond(self, instruction, evidence, schema):
@@ -318,6 +332,19 @@ class MinecraftSensesTest(TestCase):
         entries[21].consequence = True
         entries[40].consequence = False
         self.assertEqual(heard_then_felt_starts(entries, starts, audible, 64), [])
+
+    def test_replay_recovers_sound_before_feedback_from_the_delayed_buffer(self):
+        drive = np.zeros(len(MOTOR_SIZES), dtype=np.int64)
+        entries = [Moment({}, drive, drive, 0, 1, 5 * index, False,
+                          reward=0.2 if index == 14 else 0.0, consequence=True) for index in range(80)]
+        sounds = np.zeros(len(entries), dtype=np.int64)
+        sounds[16:19] = 1
+        audible = np.r_[0, sounds.cumsum()]
+        starts = list(range(len(entries) - 63))
+        self.assertEqual(heard_then_felt_starts(entries, starts, audible, 64), [])
+        self.assertEqual(heard_then_felt_starts(entries, starts, audible, 64, delay_ticks=HEARING_DELAY), [11])
+        entries[16].consequence = False
+        self.assertEqual(heard_then_felt_starts(entries, starts, audible, 64, delay_ticks=HEARING_DELAY), [])
 
     def test_action_forecasts_start_with_zero_influence_on_the_policy(self):
         model = ActionConsequences(width=8)
@@ -1493,3 +1520,22 @@ class MinecraftSensesTest(TestCase):
         self.assertGreater(int(sound.grad.count_nonzero()), 0)
         self.assertFalse(memory.grad[0, [1, 2, 3, 5, 6, 7, 25, 26, 27]].count_nonzero())
         self.assertIsNone(model.errors(memory, sound, sight, torch.zeros_like(audible), ticks))
+
+    def test_sound_outcomes_use_frames_from_the_physical_cue_clock(self):
+        memory = torch.randn(1, 44, 8)
+        sound = torch.randn_like(memory)
+        sight = torch.randn_like(memory)
+        audible = torch.zeros(1, 44, dtype=torch.bool)
+        audible[:, [1, 2, 3, 7, 8, 9, 31, 32, 33]] = True
+        ticks = torch.arange(44)[None] * 5
+        past, actual, foil, target = AcousticOutcome.examples(
+            memory, sound, sight, audible, ticks, delay_ticks=HEARING_DELAY)
+        # The first audible interval is too old for this camera window.
+        torch.testing.assert_close(past, memory[0, [1, 25]])
+        torch.testing.assert_close(actual[0], sound[0, 7:10].flatten())
+        torch.testing.assert_close(foil[0], sound[0, 31:34].flatten())
+        torch.testing.assert_close(target[0], sight[0, 6:9].mean(0) - sight[0, 1])
+        # A gap blocks the older camera view from serving as context for the cue.
+        ticks[:, 1:7] = torch.tensor([0, 0, 0, 0, 0, 35])
+        audible[:, 1:4] = False
+        self.assertIsNone(AcousticOutcome.examples(memory, sound, sight, audible, ticks, delay_ticks=HEARING_DELAY))

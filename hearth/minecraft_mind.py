@@ -26,6 +26,8 @@ HAND_ACTIVE = 11
 VISION_SIZE = (160, 90)
 CUE_SAMPLES = 3
 CUE_AFTER = (4, 5, 6)
+# The ears release a time-ordered mix after the spatial mixer and client poll have caught up.
+HEARING_DELAY = 24
 
 
 def native_resolution(photos: np.ndarray) -> np.ndarray:
@@ -181,14 +183,28 @@ class AcousticOutcome(nn.Module):
         self.change = nn.Sequential(nn.LayerNorm(2 * width), nn.Linear(2 * width, width), nn.GELU(),
                                     nn.Linear(width, width))
 
-    def errors(self, memory: Tensor, air: Tensor, sight: Tensor, audible: Tensor, ticks: Tensor) -> Tensor | None:
-        # The context precedes all of the heard samples. The target starts after all of them.
+    @staticmethod
+    def examples(memory: Tensor, air: Tensor, sight: Tensor, audible: Tensor, ticks: Tensor, *,
+                 delay_ticks: int = 0) -> tuple[Tensor, ...] | None:
+        """Pair sound with the camera clock. Past context and visual targets bracket the physical cue."""
         length = memory.size(1)
         if length <= CUE_AFTER[-1] + 1:
             return None
         onsets = torch.arange(1, length - CUE_AFTER[-1], CUE_SAMPLES, device=memory.device)
         window = onsets[:, None] + torch.arange(CUE_SAMPLES, device=memory.device)
+        views = torch.cat(((onsets - 1)[:, None], onsets[:, None] + onsets.new_tensor(CUE_AFTER)), dim=1)
         audible_windows = audible[:, window].sum(-1) >= 2
+        if delay_ticks:
+            wanted_ticks = ticks[:, views] - delay_ticks
+            views = torch.searchsorted(ticks.contiguous(), wanted_ticks.flatten(1).contiguous(), right=True)
+            views = (views.reshape_as(wanted_ticks) - 1).clamp_min(0)
+            observed_ticks = ticks.gather(1, views.flatten(1)).reshape_as(wanted_ticks)
+            lag = wanted_ticks - observed_ticks
+            audible_windows &= ((0 <= lag) & (lag <= 8)).all(-1)
+            # A camera gap may leave the first proposed target inside the sound itself.
+            audible_windows &= observed_ticks[..., 1] > ticks[:, window[:, -1]] - delay_ticks
+        else:
+            views = views.expand(ticks.size(0), -1, -1)
         times = ticks[:, onsets][audible_windows]
         if times.numel() < 2:
             return None
@@ -199,14 +215,29 @@ class AcousticOutcome(nn.Module):
         if not separated.any():
             return None
         matched, mismatched = ordered[separated], swapped[separated]
-        past = memory[:, onsets - 1][audible_windows][matched]
-        sounds = self.heard(air[:, window][audible_windows].flatten(1))
-        later = sight[:, onsets[:, None] + onsets.new_tensor(CUE_AFTER)].mean(2)
-        wanted = (later - sight[:, onsets - 1])[audible_windows][matched]
-        candidates = torch.stack((sounds[matched], sounds[mismatched], torch.zeros_like(sounds[matched])), dim=1)
+        rows = audible_windows.nonzero()[:, 0][matched, None]
+        frame_indexes = views[audible_windows][matched]
+        past = memory[rows[:, 0], frame_indexes[:, 0]]
+        visual = sight[rows, frame_indexes]
+        sounds = air[:, window][audible_windows].flatten(1)
+        return past, sounds[matched], sounds[mismatched], visual[:, 1:].mean(1) - visual[:, 0]
+
+    def forward(self, past: Tensor, actual: Tensor, foil: Tensor, wanted: Tensor) -> Tensor:
+        sounds = self.heard(torch.stack((actual, foil), dim=1))
+        candidates = torch.cat((sounds, torch.zeros_like(sounds[:, :1])), dim=1)
         context = past[:, None].expand_as(candidates)
         prediction = self.change(torch.cat((context, candidates), dim=-1))
         return (prediction - wanted[:, None]).square().mean(-1)
+
+    def errors(self, memory: Tensor, air: Tensor, sight: Tensor, audible: Tensor, ticks: Tensor, *,
+               delay_ticks: int = 0) -> Tensor | None:
+        examples = self.examples(memory, air, sight, audible, ticks, delay_ticks=delay_ticks)
+        return self(*examples) if examples is not None else None
+
+    @staticmethod
+    def loss(errors: Tensor) -> Tensor:
+        matched, swapped, silent = errors.unbind(-1)
+        return matched.mean() + 0.35 * silent.mean() + 0.2 * F.relu(0.01 + matched - swapped).mean()
 
 
 class ActionConsequences(nn.Module):

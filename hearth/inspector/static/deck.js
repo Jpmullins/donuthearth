@@ -402,10 +402,12 @@ function showLearner(panel, learner, recognition) {
     measure(panel,"Replay windows linking heard sound to later feedback",
       `${learner.metrics.heard_then_felt_replay_windows} used · ${learner.metrics.heard_then_felt_available} available`);
   }
-  if (learner.sound_checks?.latest) {
-    const check = learner.sound_checks.latest;
-    panel.append(text("h4","Predicting what comes into view"));
+  for (const [check, title] of [[learner.sound_checks?.latest,"Predicting what comes into view after hearing"],
+                                [learner.sound_checks?.latest_at_sound_time,"Predicting sight at the original sound time"]]) {
+    if (!check) continue;
+    panel.append(text("h4",title));
     measure(panel,"Samples in latest check",check.pairs.toLocaleString());
+    if (check.camera_delay_ticks) measure(panel,"Camera aligned to original sound time",`${check.camera_delay_ticks} ticks before delivery`);
     measure(panel,"Error with heard sound",check.heard.toFixed(4));
     measure(panel,"Error with swapped sound",check.swapped.toFixed(4));
     measure(panel,"Error without sound",check.silent.toFixed(4));

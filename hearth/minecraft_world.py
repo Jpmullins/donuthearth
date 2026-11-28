@@ -31,6 +31,12 @@ VANILLA = {
     "red counter": "redstone", "toy boat": "oak_boat", "wooden fox": "orange_wool",
     "handbell": "bell", "wooden clapper": "note_block", "small drum": "note_block",
 }
+PROP_MATERIALS = {
+    "blue counter": ("clay_ball", "lapis_lazuli"),
+    "wooden number tile": ("clay_ball", "oak_pressure_plate"),
+    "plank": ("stick", "oak_planks"),
+    "bark": ("stick", "spruce_wood"),
+}
 
 RESIDENTS = {
     "Mara": (26, 6), "Iona": (46, 10), "Nell": (10, 27), "Idris": (45, 27),
@@ -126,6 +132,8 @@ def box(bounds):
 
 
 def asset(kind):
+    if kind.name in PROP_MATERIALS:
+        return "minecraft:" + PROP_MATERIALS[kind.name][1]
     return "minecraft:" + VANILLA.get(kind.name, VANILLA[kind.family])
 
 
@@ -570,6 +578,8 @@ def export(root):
     overview = {"width":width,"depth":height,"level":FLOOR,"verge":VERGE,"places":[],"residents":RESIDENTS,
                 "agenda":{name:[asdict(agenda) for agenda in schedule] for name,schedule in AGENDAS.items()},
                 "kinds":len(KINDS),"serving_tables":list(SERVING_TABLES),"meal_pantries":list(MEAL_PLACES)}
+    overview["prop_materials"] = {name: [f"minecraft:{item}" for item in materials]
+                                  for name, materials in PROP_MATERIALS.items()}
     blocks = terrain(width,height)
     legacy = [(location, True, ROOM_STOCK[location.name]) for location in PLACES]
     next_districts = [(location,location.enclosed,location.stocks) for location in DISTRICTS]
