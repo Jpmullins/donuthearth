@@ -564,6 +564,8 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " Your walk is already in progress. Leave visit empty to let it finish. Change destination for a new request "
             "or need. A new time of day by itself is a reason to plan the activity that follows your current walk."
         )
+    if actor.caregiver and current.get("ember_in_arms") and not current.get("destination_on_foot") and serving_counts:
+        instruction += " You've reached the table while holding Ember. You can set her down so she can look and reach."
     if meal:
         instruction += (
             " Your food errand is already using the path you chose. Leave food empty to let it continue. "
@@ -873,6 +875,20 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
             " You have already checked in with Ember several times. There is nothing here to try together. "
             "Tell her you're getting something to share and bring a real portion back to her."
         )
+    care = [option for option in ("feed Ember", "get Ember a meal") if option in food]
+    shared_meal_due = (bool(care) and actor.caregiver and "Ember" in nearby and ember_visible and not meal and hunger < 0.72
+                       and current.get("since_ember_ate_with_mara", 0) >= 4 * DAY_TICKS
+                       and current.get("since_ember_declined_food", DAY_TICKS) >= DAY_TICKS)
+    if shared_meal_due:
+        properties["food"]["enum"] = care
+        properties["visit"]["enum"] = [""]
+        properties["outing"]["enum"] = ["stop" if shared_outing else ""]
+        properties["carry"]["enum"] = [""]
+        properties["seek"]["enum"] = [False]
+        instruction += (
+            " You haven't fed Ember or seen her eat in a while. Offer her something before your next activity. "
+            "Give her a portion you have within reach, or fetch one and bring it back to her."
+        )
     if hunger >= 0.72 and not meal:
         meal_action = ""
         if held:
@@ -966,7 +982,7 @@ def decision(giver, actor, current, town, heard, prior, weather, recent_response
     # Reserve short, hands-on turns when there is actually something to share.
     # Mara still chooses which thing to use, how to present it, and what to say.
     if (actor.caregiver and current.get("ember_in_view") and "Ember" in nearby and not meal and not requests
-            and not current.get("ember_in_arms") and hunger < 0.72 and not waiting_for_choice
+            and not current.get("ember_in_arms") and hunger < 0.72 and not waiting_for_choice and not shared_meal_due
             and not (offering and not recent_response)):
         choices = {}
         if ember_hand and not named_her_hand:
@@ -1328,6 +1344,9 @@ def main():
                 if (caregiver and (offered := resident.get("offering_object"))
                         and resident["felt"]["hunger"] < 0.9
                         and not possible_requests(heard_here, (*place_names, offered))):
+                    continue
+                if (caregiver and resident.get("waiting_to_pick_up") and resident["felt"]["hunger"] < 0.9
+                        and not possible_requests(heard_here, place_names)):
                     continue
                 interval = (75 if together else 150) if caregiver else (100 if together else 350)
                 since_turn = tick - recent.get(name, -1000)

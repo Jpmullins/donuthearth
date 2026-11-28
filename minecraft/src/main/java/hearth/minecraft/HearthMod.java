@@ -109,6 +109,7 @@ public final class HearthMod implements ModInitializer {
     private VocalAssembly vocalDrive;
     private long lastReachTick = -60;
     private long maraLastFedEmber = -1;
+    private long maraLastSawEmberEat = -1;
     private long maraLastDeclinedFood = -1;
     private long lastEncouragedResponse = -1;
     private long maraWelcomesUntil = -1;
@@ -120,6 +121,7 @@ public final class HearthMod implements ModInitializer {
     private final Map<String, Journey> journeys = new HashMap<>();
     private final Map<String, Map<String, Sighting>> neighbors = new HashMap<>();
     private final Map<String, Place> servingPlaces = new LinkedHashMap<>();
+    private final java.util.List<String> mealPlaces = new java.util.ArrayList<>();
 
     record Place(String name, int[] bounds, int[] door, int[] notice, boolean rooms, int[][] containers,
                  String[] original_stock) {}
@@ -156,6 +158,7 @@ public final class HearthMod implements ModInitializer {
         Vec3d lastFootstep;
         double approach;
         long welcomesStepsUntil = -1;
+        long pickingUpUntil = -1;
 
         Journey(Place destination, boolean withEmber) {
             this.destination = destination;
@@ -423,6 +426,12 @@ public final class HearthMod implements ModInitializer {
                     if (table != null) servingPlaces.put(table.name(), table);
                 }
             }
+            if (atlas.has("meal_pantries")) {
+                atlas.getAsJsonArray("meal_pantries").forEach(entry -> mealPlaces.add(entry.getAsString()));
+            } else {
+                mealPlaces.addAll(java.util.List.of("Mara's Home", "Square", "Kitchen", "Market", "Bakery", "Orchard",
+                    "Pottery pantry", "East shelter", "School", "Library", "Garden", "Workshop", "Town Hall"));
+            }
             Files.createDirectories(home.resolve("inbox"));
             Path body = home.resolve("learner.txt");
             if (Files.isRegularFile(body)) learner = Files.readString(body).strip();
@@ -449,6 +458,8 @@ public final class HearthMod implements ModInitializer {
             }
             Path lastMeal = home.resolve("mara-last-fed-ember.txt");
             if (Files.isRegularFile(lastMeal)) maraLastFedEmber = Long.parseLong(Files.readString(lastMeal).strip());
+            Path lastSeenMeal = home.resolve("mara-last-saw-ember-eat.txt");
+            if (Files.isRegularFile(lastSeenMeal)) maraLastSawEmberEat = Long.parseLong(Files.readString(lastSeenMeal).strip());
             Path declined = home.resolve("mara-last-declined-food.txt");
             if (Files.isRegularFile(declined)) maraLastDeclinedFood = Long.parseLong(Files.readString(declined).strip());
             LOGGER.info("Hearth atlas loaded with {} places", places.size());
@@ -664,6 +675,19 @@ public final class HearthMod implements ModInitializer {
                     || (comparisonChoice != null && comparisonChoice.speaker == actor)
                     || propOffers.containsKey(name)) continue;
             Place destination = journey.destination;
+            if (journey.pickingUpUntil >= 0) {
+                if (world.getTime() >= journey.pickingUpUntil) {
+                    journeys.remove(name);
+                    maraSearchingUntil = 0;
+                    actor.getNavigation().stop();
+                    event(world, actor, "carry", "Did not reach Ember to pick her up for " + destination.name() + ".");
+                } else if (pickUpEmber(world, actor, ember)) {
+                    journeys.remove(name);
+                    maraSearchingUntil = 0;
+                    walk(world, actor, destination, true);
+                }
+                continue;
+            }
             boolean carrying = journey.withEmber && ember != null && ember.getVehicle() == actor;
             if (journey.withEmber) {
                 if (world.getTime() < maraSearchingUntil) {
@@ -1420,9 +1444,7 @@ public final class HearthMod implements ModInitializer {
         actor.getNavigation().stop();
         var options = new java.util.ArrayList<Pantry>();
         boolean stock = MARKET_COUNTER.equals(recipient);
-        var sites = stock ? java.util.List.of("Market", "Orchard", "Garden", "Bakery")
-            : java.util.List.of("Mara's Home", "Square", "Kitchen", "Market", "Bakery", "Orchard", "Pottery pantry", "East shelter",
-                                "School", "Library", "Garden", "Workshop");
+        var sites = stock ? java.util.List.of("Market", "Orchard", "Garden", "Bakery") : mealPlaces;
         for (String site : sites) {
             Place place = places.get(site);
             if (place == null) continue;
@@ -1611,6 +1633,14 @@ public final class HearthMod implements ModInitializer {
         return ember != null && (ember.getVehicle() == mara || (mara.squaredDistanceTo(ember) <= 6.25 && mara.canSee(ember)));
     }
 
+    private boolean pickUpEmber(ServerWorld world, HearthResident mara, ServerPlayerEntity ember) {
+        if (ember == null || !ember.isAlive()) return false;
+        if (ember.getVehicle() == mara) return true;
+        if (ember.hasVehicle() || !withinFeedingReach(mara, ember) || !ember.startRiding(mara, true)) return false;
+        event(world, mara, "carry", "Mara picked Ember up.");
+        return true;
+    }
+
     private void finishMeal(ServerWorld world, HearthResident actor, String notice) {
         actor.getNavigation().stop();
         errands.remove(actor.getName().getString());
@@ -1660,6 +1690,7 @@ public final class HearthMod implements ModInitializer {
             save(home.resolve("neighbor-memory.json"), JSON.toJson(neighbors));
             if (maraLastSawEmber != null) save(home.resolve("mara-last-saw-ember.json"), JSON.toJson(position(maraLastSawEmber)));
             if (maraLastFedEmber >= 0) save(home.resolve("mara-last-fed-ember.txt"), Long.toString(maraLastFedEmber));
+            if (maraLastSawEmberEat >= 0) save(home.resolve("mara-last-saw-ember-eat.txt"), Long.toString(maraLastSawEmberEat));
             if (maraLastDeclinedFood >= 0) save(home.resolve("mara-last-declined-food.txt"), Long.toString(maraLastDeclinedFood));
         }
     }
@@ -1786,16 +1817,25 @@ public final class HearthMod implements ModInitializer {
             if (order.seek()) place = null;
         }
         goals.put(order.resident(), new Goal(shortText(order.goal(), 100), destination));
-        boolean pickedUp = false;
-        if (ember != null && resident.squaredDistanceTo(ember) <= 9 && resident.canSee(ember)
-                && order.resident().equals("Mara")) {
-            if ("pick up".equals(order.carry()) && ember.startRiding(resident, true)) {
-                pickedUp = true;
-                event(world, resident, "carry", "Mara picked Ember up.");
-            } else if ("set down".equals(order.carry()) && ember.getVehicle() == resident) {
-                ember.stopRiding();
-                event(world, resident, "carry", "Mara set Ember down.");
+        boolean wantsPickup = mara && !onErrand && "pick up".equals(order.carry());
+        boolean pickedUp = wantsPickup && pickUpEmber(world, resident, ember);
+        if (mara && "set down".equals(order.carry()) && ember != null && ember.getVehicle() == resident) {
+            ember.stopRiding();
+            event(world, resident, "carry", "Mara set Ember down.");
+        }
+        if (wantsPickup && !pickedUp && withEmber && place != null) {
+            if (ember != null && !ember.hasVehicle() && (canSeeEmber(resident, ember) || maraLastSawEmber != null)) {
+                Journey pickup = new Journey(place, true);
+                pickup.pickingUpUntil = now + 180;
+                journeys.put(order.resident(), pickup);
+                maraSearchingUntil = pickup.pickingUpUntil;
+                seeking = true;
+                followEmber(world, ember);
+                event(world, resident, "carry", "Moved closer to pick Ember up for " + place.name() + ".");
+            } else {
+                event(world, resident, "carry", "Could not pick Ember up to go to " + place.name() + ".");
             }
+            place = null;
         }
         if (!seeking && place != null && !addressed) walk(world, resident, place, withEmber);
         if (!onErrand) useFood(world, resident, ember, order.food());
@@ -2157,8 +2197,11 @@ public final class HearthMod implements ModInitializer {
         var mod = active;
         if (mod == null || mod.atlas == null || !player.getWorld().getRegistryKey().equals(World.OVERWORLD)
                 || !mod.learner.equalsIgnoreCase(player.getName().getString())) return;
-        mod.keep(new Event(player.getWorld().getTime(), "Ember", "self meal", "Ate " + food.getName().getString() + ".",
-            position(player.getEyePos()), mod.learnerWitnesses(player), null, null));
+        var witnesses = mod.learnerWitnesses(player);
+        long tick = player.getWorld().getTime();
+        if (java.util.Arrays.asList(witnesses).contains("Mara")) mod.maraLastSawEmberEat = tick;
+        mod.keep(new Event(tick, "Ember", "self meal", "Ate " + food.getName().getString() + ".",
+            position(player.getEyePos()), witnesses, null, null));
     }
 
     private boolean reachForWindfall(ServerPlayerEntity ember, BlockPos surface) {
@@ -2759,6 +2802,7 @@ public final class HearthMod implements ModInitializer {
             person.addProperty("moving", !actor.getNavigation().isIdle());
             Journey journey = journeys.get(name);
             if (journey != null && meal == null) person.addProperty("destination_on_foot", journey.destination.name());
+            if (journey != null && journey.pickingUpUntil >= 0) person.addProperty("waiting_to_pick_up", true);
             if (journey != null && journey.withEmber) {
                 person.addProperty("shared_outing", journey.destination.name());
                 person.addProperty("waiting_for_ember", journey.waiting());
@@ -2819,6 +2863,8 @@ public final class HearthMod implements ModInitializer {
                 person.addProperty("ember_in_view", visible);
                 person.addProperty("remembers_where_ember_was", maraLastSawEmber != null);
                 if (maraLastFedEmber >= 0) person.addProperty("since_mara_fed_ember", tick - maraLastFedEmber);
+                long sharedMeal = Math.max(0, Math.max(maraLastFedEmber, maraLastSawEmberEat));
+                person.addProperty("since_ember_ate_with_mara", tick - sharedMeal);
                 if (maraLastDeclinedFood >= 0) person.addProperty("since_ember_declined_food", tick - maraLastDeclinedFood);
                 person.addProperty("ember_within_reach", withinFeedingReach(actor, ember));
                 person.addProperty("approaching_ember", tick < maraSearchingUntil && !withinFeedingReach(actor, ember));

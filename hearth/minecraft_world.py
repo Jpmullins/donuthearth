@@ -51,6 +51,10 @@ COMMUNITY_PANTRIES = {
     "School": (52, 65, 63), "Garden": (26, 65, 58), POTTERY_PANTRY["name"]: tuple(POTTERY_PANTRY["containers"][0]),
     "Town Hall": HALL_CUPBOARD,
 }
+MEAL_PLACES = (
+    "Mara's Home", "Square", "Kitchen", "Market", "Bakery", "Orchard", "Pottery pantry",
+    "East shelter", "School", "Library", "Garden", "Workshop", "Town Hall",
+)
 PORTABLE_SUPPLIES = {
     (24, 65, 6): ("cloth ball", "toy boat", "wooden fox"),
     (28, 65, 20): ("cloth ball", "red counter", "wooden fox"),
@@ -556,7 +560,7 @@ def export(root):
     width, height = [value * SCALE for value in WIDE_SIZE]
     overview = {"width":width,"depth":height,"level":FLOOR,"verge":VERGE,"places":[],"residents":RESIDENTS,
                 "agenda":{name:[asdict(agenda) for agenda in schedule] for name,schedule in AGENDAS.items()},
-                "kinds":len(KINDS),"serving_tables":list(SERVING_TABLES)}
+                "kinds":len(KINDS),"serving_tables":list(SERVING_TABLES),"meal_pantries":list(MEAL_PLACES)}
     blocks = terrain(width,height)
     legacy = [(location, True, ROOM_STOCK[location.name]) for location in PLACES]
     next_districts = [(location,location.enclosed,location.stocks) for location in DISTRICTS]

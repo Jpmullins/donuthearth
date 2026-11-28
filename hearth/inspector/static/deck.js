@@ -533,6 +533,9 @@ function showReview(panel, review) {
     if (review.food.ember_servings != null) measure(panel,"Portions Ember took from trays",review.food.ember_servings.toLocaleString());
     if (review.food.ember_windfalls) measure(panel,"Ember’s windfall pickups",review.food.ember_windfalls.join(" ") || "None in this window");
     if (review.food.ember_meals) measure(panel,"Ember’s own meals",review.food.ember_meals.join(" ") || "None in this window");
+    if (review.food.ember_assisted_meals?.length) {
+      measure(panel,"Meals Mara gave Ember",review.food.ember_assisted_meals.join(" "));
+    }
     if (review.food.latest_ember_meal) {
       const meal = review.food.latest_ember_meal;
       measure(panel,"Ember’s latest independent meal",`${meal.content} · Tick ${meal.tick.toLocaleString()}`);

@@ -61,6 +61,7 @@ class MinecraftSensesTest(TestCase):
                                     and f'minecraft:{food}"' in line for line in delivery.splitlines()))
             self.assertEqual(tables[HALL_TABLE]["original_stock"], ["apple", "apple", "bread", "carrot"])
             self.assertIn(list(HALL_CUPBOARD), tables["Town Hall"]["containers"])
+            self.assertIn("Town Hall", atlas["meal_pantries"])
             hall = (root / "world/datapacks/hearth/data/hearth/function/hall_table.mcfunction").read_text()
             self.assertIn("function hearth:hall_table", delivery)
             self.assertIn("The Hall Ledger", hall)
@@ -506,6 +507,25 @@ class MinecraftSensesTest(TestCase):
         prior = ({"address": "Ember", "say": "I'm right here with you."},) * 3
         turn = decision(ResidentModel(), mara, current, {"places": []}, (), prior, {})
         self.assertEqual(turn["food"], "bring Ember a snack")
+
+    def test_mara_offers_a_meal_based_on_what_she_has_seen(self):
+        class ResidentModel:
+            def respond(self, instruction, evidence, schema):
+                self.food = schema["properties"]["food"]["enum"]
+                return {"food": self.food[0]}
+
+        mara = next(person for person in PEOPLE if person.name == "Mara")
+        current = {"plan": {}, "nearby_people": ["Ember"], "ember_in_view": True, "ember_within_reach": True,
+                   "since_ember_ate_with_mara": 9000}
+        model = ResidentModel()
+        decision(model, mara, current, {"places": []}, (), (), {})
+        self.assertEqual(model.food, ["get Ember a meal"])
+        decision(model, mara, {**current, "carrying_food": "Apple"}, {"places": []}, (), (), {})
+        self.assertEqual(model.food, ["feed Ember", "get Ember a meal"])
+        decision(model, mara, {**current, "since_ember_declined_food": 100}, {"places": []}, (), (), {})
+        self.assertIn("", model.food)
+        decision(model, mara, {**current, "since_ember_ate_with_mara": 500}, {"places": []}, (), (), {})
+        self.assertIn("", model.food)
 
     def test_mara_can_recover_a_missed_show_when_it_is_her_only_object(self):
         class ResidentModel:
